@@ -11,6 +11,7 @@ import { OrdersController } from './modules/orders/orders.controller';
 import { OrdersService } from './modules/orders/orders.service';
 import { PublicController } from './modules/public/public.controller';
 import { WhatsAppWorker } from './modules/notifications/whatsapp.worker';
+import { WhatsappController } from './modules/notifications/whatsapp.controller';
 
 @Module({
   imports: [JwtModule.register({ global: true })],
@@ -20,6 +21,7 @@ import { WhatsAppWorker } from './modules/notifications/whatsapp.worker';
     StoreController,
     OrdersController,
     PublicController,
+    WhatsappController,
   ],
   providers: [
     PrismaService,

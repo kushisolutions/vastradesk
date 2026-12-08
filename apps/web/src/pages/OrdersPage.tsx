@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { Order, OrderStatus, UserRole } from '../types';
 import { GarmentIcon } from '../components/VisualIcons';
+import { MessageCircle } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 
 interface OrdersPageProps {
   orders: Order[];
@@ -43,6 +45,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [racks, setRacks] = useState<Record<string, string>>({});
   const [payModes, setPayModes] = useState<Record<string, 'CASH' | 'UPI'>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [resendingOrderId, setResendingOrderId] = useState<string | null>(null);
+
 
   const filtered = orders.filter((o) => {
     const matchesStatus =
@@ -60,6 +64,19 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       (o.rackLocation || '').toLowerCase().includes(q);
     return matchesStatus && matchesQuery;
   });
+
+
+const handleResendWhatsapp = async (orderId: string, orderNumber: string) => {
+  setResendingOrderId(orderId);
+  try {
+    await apiFetch(`/api/v1/orders/${orderId}/resend-whatsapp`, { method: 'POST' });
+    alert(`WhatsApp update sent for ${orderNumber}`);
+  } catch (err: any) {
+    alert(err?.message || 'Could not send WhatsApp update.');
+  } finally {
+    setResendingOrderId(null);
+  }
+};
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -182,6 +199,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       >
                         Customer Slip & QR <ExternalLink className="w-3 h-3" />
                       </button>
+                      <button
+  type="button"
+  disabled={resendingOrderId === order.id}
+  onClick={() => handleResendWhatsapp(order.id, order.orderNumber)}
+  className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+>
+  <MessageCircle className="w-3.5 h-3.5" />
+  {resendingOrderId === order.id ? 'Sending...' : 'Resend WhatsApp'}
+</button>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-slate-800 dark:text-slate-200 font-semibold">

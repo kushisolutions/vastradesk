@@ -57,3 +57,10 @@ Open **http://localhost:5173**.
 - **Super-Admin**: `9999999999`
 - **Store Owner (ST01)**: `9876500001`
 - **Counter Staff (ST01)**: `9876500002`
+
+#### CloudFare
+zoneid:
+851d2a697957076cbfcf3c2e510fe794
+
+accountid:
+4aad71e1a497713c115342ad55d438ac

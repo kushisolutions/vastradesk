@@ -190,7 +190,7 @@ export class OrdersService {
     const paymentStatus =
       newPaid >= Number(existing.totalAmount) ? 'PAID' : newPaid > 0 ? 'PARTIAL' : 'UNPAID';
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id: orderId, tenantId },
       data: {
         status: deliverNow ? 'DELIVERED' : existing.status,
@@ -199,8 +199,23 @@ export class OrdersService {
         paymentStatus,
         paymentMode,
       },
-      include: { customer: true, items: { include: { service: true } } },
+      include: { customer: true, tenant: true, items: { include: { service: true } } },
     });
+
+    if (deliverNow) {
+      await this.eventBus.publish('ORDER_DELIVERED', {
+        tenantId,
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        storeName: updated.tenant.name,
+        customerName: updated.customer.name,
+        customerPhone: updated.customer.phone,
+        amountLabel: `₹${Number(updated.paidAmount)}`,
+        publicToken: updated.publicToken,
+      });
+    }
+
+    return updated;
   }
 
   async cancelOrder(tenantId: string, orderId: string) {
