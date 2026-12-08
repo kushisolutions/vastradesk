@@ -1,0 +1,841 @@
+import React, { useEffect, useState } from 'react';
+import {
+  User,
+  Lock,
+  Users,
+  X,
+  Loader2,
+  CheckCircle2,
+  KeyRound,
+  UserPlus,
+  Copy,
+  Check,
+  Store,
+  Pencil,
+  Trash2,
+  Power,
+} from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
+import { UpiQrCode } from './UpiQrCode';
+import { toast } from './Toast';
+
+interface ProfileModalProps {
+  open: boolean;
+  onClose: () => void;
+  user: any;
+  tenant: any;
+  onUpdated: (nextUser: any, nextTenant: any) => void;
+}
+
+export const ProfileModal: React.FC<ProfileModalProps> = ({
+  open,
+  onClose,
+  user,
+  tenant,
+  onUpdated,
+}) => {
+  const [tab, setTab] = useState<'account' | 'password' | 'team'>('account');
+
+  // Account & Store fields
+  const [name, setName] = useState(user?.name || '');
+  const [phone, setPhone] = useState(user?.phone || '');
+  const [storeName, setStoreName] = useState(tenant?.name || '');
+  const [upiId, setUpiId] = useState(tenant?.upiId || '');
+  const [storePhone, setStorePhone] = useState(tenant?.phone || '');
+  const [storeAddress, setStoreAddress] = useState(tenant?.address || '');
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [accountMsg, setAccountMsg] = useState<string | null>(null);
+  const [accountErr, setAccountErr] = useState<string | null>(null);
+
+  // Change password fields
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
+  const [pwdMsg, setPwdMsg] = useState<string | null>(null);
+  const [pwdErr, setPwdErr] = useState<string | null>(null);
+
+  // Staff CRUD & Password Reset state (Store Owners only)
+  const [team, setTeam] = useState<any[]>([]);
+  const [loadingTeam, setLoadingTeam] = useState(false);
+  const [teamError, setTeamError] = useState<string | null>(null);
+
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffPhone, setNewStaffPhone] = useState('');
+  const [newStaffPwd, setNewStaffPwd] = useState('Staff@123');
+  const [addingStaff, setAddingStaff] = useState(false);
+
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [resetTargetMember, setResetTargetMember] = useState<any | null>(null);
+  const [resetPwdInput, setResetPwdInput] = useState('Welcome@123');
+  const [resettingPwd, setResettingPwd] = useState(false);
+
+  const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
+  const [sharedCredential, setSharedCredential] = useState<{
+    name: string;
+    phone: string;
+    password: string;
+  } | null>(null);
+  const [copiedCred, setCopiedCred] = useState(false);
+
+  const role = String(user?.role || '').trim().toUpperCase();
+  const isStoreOwner = role === 'OWNER';
+  const isSuperAdmin = role === 'SUPER_ADMIN';
+
+  useEffect(() => {
+    if (!open) return;
+    setTab('account');
+    setName(user?.name || '');
+    setPhone(user?.phone || '');
+    setStoreName(tenant?.name || '');
+    setUpiId(tenant?.upiId || '');
+    setStorePhone(tenant?.phone || '');
+    setStoreAddress(tenant?.address || '');
+    setAccountMsg(null);
+    setAccountErr(null);
+    setPwdMsg(null);
+    setPwdErr(null);
+    setTeamError(null);
+    setSharedCredential(null);
+    setEditingMemberId(null);
+    setResetTargetMember(null);
+  }, [open, user, tenant]);
+
+  const loadTeam = async () => {
+    if (!isStoreOwner) return;
+    setLoadingTeam(true);
+    setTeamError(null);
+    try {
+      const data = await apiFetch('/api/v1/auth/team');
+      const filtered = (Array.isArray(data) ? data : []).filter(
+        (m: any) => m.id !== user?.id && m.role === 'STAFF',
+      );
+      setTeam(filtered);
+    } catch (err: any) {
+      setTeam([]);
+      setTeamError(err?.message || 'Could not load staff list.');
+    } finally {
+      setLoadingTeam(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && tab === 'team' && isStoreOwner) {
+      loadTeam();
+    }
+  }, [open, tab, isStoreOwner]);
+
+  if (!open) return null;
+
+  const handleSaveAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAccount(true);
+    setAccountMsg(null);
+    setAccountErr(null);
+    try {
+      const res = await apiFetch('/api/v1/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name,
+          phone,
+          ...(isStoreOwner
+            ? {
+                storeName,
+                upiId,
+                storePhone,
+                storeAddress,
+              }
+            : {}),
+        }),
+      });
+      onUpdated(res.user, res.tenant);
+      const msg = isSuperAdmin
+        ? 'Admin profile details updated.'
+        : 'Account and store settings saved.';
+      setAccountMsg(msg);
+      toast.success('Profile Saved', msg);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not save account details.';
+      setAccountErr(errMsg);
+      toast.error('Save Failed', errMsg);
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdMsg(null);
+    setPwdErr(null);
+    if (newPassword !== confirmPassword) {
+      const mismatch = 'New passwords do not match.';
+      setPwdErr(mismatch);
+      toast.error('Password Mismatch', mismatch);
+      return;
+    }
+    setSavingPwd(true);
+    try {
+      await apiFetch('/api/v1/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      const msg = 'Your password has been updated.';
+      setPwdMsg(msg);
+      toast.success('Password Updated', msg);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not update password.';
+      setPwdErr(errMsg);
+      toast.error('Password Update Failed', errMsg);
+    } finally {
+      setSavingPwd(false);
+    }
+  };
+
+  const handleAddStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddingStaff(true);
+    setTeamError(null);
+    try {
+      const res = await apiFetch('/api/v1/auth/team', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newStaffName,
+          phone: newStaffPhone,
+          password: newStaffPwd,
+        }),
+      });
+      setSharedCredential({
+        name: res.name,
+        phone: res.phone,
+        password: res.temporaryPassword,
+      });
+      toast.success('Staff Login Created', `${res.name} (${res.phone}) can now sign in.`);
+      setNewStaffName('');
+      setNewStaffPhone('');
+      setNewStaffPwd('Staff@123');
+      await loadTeam();
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not add staff account.';
+      setTeamError(errMsg);
+      toast.error('Could Not Add Staff', errMsg);
+    } finally {
+      setAddingStaff(false);
+    }
+  };
+
+  const startEditMember = (member: any) => {
+    setEditingMemberId(member.id);
+    setEditName(member.name);
+    setEditPhone(member.phone);
+    setResetTargetMember(null);
+    setTeamError(null);
+  };
+
+  const handleSaveEditMember = async (memberId: string) => {
+    setSavingEdit(true);
+    setTeamError(null);
+    try {
+      await apiFetch(`/api/v1/auth/team/${memberId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: editName, phone: editPhone }),
+      });
+      setEditingMemberId(null);
+      toast.success('Staff Updated', `${editName} (${editPhone}) saved.`);
+      await loadTeam();
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not update staff details.';
+      setTeamError(errMsg);
+      toast.error('Update Failed', errMsg);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleToggleActive = async (member: any) => {
+    setBusyMemberId(member.id);
+    setTeamError(null);
+    try {
+      const nextActive = !member.isActive;
+      await apiFetch(`/api/v1/auth/team/${member.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      toast.success(
+        nextActive ? 'Staff Login Enabled' : 'Staff Login Disabled',
+        `${member.name} is now ${nextActive ? 'active' : 'disabled'}.`,
+      );
+      await loadTeam();
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not update staff status.';
+      setTeamError(errMsg);
+      toast.error('Status Update Failed', errMsg);
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
+  const handleDeleteMember = async (member: any) => {
+    if (!window.confirm(`Remove staff member "${member.name}" (${member.phone}) from your store?`)) {
+      return;
+    }
+    setBusyMemberId(member.id);
+    setTeamError(null);
+    try {
+      await apiFetch(`/api/v1/auth/team/${member.id}`, { method: 'DELETE' });
+      if (editingMemberId === member.id) setEditingMemberId(null);
+      if (resetTargetMember?.id === member.id) setResetTargetMember(null);
+      toast.success('Staff Removed', `${member.name} (${member.phone}) removed.`);
+      await loadTeam();
+    } catch (err: any) {
+      const errMsg = err?.message || 'Could not remove staff member.';
+      setTeamError(errMsg);
+      toast.error('Delete Failed', errMsg);
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
+  const handleSubmitResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTargetMember) return;
+    setResettingPwd(true);
+    setTeamError(null);
+    try {
+      const res = await apiFetch(`/api/v1/auth/team/${resetTargetMember.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword: resetPwdInput }),
+      });
+      setSharedCredential({
+        name: res.name,
+        phone: res.phone,
+        password: res.newPassword,
+      });
+      toast.success('Staff Password Reset', `New password set for ${res.name}.`);
+      setResetTargetMember(null);
+      setResetPwdInput('Welcome@123');
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to reset password.';
+      setTeamError(errMsg);
+      toast.error('Password Reset Failed', errMsg);
+    } finally {
+      setResettingPwd(false);
+    }
+  };
+
+  const copyCredentials = async () => {
+    if (!sharedCredential) return;
+    const text = `VastraDesk Login for ${sharedCredential.name}\nMobile / Login ID: ${sharedCredential.phone}\nPassword: ${sharedCredential.password}\nPortal: https://vastradesk.co.in`;
+    await navigator.clipboard.writeText(text).catch(() => {});
+    setCopiedCred(true);
+    toast.success('Credentials Copied', 'Ready to paste and share with your staff.');
+    setTimeout(() => setCopiedCred(false), 2000);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-hidden shadow-2xl flex flex-col">
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {isSuperAdmin
+                ? 'Admin Account Settings'
+                : isStoreOwner
+                  ? 'Account & Store Settings'
+                  : 'My Account Settings'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {user?.name} · {role} {tenant?.storeCode && !isSuperAdmin ? `· ${tenant.storeCode}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Tabs: Only My Profile + Change Password for Super Admin & Staff; Staff Management added ONLY for Store Owner */}
+        <div className="px-6 pt-3 border-b border-slate-100 dark:border-slate-800 flex gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('account')}
+            className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 transition ${
+              tab === 'account'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <User className="w-3.5 h-3.5" />
+            {isStoreOwner ? 'Profile & Store UPI' : 'My Profile'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('password')}
+            className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 transition ${
+              tab === 'password'
+                ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Change Password
+          </button>
+
+          {isStoreOwner && (
+            <button
+              type="button"
+              onClick={() => setTab('team')}
+              className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 transition ${
+                tab === 'team'
+                  ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Staff Management
+            </button>
+          )}
+        </div>
+
+        {/* Content */}
+        <div className="p-6 overflow-y-auto space-y-5">
+          {tab === 'account' && (
+            <form onSubmit={handleSaveAccount} className="space-y-4">
+              {accountMsg && (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  {accountMsg}
+                </div>
+              )}
+              {accountErr && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium">
+                  {accountErr}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Your Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Login Mobile Number
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+
+              {tenant && isStoreOwner && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                    <Store className="w-4 h-4" />
+                    Store Details &amp; UPI QR Payment Setup
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Store Display Name
+                      </label>
+                      <input
+                        type="text"
+                        value={storeName}
+                        onChange={(e) => setStoreName(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Store UPI ID (for Customer QR)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. freshclean@ybl or 9000142183@paytm"
+                        value={upiId}
+                        onChange={(e) => setUpiId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {upiId.trim() && (
+                    <UpiQrCode
+                      upiId={upiId.trim()}
+                      payeeName={storeName || 'VastraDesk Store'}
+                      amount={100}
+                      orderNumber="TEST-QR"
+                      compact
+                    />
+                  )}
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingAccount}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
+                >
+                  {savingAccount && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {savingAccount ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {tab === 'password' && (
+            <form onSubmit={handleChangePassword} className="space-y-4 max-w-md">
+              {pwdMsg && (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 text-emerald-700 text-xs font-medium flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4" />
+                  {pwdMsg}
+                </div>
+              )}
+              {pwdErr && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 text-rose-700 text-xs font-medium">
+                  {pwdErr}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Current Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  New Password (minimum 6 characters)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingPwd}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
+              >
+                {savingPwd && <Loader2 className="w-4 h-4 animate-spin" />}
+                {savingPwd ? 'Updating Password...' : 'Update Password'}
+              </button>
+            </form>
+          )}
+
+          {tab === 'team' && isStoreOwner && (
+            <div className="space-y-5">
+              {teamError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 text-rose-700 text-xs font-medium">
+                  {teamError}
+                </div>
+              )}
+
+              {sharedCredential && (
+                <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                      Login Credentials Ready for {sharedCredential.name}
+                    </p>
+                    <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
+                      Mobile / Login ID: <strong>{sharedCredential.phone}</strong> · Password:{' '}
+                      <strong>{sharedCredential.password}</strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copyCredentials}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    {copiedCred ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedCred ? 'Copied!' : 'Copy & Share'}
+                  </button>
+                </div>
+              )}
+
+              <form
+                onSubmit={handleAddStaff}
+                className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-3"
+              >
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <UserPlus className="w-4 h-4 text-indigo-600" />
+                  Add Counter Staff Member
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Staff Full Name"
+                    value={newStaffName}
+                    onChange={(e) => setNewStaffName(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  />
+                  <input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    placeholder="10-digit Mobile"
+                    value={newStaffPhone}
+                    onChange={(e) => setNewStaffPhone(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  />
+                  <input
+                    type="text"
+                    required
+                    minLength={6}
+                    placeholder="Initial Password"
+                    value={newStaffPwd}
+                    onChange={(e) => setNewStaffPwd(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={addingStaff}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {addingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {addingStaff ? 'Creating Staff Login...' : 'Create Staff Login'}
+                </button>
+              </form>
+
+              {resetTargetMember && (
+                <form
+                  onSubmit={handleSubmitResetPassword}
+                  className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                      Set New Password for {resetTargetMember.name} ({resetTargetMember.phone})
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setResetTargetMember(null)}
+                      className="text-xs text-slate-500 hover:text-slate-800"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      required
+                      minLength={6}
+                      placeholder="Enter new password (min 6 chars)"
+                      value={resetPwdInput}
+                      onChange={(e) => setResetPwdInput(e.target.value)}
+                      className="flex-1 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                    />
+                    <button
+                      type="submit"
+                      disabled={resettingPwd}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                    >
+                      {resettingPwd && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      {resettingPwd ? 'Saving...' : 'Save New Password'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {loadingTeam ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                  Loading staff accounts...
+                </div>
+              ) : team.length === 0 ? (
+                <div className="p-8 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-center">
+                  <p className="text-sm font-bold text-slate-800 dark:text-white">
+                    No counter staff added yet
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Add your counter staff above so they can create bills and manage racks without accessing owner reports.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
+                  {team.map((member) => {
+                    const isEditing = editingMemberId === member.id;
+                    const isBusy = busyMemberId === member.id;
+
+                    return (
+                      <div
+                        key={member.id}
+                        className="px-4 py-3.5 bg-white dark:bg-slate-900 space-y-2.5"
+                      >
+                        {isEditing ? (
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                              type="text"
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
+                              placeholder="Staff Name"
+                              className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                            />
+                            <input
+                              type="tel"
+                              maxLength={10}
+                              value={editPhone}
+                              onChange={(e) => setEditPhone(e.target.value)}
+                              placeholder="10-digit Mobile"
+                              className="w-full sm:w-36 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={savingEdit}
+                                onClick={() => handleSaveEditMember(member.id)}
+                                className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                {savingEdit && <Loader2 className="w-3 h-3 animate-spin" />}
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingMemberId(null)}
+                                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                                  {member.name}
+                                </p>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    member.isActive
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                                  }`}
+                                >
+                                  {member.isActive ? 'Active' : 'Disabled'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                Login Mobile: <strong>{member.phone}</strong>
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setResetTargetMember(member);
+                                  setResetPwdInput('Welcome@123');
+                                  setEditingMemberId(null);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                                title="Reset Staff Password"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 text-indigo-600" />
+                                Reset Password
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => startEditMember(member)}
+                                className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                                title="Edit Name or Mobile"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleActive(member)}
+                                className={`p-1.5 rounded-xl border ${
+                                  member.isActive
+                                    ? 'border-amber-200 text-amber-600 hover:bg-amber-50'
+                                    : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50'
+                                }`}
+                                title={member.isActive ? 'Disable Staff Login' : 'Enable Staff Login'}
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Power className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDeleteMember(member)}
+                                className="p-1.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50"
+                                title="Delete Staff Member"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

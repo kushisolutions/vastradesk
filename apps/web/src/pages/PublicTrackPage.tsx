@@ -1,187 +1,214 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  CheckCircle2,
-  Clock,
-  MapPin,
   ArrowLeft,
-  ExternalLink,
+  Sparkles,
+  CheckCircle2,
+  MapPin,
+  Phone,
+  Loader2,
+  Printer,
 } from 'lucide-react';
-import { Order } from '../types';
-import { ThemeMode } from '../lib/useTheme';
-import { VastraDeskLogo, ThemeToggle, GarmentIcon } from '../components/VisualIcons';
+import { apiFetch } from '../lib/apiClient';
+import { OrderStepper } from '../components/OrderStepper';
+import { UpiQrCode } from '../components/UpiQrCode';
 
 interface PublicTrackPageProps {
-  order: Order;
-  storeName: string;
-  upiVpa: string;
-  theme?: ThemeMode;
-  onToggleTheme?: () => void;
-  onBack?: () => void;
+  token?: string;
+  onNavigate?: (path: string) => void;
 }
 
-const STEPS = ['RECEIVED', 'IN_PROCESS', 'READY', 'DELIVERED'] as const;
+export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavigate }) => {
+  const resolvedToken =
+    token || window.location.pathname.replace(/^\/track\//, '').split('/')[0];
 
-export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({
-  order,
-  storeName,
-  upiVpa,
-  theme = 'light',
-  onToggleTheme,
-  onBack,
-}) => {
-  const due = Math.max(0, order.totalAmount - order.paidAmount);
-  const currentIdx = STEPS.indexOf(order.status as any);
-  const upiLink =
-    upiVpa && due > 0
-      ? `upi://pay?pa=${encodeURIComponent(upiVpa)}&pn=${encodeURIComponent(
-          storeName,
-        )}&am=${due}&cu=INR&tn=${encodeURIComponent(order.orderNumber)}`
-      : null;
+  const [data, setData] = useState<any | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [isStaffLoggedIn, setIsStaffLoggedIn] = useState(false);
+
+  useEffect(() => {
+    apiFetch('/api/v1/auth/me')
+      .then((res) => setIsStaffLoggedIn(Boolean(res?.user)))
+      .catch(() => setIsStaffLoggedIn(false));
+  }, []);
+
+  useEffect(() => {
+    if (!resolvedToken) return;
+    setLoading(true);
+    apiFetch(`/api/v1/public/track/${resolvedToken}`)
+      .then((res) => setData(res))
+      .catch((err: any) => setError(err?.message || 'Receipt not found.'))
+      .finally(() => setLoading(false));
+  }, [resolvedToken]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center gap-3 p-4">
+        <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+        <p className="text-xs font-semibold text-slate-500">Loading digital receipt...</p>
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 text-center space-y-3">
+          <p className="text-base font-bold text-slate-900 dark:text-white">
+            Receipt Not Available
+          </p>
+          <p className="text-xs text-slate-500">{error}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const { order, customer, tenant, items } = data;
+  const dueAmount = Math.max(0, Number(order.totalAmount) - Number(order.paidAmount));
 
   return (
-    <div className="max-w-lg mx-auto space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        {onBack ? (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 py-6 px-4">
+      <div className="max-w-xl mx-auto space-y-4">
+        <div className="flex items-center justify-between">
+          {isStaffLoggedIn ? (
+            <a
+              href="/orders"
+              onClick={(e) => {
+                if (onNavigate) {
+                  e.preventDefault();
+                  onNavigate('/orders');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to Store Dashboard
+            </a>
+          ) : (
+            <span className="text-xs font-semibold text-slate-400">
+              Official Digital Receipt
+            </span>
+          )}
+
           <button
             type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
+            onClick={() => window.print()}
+            className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shadow-sm"
           >
-            <ArrowLeft className="w-4 h-4" /> Back to Store Dashboard
+            <Printer className="w-3.5 h-3.5" />
+            Print / Save PDF
           </button>
-        ) : (
-          <span />
-        )}
-        {onToggleTheme && <ThemeToggle theme={theme} onToggle={onToggleTheme} showLabel />}
-      </div>
+        </div>
 
-      <div className="smooth-card p-5 sm:p-6 space-y-5">
-        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
-          <div className="flex items-center gap-2.5">
-            <VastraDeskLogo className="w-10 h-10 rounded-xl shrink-0" />
-            <div>
-              <h1 className="font-bold text-slate-900 dark:text-slate-100 text-base">
-                {storeName}
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Digital Garment Receipt</p>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 sm:p-7 shadow-sm space-y-6">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                  {tenant.name}
+                </h1>
+                <p className="text-xs text-slate-500">Customer Digital Receipt</p>
+              </div>
+            </div>
+
+            <div className="text-right">
+              <p className="text-base font-extrabold text-indigo-600 dark:text-indigo-400">
+                {order.orderNumber}
+              </p>
+              <p className="text-xs text-slate-400">
+                Due {new Date(order.expectedDeliveryAt).toLocaleDateString('en-IN')}
+              </p>
             </div>
           </div>
-          <div className="text-right">
-            <p className="font-bold text-indigo-700 dark:text-indigo-400 text-sm">
-              {order.orderNumber}
+
+          <div className="p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+            <OrderStepper status={order.status} rackLocation={order.rackLocation} />
+          </div>
+
+          <div className="space-y-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Garments for {customer.name}
             </p>
-            <p className="text-[11px] text-slate-400">Due {order.expectedDeliveryAt}</p>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-4 gap-1.5 text-center">
-          {STEPS.map((step, idx) => {
-            const done = currentIdx >= idx;
-            return (
-              <div key={step} className="space-y-1.5">
-                <div
-                  className={`h-1.5 rounded-full ${
-                    done ? 'bg-indigo-600 dark:bg-indigo-500' : 'bg-slate-200 dark:bg-slate-800'
-                  }`}
-                />
-                <p
-                  className={`text-[10px] font-bold ${
-                    done ? 'text-indigo-700 dark:text-indigo-400' : 'text-slate-400'
-                  }`}
-                >
-                  {step.replace('_', ' ')}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-
-        {order.rackLocation && (
-          <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-100 dark:border-indigo-800/60 flex items-center gap-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200">
-            <MapPin className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            Ready at Counter Rack: <span className="font-bold">{order.rackLocation}</span>
-          </div>
-        )}
-
-        <div className="space-y-2">
-          <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Garments ({order.customerName})
-          </p>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {order.items.map((item) => (
-              <div key={item.id} className="py-2.5 flex items-center justify-between gap-2 text-sm">
-                <div className="flex items-center gap-2.5">
-                  <GarmentIcon itemName={item.itemName} size="sm" />
-                  <div>
-                    <p className="font-semibold text-slate-900 dark:text-slate-100">
-                      {item.quantity}× {item.itemName}{' '}
-                      <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
-                        ({item.serviceType})
-                      </span>
-                    </p>
-                    {item.itemNotes && (
-                      <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
-                        Note: {item.itemNotes}
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {items.map((item: any) => {
+                const garmentName = (
+                  item.service?.itemName ||
+                  item.service?.name ||
+                  'Garment'
+                ).replace(/^\[ARCHIVED\]\s*/, '');
+                return (
+                  <div key={item.id} className="py-3 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">
+                        {item.quantity} × {garmentName}
                       </p>
-                    )}
+                      <p className="text-xs text-slate-500">
+                        {item.service?.serviceType || item.service?.category} · ₹{item.unitPrice} per item
+                      </p>
+                    </div>
+                    <p className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      ₹{item.lineTotal}
+                    </p>
                   </div>
-                </div>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  ₹{item.unitPrice * item.quantity}
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 space-y-2 text-sm">
+            <div className="flex justify-between text-slate-600 dark:text-slate-300">
+              <span>Total Bill</span>
+              <span className="font-bold text-slate-900 dark:text-white">
+                ₹{order.totalAmount}
+              </span>
+            </div>
+            <div className="flex justify-between text-slate-600 dark:text-slate-300">
+              <span>Advance / Paid</span>
+              <span className="font-bold text-emerald-600">₹{order.paidAmount}</span>
+            </div>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex justify-between text-base font-extrabold">
+              <span className="text-slate-900 dark:text-white">Balance Due</span>
+              <span className={dueAmount > 0 ? 'text-amber-600' : 'text-emerald-600'}>
+                ₹{dueAmount}
+              </span>
+            </div>
+          </div>
+
+          {dueAmount > 0 && order.status !== 'CANCELLED' ? (
+            <UpiQrCode
+              upiId={tenant.upiId}
+              payeeName={tenant.name}
+              amount={dueAmount}
+              orderNumber={order.orderNumber}
+            />
+          ) : (
+            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-2">
+              <CheckCircle2 className="w-4 h-4" />
+              Bill Paid in Full · Thank you for choosing {tenant.name}
+            </div>
+          )}
+
+          {(tenant.phone || tenant.address) && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              {tenant.address && (
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5" />
+                  {tenant.address}
                 </span>
-              </div>
-            ))}
-          </div>
+              )}
+              {tenant.phone && (
+                <a href={`tel:${tenant.phone}`} className="inline-flex items-center gap-1">
+                  <Phone className="w-3.5 h-3.5" />
+                  {tenant.phone}
+                </a>
+              )}
+            </div>
+          )}
         </div>
-
-        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 space-y-1.5 text-sm">
-          <div className="flex justify-between text-slate-600 dark:text-slate-300">
-            <span>Total Bill</span>
-            <span className="font-semibold text-slate-900 dark:text-slate-100">
-              ₹{order.totalAmount}
-            </span>
-          </div>
-          <div className="flex justify-between text-slate-600 dark:text-slate-300">
-            <span>Advance / Paid</span>
-            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-              ₹{order.paidAmount}
-            </span>
-          </div>
-          <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700 font-bold text-base text-slate-900 dark:text-slate-100">
-            <span>Balance Due</span>
-            <span
-              className={
-                due > 0
-                  ? 'text-amber-700 dark:text-amber-400'
-                  : 'text-emerald-700 dark:text-emerald-400'
-              }
-            >
-              ₹{due}
-            </span>
-          </div>
-        </div>
-
-        {upiLink ? (
-          <div className="space-y-2 text-center">
-            <a
-              href={upiLink}
-              className="w-full min-h-[46px] py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm"
-            >
-              Pay ₹{due} via UPI App <ExternalLink className="w-4 h-4" />
-            </a>
-            <p className="text-[11px] text-slate-400">
-              UPI ID: {upiVpa} · Show payment confirmation at counter pickup
-            </p>
-          </div>
-        ) : due === 0 ? (
-          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Paid in Full
-          </div>
-        ) : (
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-xs font-medium flex items-center justify-center gap-1.5">
-            <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" /> Pay ₹{due} at store pickup
-          </div>
-        )}
       </div>
     </div>
   );
