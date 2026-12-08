@@ -1,73 +1,410 @@
-import { Controller, Get, Post, Patch, Body, Param, Query, Req, Headers, UseGuards } from '@nestjs/common';
-import { OrdersService, CreateOrderDto } from './orders.service';
-import { JwtAuthGuard } from '../../common/auth/jwt-auth.guard';
-import { RolesGuard } from '../../common/auth/roles.guard';
-import { Roles } from '../../common/auth/roles.decorator';
-import { R2StorageService } from '../../common/storage/r2.service';
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Body,
+  Param,
+  Query,
+  Req,
+  Headers,
+  Inject,
+  Optional,
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { EVENT_BUS } from '../../common/events/event-bus.interface';
+import { WhatsAppWorker, OrderWaEvent } from '../notifications/whatsapp.worker';
+import { verifyRequestSession } from '../../common/auth/session.util';
 
-@Controller('api/v1/pos')
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles('OWNER', 'STAFF')
+function normalizeIndianMobile(raw: string): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+
+@Controller(['orders', 'api/v1/orders'])
 export class OrdersController {
   constructor(
-    private readonly ordersService: OrdersService,
-    private readonly r2: R2StorageService,
+    private readonly prisma: PrismaService,
+    @Optional() private readonly whatsAppWorker?: WhatsAppWorker,
+    @Optional() @Inject(EVENT_BUS) private readonly eventBus?: any,
   ) {}
 
-  @Get('customers/search')
-  searchCustomers(@Req() req: any, @Query('q') q: string) {
-    return this.ordersService.searchCustomer(req.user.tenantId, q || '');
+  private async dispatchOrderWhatsApp(
+    tenantId: string,
+    orderId: string,
+    event: OrderWaEvent,
+  ): Promise<void> {
+    if (this.whatsAppWorker) {
+      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event);
+      return;
+    }
+    if (this.eventBus && typeof this.eventBus.publish === 'function') {
+      await this.eventBus.publish(event, { tenantId, orderId });
+    }
   }
 
-  @Post('uploads/presign')
-  presignUpload(@Req() req: any, @Body() body: { contentType?: string }) {
-    return this.r2.createPresignedUpload(req.user.tenantId, body.contentType);
-  }
-
-  @Get('orders')
-  listOrders(@Req() req: any, @Query('q') q?: string, @Query('status') status?: string) {
-    return this.ordersService.listOrders(req.user.tenantId, q, status);
-  }
-
-  @Post('orders')
-  createOrder(
+  @Get()
+  async listOrders(
     @Req() req: any,
-    @Headers('idempotency-key') idempotencyKey: string,
-    @Body() dto: CreateOrderDto,
+    @Headers('authorization') authHeader?: string,
+    @Query('q') q?: string,
+    @Query('status') status?: string,
   ) {
-    return this.ordersService.createOrder(req.user.tenantId, {
-      ...dto,
-      idempotencyKey: idempotencyKey || dto.idempotencyKey,
+    const claims = verifyRequestSession(req, authHeader);
+    const search = (q || '').trim();
+
+    return this.prisma.order.findMany({
+      where: {
+        tenantId: claims.tenantId,
+        ...(status && status !== 'ALL' ? { status: status as any } : {}),
+        ...(search
+          ? {
+              OR: [
+                { orderNumber: { contains: search, mode: 'insensitive' } },
+                { rackLocation: { contains: search, mode: 'insensitive' } },
+                { customer: { name: { contains: search, mode: 'insensitive' } } },
+                { customer: { phone: { contains: search } } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        customer: true,
+        items: {
+          include: {
+            service: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
     });
   }
 
-  @Patch('orders/:id/ready')
-  markReady(
+  @Get('customers/search')
+  async searchCustomers(
     @Req() req: any,
-    @Param('id') id: string,
-    @Body() body: { rackLocation: string },
+    @Headers('authorization') authHeader?: string,
+    @Query('q') q?: string,
   ) {
-    return this.ordersService.markReady(req.user.tenantId, id, body.rackLocation);
+    const claims = verifyRequestSession(req, authHeader);
+    const query = (q || '').trim();
+    if (!query) return [];
+
+    const normalized = normalizeIndianMobile(query);
+
+    return this.prisma.customer.findMany({
+      where: {
+        tenantId: claims.tenantId,
+        OR: [
+          { phone: { contains: query } },
+          ...(normalized ? [{ phone: { contains: normalized } }] : []),
+          { name: { contains: query, mode: 'insensitive' } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+    });
   }
 
-  @Post('orders/:id/deliver')
-  recordPaymentAndDeliver(
+  @Get(':id')
+  async getOrder(
     @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
     @Param('id') id: string,
-    @Body() body: { paymentMode: 'CASH' | 'UPI'; amountPaidNow: number; deliverNow?: boolean },
   ) {
-    return this.ordersService.recordPaymentAndDeliver(
-      req.user.tenantId,
-      id,
-      body.paymentMode,
-      body.amountPaidNow,
-      body.deliverNow ?? true,
-    );
+    const claims = verifyRequestSession(req, authHeader);
+    const order = await this.prisma.order.findFirst({
+      where: { id, tenantId: claims.tenantId },
+      include: {
+        customer: true,
+        items: { include: { service: true } },
+      },
+    });
+    if (!order) throw new NotFoundException('Order not found.');
+    return order;
   }
 
-  @Patch('orders/:id/cancel')
-  @Roles('OWNER')
-  cancelOrder(@Req() req: any, @Param('id') id: string) {
-    return this.ordersService.cancelOrder(req.user.tenantId, id);
+  @Post()
+  async createOrder(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Body()
+    body: {
+      customerPhone?: string;
+      customerName?: string;
+      expectedDeliveryAt?: string;
+      advancePaid?: number;
+      advanceMode?: string;
+      items?: Array<{
+        serviceId: string;
+        quantity: number;
+        unitPrice?: number;
+        itemNotes?: string;
+        damagePhotoUrl?: string;
+      }>;
+    },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims.tenantId;
+
+    const phone = normalizeIndianMobile(body.customerPhone || '');
+    const customerName = (body.customerName || '').trim();
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+
+    if (phone.length < 10) {
+      throw new BadRequestException('Please enter a valid 10-digit customer mobile number.');
+    }
+    if (!customerName) {
+      throw new BadRequestException('Customer name is required.');
+    }
+    if (rawItems.length === 0) {
+      throw new BadRequestException('Select at least one garment item.');
+    }
+
+    const [tenant, services, existingOrderCount] = await Promise.all([
+      this.prisma.tenant.findUnique({ where: { id: tenantId } }),
+      this.prisma.service.findMany({
+        where: {
+          tenantId,
+          id: { in: rawItems.map((i) => i.serviceId) },
+        },
+      }),
+      this.prisma.order.count({ where: { tenantId } }),
+    ]);
+
+    if (!tenant) throw new NotFoundException('Store not found.');
+
+    const orderNumber = `${tenant.storeCode}-${String(existingOrderCount + 1).padStart(4, '0')}`;
+    const serviceMap = new Map(services.map((s) => [s.id, s]));
+
+    const orderItemsData: Array<{
+      tenantId: string;
+      serviceId: string;
+      quantity: number;
+      unitPrice: number;
+      tagCode: string;
+      itemNotes?: string;
+      damagePhotoUrl?: string;
+    }> = [];
+
+    let totalAmount = 0;
+
+    rawItems.forEach((item, idx) => {
+      const svc = serviceMap.get(item.serviceId);
+      if (!svc) {
+        throw new BadRequestException('One or more selected services no longer exist.');
+      }
+      const qty = Math.max(1, Math.round(Number(item.quantity || 1)));
+      const isExpress = (item.itemNotes || '').toLowerCase().includes('express');
+      const unitPrice =
+        item.unitPrice !== undefined && !Number.isNaN(Number(item.unitPrice))
+          ? Math.max(0, Number(item.unitPrice))
+          : Math.round(Number(svc.basePrice) * (isExpress ? 1.5 : 1));
+
+      totalAmount += unitPrice * qty;
+      orderItemsData.push({
+        tenantId,
+        serviceId: svc.id,
+        quantity: qty,
+        unitPrice,
+        tagCode: `${orderNumber}-${idx + 1}`,
+        ...(item.itemNotes ? { itemNotes: item.itemNotes } : {}),
+        ...(item.damagePhotoUrl ? { damagePhotoUrl: item.damagePhotoUrl } : {}),
+      });
+    });
+
+    let customer = await this.prisma.customer.findFirst({
+      where: { tenantId, phone },
+    });
+
+    if (customer) {
+      if (customer.name !== customerName) {
+        customer = await this.prisma.customer.update({
+          where: { id: customer.id },
+          data: { name: customerName },
+        });
+      }
+    } else {
+      customer = await this.prisma.customer.create({
+        data: {
+          tenantId,
+          name: customerName,
+          phone,
+        },
+      });
+    }
+
+    const paidAmount = Math.min(totalAmount, Math.max(0, Number(body.advancePaid || 0)));
+    const paymentStatus =
+      paidAmount >= totalAmount ? 'PAID' : paidAmount > 0 ? 'PARTIAL' : 'UNPAID';
+
+    const expectedDelivery = body.expectedDeliveryAt
+      ? new Date(body.expectedDeliveryAt)
+      : new Date(Date.now() + 2 * 86400000);
+
+    const created = await this.prisma.order.create({
+      data: {
+        tenantId,
+        customerId: customer.id,
+        orderNumber,
+        publicToken: randomUUID(),
+        status: 'RECEIVED',
+        totalAmount,
+        paidAmount,
+        paymentStatus,
+        paymentMode: paidAmount > 0 ? (body.advanceMode || 'CASH').toUpperCase() : null,
+        expectedDeliveryAt: expectedDelivery,
+        items: {
+          create: orderItemsData,
+        },
+      } as any,
+      include: {
+        customer: true,
+        items: {
+          include: {
+            service: true,
+          },
+        },
+      },
+    });
+
+    this.dispatchOrderWhatsApp(tenantId, created.id, 'ORDER_CREATED').catch(() => {});
+
+    return created;
+  }
+
+  @Patch(':id/ready')
+  async markOrderReady(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+    @Body() body: { rackLocation?: string },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const existing = await this.prisma.order.findFirst({
+      where: { id, tenantId: claims.tenantId },
+    });
+    if (!existing) throw new NotFoundException('Order not found.');
+
+    const rackLocation = (body.rackLocation || 'A-1').trim();
+
+    const updated = await this.prisma.order.update({
+      where: { id: existing.id },
+      data: {
+        status: 'READY',
+        rackLocation,
+      } as any,
+      include: {
+        customer: true,
+        items: { include: { service: true } },
+      },
+    });
+
+    this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_READY').catch(() => {});
+
+    return updated;
+  }
+
+  @Patch(':id/deliver')
+  async deliverOrder(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      paymentMode?: string;
+      amountPaidNow?: number;
+      deliverNow?: boolean;
+    },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const existing = await this.prisma.order.findFirst({
+      where: { id, tenantId: claims.tenantId },
+    });
+    if (!existing) throw new NotFoundException('Order not found.');
+
+    const total = Number(existing.totalAmount || 0);
+    const alreadyPaid = Number(existing.paidAmount || 0);
+    const addAmount = Math.max(0, Number(body.amountPaidNow || 0));
+    const nextPaid = Math.min(total, alreadyPaid + addAmount);
+    const nextPaymentStatus =
+      nextPaid >= total ? 'PAID' : nextPaid > 0 ? 'PARTIAL' : 'UNPAID';
+    const shouldDeliver = body.deliverNow !== false;
+
+    const updated = await this.prisma.order.update({
+      where: { id: existing.id },
+      data: {
+        paidAmount: nextPaid,
+        paymentStatus: nextPaymentStatus,
+        ...(body.paymentMode ? { paymentMode: body.paymentMode.toUpperCase() } : {}),
+        ...(shouldDeliver
+          ? {
+              status: 'DELIVERED',
+              deliveredAt: new Date(),
+            }
+          : {}),
+      } as any,
+      include: {
+        customer: true,
+        items: { include: { service: true } },
+      },
+    });
+
+    if (shouldDeliver) {
+      this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_DELIVERED').catch(() => {});
+    }
+
+    return updated;
+  }
+
+  @Patch(':id/cancel')
+  async cancelOrder(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const existing = await this.prisma.order.findFirst({
+      where: { id, tenantId: claims.tenantId },
+    });
+    if (!existing) throw new NotFoundException('Order not found.');
+
+    return this.prisma.order.update({
+      where: { id: existing.id },
+      data: { status: 'CANCELLED' } as any,
+    });
+  }
+
+  @Post(':id/resend-whatsapp')
+  async resendWhatsApp(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const order = await this.prisma.order.findFirst({
+      where: { id, tenantId: claims.tenantId },
+    });
+    if (!order) throw new NotFoundException('Order not found.');
+
+    const event: OrderWaEvent =
+      order.status === 'DELIVERED'
+        ? 'ORDER_DELIVERED'
+        : order.status === 'READY'
+          ? 'ORDER_READY'
+          : 'ORDER_CREATED';
+
+    await this.dispatchOrderWhatsApp(claims.tenantId, order.id, event);
+
+    return {
+      queued: true,
+      event,
+      orderNumber: order.orderNumber,
+    };
   }
 }

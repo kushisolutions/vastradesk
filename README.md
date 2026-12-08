@@ -64,3 +64,32 @@ zoneid:
 
 accountid:
 4aad71e1a497713c115342ad55d438ac
+
+
+## DataBase settings.
+## UAT 
+- URL - postgresql://postgres.qkutlncrpcvrymvanjbz:[YOUR-DATABASE-PASSWORD]@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres
+
+host=aws-1-ap-northeast-1.pooler.supabase.com
+port=5432
+database=postgres
+user=postgres.qkutlncrpcvrymvanjbz
+
+export UAT_DB_URL="postgresql://postgres.qkutlncrpcvrymvanjbz:Goodyear@2026!@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres"
+
+$env:DATABASE_URL="postgresql://postgres.qkutlncrpcvrymvanjbz:Goodyear8885469599@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres"
+pnpm --filter api exec prisma db push
+pnpm --filter api prisma:seed
+
+## Meta Access Token: 
+EAAgVkUBREGoBTMgYlPQYR3Mo5MwjuZABjsWM1LbHOB0otKQuQms3scwYNpplIgmWZAiR4muQoDRE7TQbmfT3FNA31UEenbmoOZB4iUpsmZAe7jr47qEZCUdb5UFvSslpO8FhMjGyEsMkd8wqSOSlFFRMQ3V88R2lXkZBxfwXnK6Ds05XYNARYmRKI64zyDfAZDZD
+
+curl.exe -X GET "https://graph.facebook.com/v22.0/1559459147249537?metadata=1&access_token=EAAgVkUBREGoBTMgYlPQYR3Mo5MwjuZABjsWM1LbHOB0otKQuQms3scwYNpplIgmWZAiR4muQoDRE7TQbmfT3FNA31UEenbmoOZB4iUpsmZAe7jr47qEZCUdb5UFvSslpO8FhMjGyEsMkd8wqSOSlFFRMQ3V88R2lXkZBxfwXnK6Ds05XYNARYmRKI64zyDfAZDZD"
+
+
+## PROD: 
+postgresql://postgres.tijfczxkqknwhhmcikgs:[YOUR-DATABASE-PASSWORD]@aws-1-ap-south-1.pooler.supabase.com:5432/postgres
+host=aws-1-ap-south-1.pooler.supabase.com
+port=5432
+database=postgres
+user=postgres.tijfczxkqknwhhmcikgs

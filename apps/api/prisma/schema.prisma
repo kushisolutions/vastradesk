@@ -114,6 +114,7 @@ model Order {
   tenant   Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   customer Customer    @relation(fields: [customerId], references: [id])
   items    OrderItem[]
+  whatsappLogs WhatsAppLog[]
 
   @@unique([tenantId, orderNumber])
   @@index([tenantId, status])
