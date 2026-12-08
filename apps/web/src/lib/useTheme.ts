@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 
+export type ThemeMode = 'light' | 'dark';
+
 export function useTheme() {
   const [dark, setDark] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
@@ -7,9 +9,15 @@ export function useTheme() {
       : false,
   );
 
+  const theme: ThemeMode = dark ? 'dark' : 'light';
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
   }, [dark]);
 
-  return { dark, setDark, toggleTheme: () => setDark((d) => !d) };
+  const setTheme = (mode: ThemeMode) => {
+    setDark(mode === 'dark');
+  };
+
+  return { dark, setDark, theme, setTheme, toggleTheme: () => setDark((d) => !d) };
 }
