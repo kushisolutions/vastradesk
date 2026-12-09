@@ -28,7 +28,24 @@ export class StoreController {
       ...svc,
       name: cleanItemName,
       itemName: cleanItemName,
-      basePrice: Number(svc.basePrice),
+      basePrice: Number(svc.basePrice ?? 0),
+    };
+  }
+
+  private serializeStoreProfile(tenant: any) {
+    return {
+      id: tenant.id,
+      name: tenant.name,
+      storeCode: tenant.storeCode,
+      upiId: tenant.upiVpa || '',
+      upiVpa: tenant.upiVpa || '',
+      phone: tenant.phone || '',
+      address: tenant.address || '',
+      gstEnabled: Boolean(tenant.gstEnabled),
+      gstin: tenant.gstin || '',
+      gstRate: Number(tenant.gstRate ?? 18),
+      gstInclusive: Boolean(tenant.gstInclusive),
+      expressFee: Number(tenant.expressFee ?? 40),
     };
   }
 
@@ -37,21 +54,26 @@ export class StoreController {
     const claims = verifyRequestSession(req, authHeader);
     const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
     if (!tenant) throw new NotFoundException('Store not found.');
-    return {
-      id: tenant.id,
-      name: tenant.name,
-      storeCode: tenant.storeCode,
-      upiId: (tenant as any).upiId || '',
-      phone: (tenant as any).phone || '',
-      address: (tenant as any).address || '',
-    };
+    return this.serializeStoreProfile(tenant);
   }
 
   @Patch('profile')
   async updateStoreProfile(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
-    @Body() body: { name?: string; upiId?: string; phone?: string; address?: string },
+    @Body()
+    body: {
+      name?: string;
+      upiId?: string;
+      upiVpa?: string;
+      phone?: string;
+      address?: string;
+      gstEnabled?: boolean;
+      gstin?: string;
+      gstRate?: number;
+      gstInclusive?: boolean;
+      expressFee?: number;
+    },
   ) {
     const claims = verifyRequestSession(req, authHeader);
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
@@ -60,22 +82,222 @@ export class StoreController {
 
     const patch: any = {};
     if (body.name?.trim()) patch.name = body.name.trim();
-    if (body.upiId !== undefined) patch.upiId = body.upiId.trim() || null;
-    if (body.phone !== undefined) patch.phone = body.phone.trim() || null;
+    const rawUpi = body.upiId !== undefined ? body.upiId : body.upiVpa;
+    if (rawUpi !== undefined) patch.upiVpa = rawUpi.trim() || null;
+    if (body.phone?.trim()) patch.phone = body.phone.trim();
     if (body.address !== undefined) patch.address = body.address.trim() || null;
+
+    if (body.gstEnabled !== undefined) patch.gstEnabled = Boolean(body.gstEnabled);
+    if (body.gstin !== undefined) patch.gstin = body.gstin.trim().toUpperCase() || null;
+    if (body.gstRate !== undefined && !Number.isNaN(Number(body.gstRate))) {
+      patch.gstRate = Math.min(28, Math.max(0, Number(body.gstRate)));
+    }
+    if (body.gstInclusive !== undefined) patch.gstInclusive = Boolean(body.gstInclusive);
+    if (body.expressFee !== undefined && !Number.isNaN(Number(body.expressFee))) {
+      patch.expressFee = Math.max(0, Number(body.expressFee));
+    }
 
     const updated = await this.prisma.tenant.update({
       where: { id: claims.tenantId },
       data: patch,
     });
 
+    return this.serializeStoreProfile(updated);
+  }
+
+  @Get('catalog-hierarchy')
+  async getCatalogHierarchy(@Req() req: any, @Headers('authorization') authHeader?: string) {
+    const claims = verifyRequestSession(req, authHeader);
+    const [categories, garmentTypes, services, storeRates] = await Promise.all([
+      this.prisma.garmentCategory.findMany({
+        where: { isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      this.prisma.garmentType.findMany({
+        where: { isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      this.prisma.garmentService.findMany({
+        where: { isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      this.prisma.storeServiceRate.findMany({
+        where: { tenantId: claims.tenantId },
+        include: {
+          category: true,
+          garmentType: true,
+          service: true,
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+
+    return {
+      categories,
+      garmentTypes,
+      services,
+      rates: storeRates.map((r) => ({
+        id: r.id,
+        tenantId: r.tenantId,
+        categoryId: r.categoryId,
+        categoryName: r.category?.name || '',
+        garmentTypeId: r.garmentTypeId,
+        garmentTypeName: r.garmentType?.name || '',
+        defaultTurnaroundDays: r.garmentType?.defaultTurnaroundDays ?? 2,
+        serviceId: r.serviceId,
+        serviceName: r.service?.name || '',
+        basePrice: Number(r.basePrice ?? 0),
+        isVisibleInPos: Boolean(r.isVisibleInPos),
+      })),
+    };
+  }
+
+  @Get('rates')
+  async listStoreRates(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+    @Query('visibleOnly') visibleOnly?: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const rows = await this.prisma.storeServiceRate.findMany({
+      where: {
+        tenantId: claims.tenantId,
+        ...(visibleOnly === 'true' ? { isVisibleInPos: true } : {}),
+      },
+      include: {
+        category: true,
+        garmentType: true,
+        service: true,
+      },
+      orderBy: [
+        { category: { sortOrder: 'asc' } },
+        { garmentType: { sortOrder: 'asc' } },
+        { service: { sortOrder: 'asc' } },
+      ],
+    });
+
+    return rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenantId,
+      categoryId: r.categoryId,
+      categoryName: r.category?.name || '',
+      garmentTypeId: r.garmentTypeId,
+      garmentTypeName: r.garmentType?.name || '',
+      defaultTurnaroundDays: r.garmentType?.defaultTurnaroundDays ?? 2,
+      serviceId: r.serviceId,
+      serviceName: r.service?.name || '',
+      basePrice: Number(r.basePrice ?? 0),
+      isVisibleInPos: Boolean(r.isVisibleInPos),
+    }));
+  }
+
+  @Post('rates/upsert')
+  async upsertStoreRate(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Body()
+    body: {
+      categoryId: string;
+      garmentTypeId: string;
+      serviceId: string;
+      basePrice?: number;
+      isVisibleInPos?: boolean;
+    },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    if (!body.categoryId || !body.garmentTypeId || !body.serviceId) {
+      throw new BadRequestException('Category, Garment Type, and Garment Service are required.');
+    }
+    const basePrice =
+      body.basePrice === undefined || body.basePrice === null ? 0 : Math.max(0, Number(body.basePrice));
+    if (Number.isNaN(basePrice)) {
+      throw new BadRequestException('Enter a valid price in ₹.');
+    }
+
+    const row = await this.prisma.storeServiceRate.upsert({
+      where: {
+        tenantId_categoryId_garmentTypeId_serviceId: {
+          tenantId: claims.tenantId,
+          categoryId: body.categoryId,
+          garmentTypeId: body.garmentTypeId,
+          serviceId: body.serviceId,
+        },
+      },
+      update: {
+        basePrice,
+        ...(body.isVisibleInPos !== undefined ? { isVisibleInPos: Boolean(body.isVisibleInPos) } : {}),
+      },
+      create: {
+        tenantId: claims.tenantId,
+        categoryId: body.categoryId,
+        garmentTypeId: body.garmentTypeId,
+        serviceId: body.serviceId,
+        basePrice,
+        isVisibleInPos: body.isVisibleInPos !== false,
+      },
+      include: {
+        category: true,
+        garmentType: true,
+        service: true,
+      },
+    });
+
+    return {
+      id: row.id,
+      tenantId: row.tenantId,
+      categoryId: row.categoryId,
+      categoryName: row.category?.name || '',
+      garmentTypeId: row.garmentTypeId,
+      garmentTypeName: row.garmentType?.name || '',
+      serviceId: row.serviceId,
+      serviceName: row.service?.name || '',
+      basePrice: Number(row.basePrice ?? 0),
+      isVisibleInPos: Boolean(row.isVisibleInPos),
+    };
+  }
+
+  @Patch('rates/:id')
+  async updateStoreRate(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+    @Body() body: { basePrice?: number; isVisibleInPos?: boolean },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const existing = await this.prisma.storeServiceRate.findFirst({
+      where: { id, tenantId: claims.tenantId },
+    });
+    if (!existing) throw new NotFoundException('Store service rate not found.');
+
+    const patch: any = {};
+    if (body.basePrice !== undefined && !Number.isNaN(Number(body.basePrice))) {
+      patch.basePrice = Math.max(0, Number(body.basePrice));
+    }
+    if (body.isVisibleInPos !== undefined) {
+      patch.isVisibleInPos = Boolean(body.isVisibleInPos);
+    }
+
+    const updated = await this.prisma.storeServiceRate.update({
+      where: { id },
+      data: patch,
+      include: {
+        category: true,
+        garmentType: true,
+        service: true,
+      },
+    });
+
     return {
       id: updated.id,
-      name: updated.name,
-      storeCode: updated.storeCode,
-      upiId: (updated as any).upiId || '',
-      phone: (updated as any).phone || '',
-      address: (updated as any).address || '',
+      tenantId: updated.tenantId,
+      categoryId: updated.categoryId,
+      categoryName: updated.category?.name || '',
+      garmentTypeId: updated.garmentTypeId,
+      garmentTypeName: updated.garmentType?.name || '',
+      serviceId: updated.serviceId,
+      serviceName: updated.service?.name || '',
+      basePrice: Number(updated.basePrice ?? 0),
+      isVisibleInPos: Boolean(updated.isVisibleInPos),
     };
   }
 
@@ -114,12 +336,12 @@ export class StoreController {
     const claims = verifyRequestSession(req, authHeader);
     const itemName = (body.itemName || body.name || '').trim();
     const serviceType = (body.serviceType || body.category || 'Dry Clean').trim();
-    const category = (body.category || 'Garments').trim();
-    const rawPrice = body.basePrice === undefined || body.basePrice === null ? 0 : Number(body.basePrice);
-    const basePrice = rawPrice;
+    const category = (body.category || "Men's Wear").trim();
+    const rawPrice =
+      body.basePrice === undefined || body.basePrice === null ? 0 : Number(body.basePrice);
 
     if (!itemName) throw new BadRequestException('Garment / service item name is required.');
-    if (Number.isNaN(basePrice) || basePrice < 0) {
+    if (Number.isNaN(rawPrice) || rawPrice < 0) {
       throw new BadRequestException('Enter a valid price in ₹.');
     }
 
@@ -129,7 +351,7 @@ export class StoreController {
         itemName,
         serviceType,
         category,
-        basePrice,
+        basePrice: rawPrice,
         isActive: body.isActive !== false,
       },
     });
@@ -261,7 +483,7 @@ export class StoreController {
       readyCount: orders.filter((o) => o.status === 'READY').length,
       inShopCount: orders.filter((o) => o.status === 'RECEIVED' || o.status === 'IN_PROCESS').length,
       staff,
-      waQuotaMonthly: tenant?.waQuotaMonthly || 500,
+      waQuotaMonthly: tenant?.waQuotaMonthly || 800,
     };
   }
 
@@ -556,7 +778,7 @@ export class StoreController {
         st.revenue += lineRev;
         serviceTypeStats.set(svcType, st);
 
-        if ((item.itemNotes || '').toLowerCase().includes('express')) {
+        if ((item.itemNotes || '').toLowerCase().includes('express') || Number(o.expressFee || 0) > 0) {
           orderHasExpress = true;
         }
       }
@@ -729,7 +951,7 @@ export class StoreController {
         peakSlotOrders,
         waSentInRange,
         waSentThisMonth,
-        waQuotaMonthly: tenant?.waQuotaMonthly || 500,
+        waQuotaMonthly: tenant?.waQuotaMonthly || 800,
       },
       trendSeries,
       insights,

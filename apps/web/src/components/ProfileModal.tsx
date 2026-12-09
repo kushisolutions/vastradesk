@@ -40,9 +40,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [name, setName] = useState(user?.name || '');
   const [phone, setPhone] = useState(user?.phone || '');
   const [storeName, setStoreName] = useState(tenant?.name || '');
-  const [upiId, setUpiId] = useState(tenant?.upiId || '');
+  const [upiId, setUpiId] = useState(tenant?.upiId || tenant?.upiVpa || '');
   const [storePhone, setStorePhone] = useState(tenant?.phone || '');
   const [storeAddress, setStoreAddress] = useState(tenant?.address || '');
+  const [expressFee, setExpressFee] = useState(String(tenant?.expressFee ?? 40));
+  const [gstEnabled, setGstEnabled] = useState(Boolean(tenant?.gstEnabled));
+  const [gstin, setGstin] = useState(tenant?.gstin || '');
+  const [gstRate, setGstRate] = useState(String(tenant?.gstRate ?? 18));
+  const [gstInclusive, setGstInclusive] = useState(Boolean(tenant?.gstInclusive));
   const [savingAccount, setSavingAccount] = useState(false);
   const [accountMsg, setAccountMsg] = useState<string | null>(null);
   const [accountErr, setAccountErr] = useState<string | null>(null);
@@ -92,9 +97,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setName(user?.name || '');
     setPhone(user?.phone || '');
     setStoreName(tenant?.name || '');
-    setUpiId(tenant?.upiId || '');
+    setUpiId(tenant?.upiId || tenant?.upiVpa || '');
     setStorePhone(tenant?.phone || '');
     setStoreAddress(tenant?.address || '');
+    setExpressFee(String(tenant?.expressFee ?? 40));
+    setGstEnabled(Boolean(tenant?.gstEnabled));
+    setGstin(tenant?.gstin || '');
+    setGstRate(String(tenant?.gstRate ?? 18));
+    setGstInclusive(Boolean(tenant?.gstInclusive));
     setAccountMsg(null);
     setAccountErr(null);
     setPwdMsg(null);
@@ -137,6 +147,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setAccountMsg(null);
     setAccountErr(null);
     try {
+      const parsedExpress = Math.max(0, Number(expressFee || 0));
+      const parsedGstRate = Math.min(28, Math.max(0, Number(gstRate || 0)));
+
       const res = await apiFetch('/api/v1/auth/profile', {
         method: 'PATCH',
         body: JSON.stringify({
@@ -152,7 +165,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             : {}),
         }),
       });
-      onUpdated(res.user, res.tenant);
+
+      let nextTenant = res.tenant;
+      if (isStoreOwner) {
+        nextTenant = await apiFetch('/api/v1/store/profile', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: storeName,
+            upiId,
+            phone: storePhone,
+            address: storeAddress,
+            expressFee: Number.isNaN(parsedExpress) ? 40 : parsedExpress,
+            gstEnabled,
+            gstin: gstin.trim().toUpperCase(),
+            gstRate: Number.isNaN(parsedGstRate) ? 18 : parsedGstRate,
+            gstInclusive,
+          }),
+        });
+      }
+
+      onUpdated(res.user, nextTenant);
       const msg = isSuperAdmin
         ? 'Admin profile details updated.'
         : 'Account and store settings saved.';
@@ -344,7 +376,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
               {isSuperAdmin
                 ? 'Admin Account Settings'
                 : isStoreOwner
@@ -364,7 +396,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </button>
         </div>
 
-        {/* Tabs: Only My Profile + Change Password for Super Admin & Staff; Staff Management added ONLY for Store Owner */}
+        {/* Tabs */}
         <div className="px-6 pt-3 border-b border-slate-100 dark:border-slate-800 flex gap-2">
           <button
             type="button"
@@ -376,7 +408,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             }`}
           >
             <User className="w-3.5 h-3.5" />
-            {isStoreOwner ? 'Profile & Store UPI' : 'My Profile'}
+            {isStoreOwner ? 'Profile & Store Settings' : 'My Profile'}
           </button>
 
           <button
@@ -426,7 +458,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Your Full Name
                   </label>
                   <input
@@ -438,7 +470,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Login Mobile Number
                   </label>
                   <input
@@ -446,21 +478,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     required
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm tabular-nums"
                   />
                 </div>
               </div>
 
               {tenant && isStoreOwner && (
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                     <Store className="w-4 h-4" />
-                    Store Details &amp; UPI QR Payment Setup
+                    Store Details, Express Fee &amp; Optional GST
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                         Store Display Name
                       </label>
                       <input
@@ -471,7 +503,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                         Store UPI ID (for Customer QR)
                       </label>
                       <input
@@ -482,6 +514,102 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                       />
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Express Service Fee (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="1"
+                        placeholder="40"
+                        value={expressFee}
+                        onChange={(e) => setExpressFee(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm tabular-nums"
+                      />
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Flat priority charge added when Express is selected (e.g. ₹30–₹50).
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Store Address (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Area, landmark, or city"
+                        value={storeAddress}
+                        onChange={(e) => setStoreAddress(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Optional GST Configuration */}
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                          Enable GST Billing (Optional)
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Turn on only if your store applies GST on customer bills and receipts.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={gstEnabled}
+                        onChange={(e) => setGstEnabled(e.target.checked)}
+                        className="rounded border-slate-300 text-indigo-600"
+                      />
+                    </label>
+
+                    {gstEnabled && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            GSTIN (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. 36AABCU9603R1ZM"
+                            value={gstin}
+                            onChange={(e) => setGstin(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs uppercase"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            GST Rate (%)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={28}
+                            step="0.5"
+                            value={gstRate}
+                            onChange={(e) => setGstRate(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Tax Mode
+                          </label>
+                          <select
+                            value={gstInclusive ? 'inclusive' : 'exclusive'}
+                            onChange={(e) => setGstInclusive(e.target.value === 'inclusive')}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          >
+                            <option value="exclusive">Exclusive (Add GST on top)</option>
+                            <option value="inclusive">Inclusive (GST inside rate)</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {upiId.trim() && (
@@ -523,7 +651,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Current Password
                 </label>
                 <input
@@ -535,7 +663,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   New Password (minimum 6 characters)
                 </label>
                 <input
@@ -548,7 +676,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Confirm New Password
                 </label>
                 <input
@@ -583,10 +711,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               {sharedCredential && (
                 <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                    <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
                       Login Credentials Ready for {sharedCredential.name}
                     </p>
-                    <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
+                    <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
                       Mobile / Login ID: <strong>{sharedCredential.phone}</strong> · Password:{' '}
                       <strong>{sharedCredential.password}</strong>
                     </p>
@@ -606,7 +734,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 onSubmit={handleAddStaff}
                 className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-3"
               >
-                <p className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                   <UserPlus className="w-4 h-4 text-indigo-600" />
                   Add Counter Staff Member
                 </p>
@@ -626,7 +754,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     placeholder="10-digit Mobile"
                     value={newStaffPhone}
                     onChange={(e) => setNewStaffPhone(e.target.value)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs tabular-nums"
                   />
                   <input
                     type="text"
@@ -654,7 +782,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-3"
                 >
                   <div className="flex items-center justify-between">
-                    <p className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                    <p className="text-xs font-semibold text-indigo-950 dark:text-indigo-200 tabular-nums">
                       Set New Password for {resetTargetMember.name} ({resetTargetMember.phone})
                     </p>
                     <button
@@ -694,7 +822,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
               ) : team.length === 0 ? (
                 <div className="p-8 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-center">
-                  <p className="text-sm font-bold text-slate-800 dark:text-white">
+                  <p className="text-sm font-semibold text-slate-800 dark:text-white">
                     No counter staff added yet
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
@@ -727,7 +855,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               value={editPhone}
                               onChange={(e) => setEditPhone(e.target.value)}
                               placeholder="10-digit Mobile"
-                              className="w-full sm:w-36 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                              className="w-full sm:w-36 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold tabular-nums"
                             />
                             <div className="flex items-center gap-1.5">
                               <button
@@ -752,11 +880,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div>
                               <div className="flex items-center gap-2">
-                                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                                <p className="text-sm font-semibold text-slate-900 dark:text-white">
                                   {member.name}
                                 </p>
                                 <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                                     member.isActive
                                       ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                                       : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
@@ -765,7 +893,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                                   {member.isActive ? 'Active' : 'Disabled'}
                                 </span>
                               </div>
-                              <p className="text-xs text-slate-500 mt-0.5">
+                              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                                 Login Mobile: <strong>{member.phone}</strong>
                               </p>
                             </div>

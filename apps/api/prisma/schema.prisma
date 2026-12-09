@@ -33,7 +33,12 @@ model Tenant {
   name           String
   phone          String
   upiVpa         String?
+  address        String?
+  gstEnabled     Boolean  @default(false)
   gstin          String?
+  gstRate        Decimal  @default(18) @db.Decimal(5, 2)
+  gstInclusive   Boolean  @default(false)
+  expressFee     Decimal  @default(40) @db.Decimal(10, 2)
   planTier       String   @default("STARTER")
   waQuotaMonthly Int      @default(800)
   waUsedCurrent  Int      @default(0)
@@ -41,11 +46,12 @@ model Tenant {
   status         String   @default("ACTIVE") // ACTIVE, TRIAL, SUSPENDED
   createdAt      DateTime @default(now())
 
-  users        User[]
-  services     Service[]
-  customers    Customer[]
-  orders       Order[]
-  whatsappLogs WhatsAppLog[]
+  users             User[]
+  services          Service[]
+  storeServiceRates StoreServiceRate[]
+  customers         Customer[]
+  orders            Order[]
+  whatsappLogs      WhatsAppLog[]
 }
 
 model User {
@@ -63,13 +69,74 @@ model User {
   @@unique([tenantId, phone])
 }
 
+model GarmentCategory {
+  id        String   @id @default(uuid())
+  slug      String   @unique
+  name      String
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  garmentTypes GarmentType[]
+  storeRates   StoreServiceRate[]
+}
+
+model GarmentType {
+  id                    String   @id @default(uuid())
+  categoryId            String
+  slug                  String
+  name                  String
+  defaultTurnaroundDays Int      @default(2)
+  sortOrder             Int      @default(0)
+  isActive              Boolean  @default(true)
+  createdAt             DateTime @default(now())
+
+  category   GarmentCategory    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  storeRates StoreServiceRate[]
+
+  @@unique([categoryId, slug])
+  @@index([categoryId, isActive])
+}
+
+model GarmentService {
+  id          String   @id @default(uuid())
+  slug        String   @unique
+  name        String
+  description String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  storeRates StoreServiceRate[]
+}
+
+model StoreServiceRate {
+  id             String   @id @default(uuid())
+  tenantId       String
+  categoryId     String
+  garmentTypeId  String
+  serviceId      String
+  basePrice      Decimal  @default(0) @db.Decimal(10, 2)
+  isVisibleInPos Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category    GarmentCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  garmentType GarmentType     @relation(fields: [garmentTypeId], references: [id], onDelete: Cascade)
+  service     GarmentService  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, categoryId, garmentTypeId, serviceId])
+  @@index([tenantId, isVisibleInPos])
+}
+
 model Service {
   id          String  @id @default(uuid())
   tenantId    String
   category    String
   itemName    String
   serviceType String
-  basePrice   Decimal @db.Decimal(10, 2)
+  basePrice   Decimal @default(0) @db.Decimal(10, 2)
   isActive    Boolean @default(true)
 
   tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -102,18 +169,21 @@ model Order {
   idempotencyKey     String?       @unique
   status             OrderStatus   @default(RECEIVED)
   rackLocation       String?
+  expressFee         Decimal       @default(0) @db.Decimal(10, 2)
+  gstAmount          Decimal       @default(0) @db.Decimal(10, 2)
   totalAmount        Decimal       @db.Decimal(10, 2)
   paidAmount         Decimal       @default(0) @db.Decimal(10, 2)
   paymentStatus      PaymentStatus @default(UNPAID)
   paymentMode        String?       // CASH, UPI
+  garmentPhotos      Json?         // Array of { url, note, uploadedAt }
   expectedDeliveryAt DateTime
   deliveredAt        DateTime?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
-  tenant   Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  customer Customer    @relation(fields: [customerId], references: [id])
-  items    OrderItem[]
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer     Customer      @relation(fields: [customerId], references: [id])
+  items        OrderItem[]
   whatsappLogs WhatsAppLog[]
 
   @@unique([tenantId, orderNumber])
