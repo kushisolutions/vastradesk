@@ -8,18 +8,48 @@ const PgBoss = PgBossLib.PgBoss || PgBossLib.default || PgBossLib;
 export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy {
   private boss: any;
   private startPromise: Promise<void> | null = null;
+  private isReady = false;
   private readonly logger = new Logger(PgBossEventBus.name);
 
   constructor() {
-    this.boss = new PgBoss(process.env.DATABASE_URL!);
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      this.logger.warn('DATABASE_URL is not set; pg-boss event bus is disabled');
+      return;
+    }
+
+    this.boss = new PgBoss({
+      connectionString,
+      max: 2,
+      ssl: { rejectUnauthorized: false },
+    });
+
+    this.boss.on('error', (err: any) => {
+      this.logger.warn(`pg-boss runtime error: ${err?.message || err}`);
+    });
   }
 
   private ensureStarted(): Promise<void> {
-    if (!this.startPromise) {
-      this.startPromise = this.boss.start().then(() => {
-        this.logger.log('pg-boss event bus started');
-      });
+    if (!this.boss) {
+      return Promise.resolve();
     }
+
+    if (!this.startPromise) {
+      this.startPromise = this.boss
+        .start()
+        .then(() => {
+          this.isReady = true;
+          this.logger.log('pg-boss event bus started');
+        })
+        .catch((err: any) => {
+          this.isReady = false;
+          this.startPromise = null;
+          this.logger.warn(
+            `pg-boss failed to start (${err?.message || err}); continuing without event queue`,
+          );
+        });
+    }
+
     return this.startPromise;
   }
 
@@ -28,14 +58,27 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
   }
 
   async onModuleDestroy() {
-    if (this.startPromise) {
-      await this.boss.stop();
+    if (this.boss && this.isReady) {
+      await this.boss.stop().catch((err: any) => {
+        this.logger.warn(`pg-boss stop error: ${err?.message || err}`);
+      });
     }
+    this.isReady = false;
+    this.startPromise = null;
   }
 
   async publish<T extends object>(eventName: string, payload: T): Promise<void> {
     await this.ensureStarted();
-    await this.boss.send(eventName, payload, { retryLimit: 3, retryDelay: 10 });
+    if (!this.boss || !this.isReady) {
+      this.logger.warn(`Skipped publishing "${eventName}" because pg-boss is unavailable`);
+      return;
+    }
+
+    try {
+      await this.boss.send(eventName, payload, { retryLimit: 3, retryDelay: 10 });
+    } catch (err: any) {
+      this.logger.warn(`Failed to publish "${eventName}": ${err?.message || err}`);
+    }
   }
 
   async subscribe<T extends object>(
@@ -43,11 +86,20 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
     handler: (payload: T) => Promise<void>,
   ): Promise<void> {
     await this.ensureStarted();
-    await this.boss.createQueue(eventName);
-    await this.boss.work(eventName, async (jobs: any[]) => {
-      for (const job of jobs) {
-        await handler(job.data);
-      }
-    });
+    if (!this.boss || !this.isReady) {
+      this.logger.warn(`Skipped subscribing to "${eventName}" because pg-boss is unavailable`);
+      return;
+    }
+
+    try {
+      await this.boss.createQueue(eventName);
+      await this.boss.work(eventName, async (jobs: any[]) => {
+        for (const job of jobs) {
+          await handler(job.data);
+        }
+      });
+    } catch (err: any) {
+      this.logger.warn(`Failed to subscribe to "${eventName}": ${err?.message || err}`);
+    }
   }
 }
