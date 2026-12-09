@@ -280,7 +280,13 @@ export const App: React.FC = () => {
       return;
     }
 
+    if (user) {
+      setAuthChecked(true);
+      return;
+    }
+
     let mounted = true;
+    setAuthChecked(false);
     apiFetch('/api/v1/auth/me')
       .then((res) => {
         if (!mounted) return;
@@ -308,7 +314,7 @@ export const App: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [pathname, user]);
 
   const role = String(user?.role || '').trim().toUpperCase();
 

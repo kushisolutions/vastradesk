@@ -20,7 +20,9 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
   const [imgError, setImgError] = useState(false);
 
   const cleanUpi = (upiId || '').trim();
-  const formattedAmount = Math.max(0, Number(amount || 0)).toFixed(2);
+  const numericAmount = Number(amount);
+  const hasAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+  const formattedAmount = hasAmount ? numericAmount.toFixed(2) : '';
 
   if (!cleanUpi) {
     return (
@@ -29,7 +31,9 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
           <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div>
             <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
-              Pay ₹{Number(amount).toLocaleString('en-IN')} at store pickup
+              {hasAmount
+                ? `Pay ₹${numericAmount.toLocaleString('en-IN')} at store pickup`
+                : 'Pay at store pickup'}
             </p>
             <p className="text-xs text-amber-700 dark:text-amber-300/80 mt-0.5">
               Store UPI ID is not configured yet. Add your store UPI ID in Profile Settings to display an instant scannable QR code here.
@@ -42,7 +46,7 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
 
   const upiUri = `upi://pay?pa=${encodeURIComponent(cleanUpi)}&pn=${encodeURIComponent(
     payeeName || 'VastraDesk Store',
-  )}&am=${formattedAmount}&cu=INR&tn=${encodeURIComponent(`Order ${orderNumber}`)}`;
+  )}${hasAmount ? `&am=${formattedAmount}` : ''}&cu=INR&tn=${encodeURIComponent(`Order ${orderNumber}`)}`;
 
   const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=8&data=${encodeURIComponent(
     upiUri,
@@ -66,7 +70,7 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
     >
       <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-100/80 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold mb-3">
         <QrCode className="w-3.5 h-3.5" />
-        Scan &amp; Pay ₹{Number(amount).toLocaleString('en-IN')} via UPI
+        Scan &amp; Pay via UPI
       </div>
 
       <div className="mx-auto w-44 h-44 rounded-2xl bg-white p-2.5 shadow-sm border border-slate-200/80 flex items-center justify-center">
@@ -93,7 +97,9 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
           href={upiUri}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition"
         >
-          Pay ₹{Number(amount).toLocaleString('en-IN')} in UPI App
+          {hasAmount
+            ? `Pay ₹${numericAmount.toLocaleString('en-IN')} in UPI App`
+            : 'Pay in UPI App'}
           <ExternalLink className="w-3.5 h-3.5" />
         </a>
 

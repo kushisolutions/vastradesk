@@ -15,6 +15,21 @@ import { randomBytes, scryptSync } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 
+const DEFAULT_ZERO_CATALOG = [
+  { category: 'Garments', itemName: '2-Piece Suit', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Garments', itemName: 'Blazer / Coat', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Garments', itemName: 'Formal Shirt', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Garments', itemName: 'Trousers / Jeans', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Indian Wear', itemName: 'Silk Saree', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Indian Wear', itemName: 'Silk Saree', serviceType: 'Rolling & Polish', basePrice: 0 },
+  { category: 'Indian Wear', itemName: 'Heavy Lehenga', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Indian Wear', itemName: 'Kurta Pyjama', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Daily Laundry', itemName: 'Shirt / T-Shirt', serviceType: 'Steam Press', basePrice: 0 },
+  { category: 'Home', itemName: 'Double Blanket', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Home', itemName: 'Curtain (Per Panel)', serviceType: 'Dry Clean', basePrice: 0 },
+  { category: 'Accessories', itemName: 'Sneakers / Shoes', serviceType: 'Shoe Spa', basePrice: 0 },
+];
+
 let bcryptLib: any = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -190,6 +205,15 @@ export class AdminController {
             passwordHash: hashPassword(ownerPassword),
             isActive: true,
           },
+        },
+        services: {
+          create: DEFAULT_ZERO_CATALOG.map((item) => ({
+            category: item.category,
+            itemName: item.itemName,
+            serviceType: item.serviceType,
+            basePrice: 0,
+            isActive: true,
+          })),
         },
       } as any,
       include: { users: true },

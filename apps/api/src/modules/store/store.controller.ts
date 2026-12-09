@@ -115,7 +115,8 @@ export class StoreController {
     const itemName = (body.itemName || body.name || '').trim();
     const serviceType = (body.serviceType || body.category || 'Dry Clean').trim();
     const category = (body.category || 'Garments').trim();
-    const basePrice = Number(body.basePrice);
+    const rawPrice = body.basePrice === undefined || body.basePrice === null ? 0 : Number(body.basePrice);
+    const basePrice = rawPrice;
 
     if (!itemName) throw new BadRequestException('Garment / service item name is required.');
     if (Number.isNaN(basePrice) || basePrice < 0) {
