@@ -11,17 +11,16 @@ import {
   Headers,
   BadRequestException,
   UnauthorizedException,
-  NotFoundException,
   ForbiddenException,
+  NotFoundException,
 } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
-  buildClearSessionCookie,
-  buildSessionCookie,
   getJwtSecret,
   verifyRequestSession,
+  buildSessionCookie,
+  buildClearSessionCookie,
 } from '../../common/auth/session.util';
 
 let bcryptLib: any = null;
@@ -33,28 +32,42 @@ try {
 }
 
 function hashPassword(plain: string): string {
-  if (bcryptLib) {
-    return bcryptLib.hashSync(plain, 10);
-  }
+  if (bcryptLib) return bcryptLib.hashSync(plain, 10);
   const salt = randomBytes(16).toString('hex');
-  const derived = scryptSync(plain, salt, 64).toString('hex');
-  return `scrypt:${salt}:${derived}`;
+  return `scrypt:${salt}:${scryptSync(plain, salt, 64).toString('hex')}`;
 }
 
 function verifyPassword(plain: string, storedHash: string): boolean {
-  if (!storedHash) return false;
-  if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
-    return bcryptLib ? bcryptLib.compareSync(plain, storedHash) : false;
-  }
+  if (!plain || !storedHash) return false;
   if (storedHash.startsWith('scrypt:')) {
-    const [, salt, keyHex] = storedHash.split(':');
-    if (!salt || !keyHex) return false;
-    const derived = scryptSync(plain, salt, 64);
-    const keyBuf = Buffer.from(keyHex, 'hex');
-    return keyBuf.length === derived.length && timingSafeEqual(keyBuf, derived);
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    const actualBuf = scryptSync(plain, salt, 64);
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    if (actualBuf.length !== expectedBuf.length) return false;
+    return timingSafeEqual(actualBuf, expectedBuf);
   }
-  const sha = createHash('sha256').update(plain).digest('hex');
-  return storedHash === sha || storedHash === plain;
+  if (bcryptLib) {
+    try {
+      return bcryptLib.compareSync(plain, storedHash);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function signHs256Token(payload: Record<string, any>, secret: string): string {
+  const header = { alg: 'HS256', typ: 'JWT' };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fullPayload = { ...payload, iat: nowSec, exp: nowSec + 7 * 24 * 60 * 60 };
+  const headerB64 = Buffer.from(JSON.stringify(header)).toString('base64url');
+  const payloadB64 = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const sig = createHmac('sha256', secret)
+    .update(`${headerB64}.${payloadB64}`)
+    .digest('base64url');
+  return `${headerB64}.${payloadB64}.${sig}`;
 }
 
 function normalizePhone(raw: string): string {
@@ -66,10 +79,18 @@ function normalizePhone(raw: string): string {
 
 @Controller(['auth', 'api/v1/auth'])
 export class AuthController {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly jwtService: JwtService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
+
+  private serializeUser(user: any) {
+    return {
+      id: user.id,
+      name: user.name,
+      phone: user.phone,
+      role: user.role,
+      tenantId: user.tenantId,
+      isActive: user.isActive,
+    };
+  }
 
   private serializeTenant(tenant: any) {
     if (!tenant) return null;
@@ -77,77 +98,70 @@ export class AuthController {
       id: tenant.id,
       name: tenant.name,
       storeCode: tenant.storeCode,
-      upiId: tenant.upiId || '',
+      upiId: tenant.upiVpa || tenant.upiId || '',
       phone: tenant.phone || '',
       address: tenant.address || '',
     };
   }
 
+  private issueTokenForUser(user: any, overrides?: { tenantId?: string | null; role?: string }) {
+    const effectiveTenantId =
+      overrides?.tenantId !== undefined ? overrides.tenantId : user.tenantId;
+    const effectiveRole = overrides?.role || user.role;
+    return signHs256Token(
+      {
+        sub: user.id,
+        role: effectiveRole,
+        baseRole: user.role,
+        tenantId: effectiveTenantId,
+      },
+      getJwtSecret(),
+    );
+  }
+
+  private setSessionCookie(res: any, req: any, token: string) {
+    res?.setHeader?.('Set-Cookie', buildSessionCookie(token, req));
+  }
+
   @Post('login')
   async login(
-    @Body() body: { phone?: string; identifier?: string; password?: string },
+    @Body() body: { phone?: string; mobile?: string; password?: string },
     @Req() req: any,
     @Res({ passthrough: true }) res: any,
   ) {
-    const rawId = (body.phone || body.identifier || '').trim();
+    const phone = normalizePhone(body.phone || body.mobile || '');
     const password = (body.password || '').trim();
-    if (!rawId || !password) {
-      throw new BadRequestException('Please enter your mobile number or username and password.');
+
+    if (!phone || !password) {
+      throw new BadRequestException('Please enter your mobile number and password.');
     }
 
-    const phone = normalizePhone(rawId);
-    const candidates = await this.prisma.user.findMany({
-      where: {
-        isActive: true,
-        OR: [
-          { phone: rawId },
-          ...(phone ? [{ phone }] : []),
-          { name: { equals: rawId, mode: 'insensitive' } },
-        ],
-      },
+    const user = await this.prisma.user.findFirst({
+      where: { phone },
       include: { tenant: true },
     });
 
-    const validUsers = candidates.filter((u) => verifyPassword(password, u.passwordHash));
-    if (validUsers.length === 0) {
-      throw new UnauthorizedException('Invalid mobile number/username or password.');
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      throw new UnauthorizedException('Invalid mobile number or password.');
     }
 
-    const user =
-      validUsers.find((u) => u.role === 'SUPER_ADMIN') ||
-      validUsers.find((u) => u.role === 'OWNER') ||
-      validUsers[0];
+    if (!user.isActive) {
+      throw new UnauthorizedException('Your account has been deactivated. Contact support.');
+    }
 
-    const token = this.jwtService.sign(
-      {
-        sub: user.id,
-        userId: user.id,
-        tenantId: user.tenantId,
-        role: user.role,
-        name: user.name,
-        phone: user.phone,
-        previewMode: false,
-      },
-      { secret: getJwtSecret(), expiresIn: '7d' },
-    );
-
-    res.setHeader('Set-Cookie', buildSessionCookie(token, req));
+    const token = this.issueTokenForUser(user);
+    this.setSessionCookie(res, req, token);
 
     return {
-      user: {
-        id: user.id,
-        name: user.name,
-        phone: user.phone,
-        role: user.role,
-        tenantId: user.tenantId,
-      },
-      tenant: user.role === 'SUPER_ADMIN' ? null : this.serializeTenant(user.tenant),
+      token,
+      user: this.serializeUser(user),
+      tenant: this.serializeTenant(user.tenant),
     };
   }
 
   @Post('logout')
   async logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
-    res.setHeader('Set-Cookie', buildClearSessionCookie(req));
+    res?.setHeader?.('Set-Cookie', buildClearSessionCookie(req));
     return { success: true };
   }
 
@@ -159,30 +173,32 @@ export class AuthController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    if (claims.role !== 'SUPER_ADMIN') {
-      throw new ForbiddenException('Only Super Admins can switch stores.');
+    const actor = await this.prisma.user.findUnique({ where: { id: claims.sub } });
+    if (!actor || !actor.isActive) {
+      throw new UnauthorizedException('Please sign in to continue.');
     }
 
-    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
-    if (!tenant) throw new NotFoundException('Store not found.');
+    const baseRole = String(actor.role || '').toUpperCase();
+    if (baseRole !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Platform Super-Admin can switch into store portals.');
+    }
 
-    const token = this.jwtService.sign(
-      {
-        sub: claims.userId || claims.sub,
-        userId: claims.userId || claims.sub,
-        tenantId: tenant.id,
-        role: 'SUPER_ADMIN',
-        name: claims.name,
-        phone: claims.phone,
-        previewMode: true,
-      },
-      { secret: getJwtSecret(), expiresIn: '7d' },
-    );
+    const targetTenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
+    if (!targetTenant) {
+      throw new NotFoundException('Target store not found.');
+    }
 
-    res.setHeader('Set-Cookie', buildSessionCookie(token, req));
+    const token = this.issueTokenForUser(actor, {
+      tenantId: targetTenant.id,
+      role: 'SUPER_ADMIN',
+    });
+    this.setSessionCookie(res, req, token);
 
     return {
-      tenant: this.serializeTenant(tenant),
+      token,
+      user: { ...this.serializeUser(actor), tenantId: targetTenant.id },
+      tenant: this.serializeTenant(targetTenant),
+      isAdminPreview: true,
     };
   }
 
@@ -193,61 +209,52 @@ export class AuthController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    if (claims.role !== 'SUPER_ADMIN') {
-      throw new ForbiddenException('Only Super Admins can access Admin Console.');
+    const actor = await this.prisma.user.findUnique({ where: { id: claims.sub } });
+    if (!actor || !actor.isActive) {
+      throw new UnauthorizedException('Please sign in to continue.');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { id: claims.userId || claims.sub },
+    const token = this.issueTokenForUser(actor, {
+      tenantId: actor.tenantId ?? null,
+      role: actor.role,
     });
+    this.setSessionCookie(res, req, token);
 
-    const token = this.jwtService.sign(
-      {
-        sub: claims.userId || claims.sub,
-        userId: claims.userId || claims.sub,
-        tenantId: user?.tenantId || claims.tenantId,
-        role: 'SUPER_ADMIN',
-        name: user?.name || claims.name,
-        phone: user?.phone || claims.phone,
-        previewMode: false,
-      },
-      { secret: getJwtSecret(), expiresIn: '7d' },
-    );
-
-    res.setHeader('Set-Cookie', buildSessionCookie(token, req));
-    return { success: true };
+    return {
+      token,
+      user: this.serializeUser(actor),
+      tenant: null,
+      isAdminPreview: false,
+    };
   }
 
   @Get('me')
-  async getProfile(@Req() req: any, @Headers('authorization') authHeader?: string) {
+  async me(@Req() req: any, @Headers('authorization') authHeader?: string) {
     const claims = verifyRequestSession(req, authHeader);
     const user = await this.prisma.user.findUnique({
-      where: { id: claims.userId || claims.sub },
+      where: { id: claims.sub },
       include: { tenant: true },
     });
 
     if (!user || !user.isActive) {
-      throw new UnauthorizedException('Account not found or inactive.');
+      throw new UnauthorizedException('Session expired. Please sign in again.');
     }
 
-    // If Super Admin is previewing a specific store, load that store from DB
-    let activeTenant = user.role === 'SUPER_ADMIN' ? null : user.tenant;
-    if (user.role === 'SUPER_ADMIN' && claims.previewMode && claims.tenantId) {
-      activeTenant = await this.prisma.tenant.findUnique({
-        where: { id: claims.tenantId },
-      });
-    }
+    const activeTenantId =
+      claims.tenantId !== undefined ? claims.tenantId : user.tenantId;
+    const activeTenant = activeTenantId
+      ? await this.prisma.tenant.findUnique({ where: { id: activeTenantId } })
+      : user.tenant;
+
+    const isAdminPreview =
+      String(user.role || '').toUpperCase() === 'SUPER_ADMIN' &&
+      Boolean(activeTenantId) &&
+      activeTenantId !== user.tenantId;
 
     return {
-      user: {
-        id: user.id,
-        name: user.name,
-        phone: user.phone,
-        role: user.role,
-        tenantId: user.tenantId,
-      },
+      user: { ...this.serializeUser(user), tenantId: activeTenantId ?? null },
       tenant: this.serializeTenant(activeTenant),
-      isAdminPreview: Boolean(user.role === 'SUPER_ADMIN' && claims.previewMode && activeTenant),
+      isAdminPreview,
     };
   }
 
@@ -266,38 +273,43 @@ export class AuthController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const userId = claims.userId || claims.sub;
     const user = await this.prisma.user.findUnique({
-      where: { id: userId },
+      where: { id: claims.sub },
       include: { tenant: true },
     });
-    if (!user) throw new NotFoundException('Account not found.');
+    if (!user) throw new NotFoundException('User account not found.');
 
-    const nextPhone = body.phone ? normalizePhone(body.phone) : user.phone;
-    if (nextPhone && nextPhone !== user.phone) {
-      const conflict = await this.prisma.user.findFirst({
-        where: { phone: nextPhone, id: { not: user.id } },
-      });
-      if (conflict) {
-        throw new BadRequestException('This mobile number is already registered to another account.');
-      }
+    const userPatch: any = {};
+    if (body.name !== undefined) {
+      const trimmed = body.name.trim();
+      if (!trimmed) throw new BadRequestException('Name cannot be empty.');
+      userPatch.name = trimmed;
     }
 
-    const updatedUser = await this.prisma.user.update({
-      where: { id: user.id },
-      data: {
-        ...(body.name?.trim() ? { name: body.name.trim() } : {}),
-        ...(nextPhone ? { phone: nextPhone } : {}),
-      },
-    });
+    if (body.phone !== undefined) {
+      const normalized = normalizePhone(body.phone);
+      if (normalized.length < 10) {
+        throw new BadRequestException('Please enter a valid 10-digit mobile number.');
+      }
+      const existing = await this.prisma.user.findFirst({
+        where: { phone: normalized, id: { not: user.id } },
+      });
+      if (existing) {
+        throw new BadRequestException('This mobile number is already registered with another account.');
+      }
+      userPatch.phone = normalized;
+    }
+
+    const updatedUser =
+      Object.keys(userPatch).length > 0
+        ? await this.prisma.user.update({ where: { id: user.id }, data: userPatch })
+        : user;
 
     let updatedTenant = user.tenant;
     if (user.tenantId && user.role === 'OWNER') {
       const tenantPatch: any = {};
       if (body.storeName?.trim()) tenantPatch.name = body.storeName.trim();
-      if (body.upiId !== undefined) tenantPatch.upiId = body.upiId.trim() || null;
-      if (body.storePhone !== undefined) tenantPatch.phone = body.storePhone.trim() || null;
-      if (body.storeAddress !== undefined) tenantPatch.address = body.storeAddress.trim() || null;
+      if (body.upiId !== undefined) tenantPatch.upiVpa = body.upiId.trim() || null;
 
       if (Object.keys(tenantPatch).length > 0) {
         updatedTenant = await this.prisma.tenant.update({
@@ -308,14 +320,8 @@ export class AuthController {
     }
 
     return {
-      user: {
-        id: updatedUser.id,
-        name: updatedUser.name,
-        phone: updatedUser.phone,
-        role: updatedUser.role,
-        tenantId: updatedUser.tenantId,
-      },
-      tenant: updatedUser.role === 'SUPER_ADMIN' ? null : this.serializeTenant(updatedTenant),
+      user: this.serializeUser(updatedUser),
+      tenant: this.serializeTenant(updatedTenant),
     };
   }
 
@@ -326,21 +332,18 @@ export class AuthController {
     @Body() body: { currentPassword?: string; newPassword?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const userId = claims.userId || claims.sub;
     const currentPassword = (body.currentPassword || '').trim();
     const newPassword = (body.newPassword || '').trim();
 
     if (!currentPassword || !newPassword) {
-      throw new BadRequestException('Both current and new passwords are required.');
+      throw new BadRequestException('Both current password and new password are required.');
     }
     if (newPassword.length < 6) {
       throw new BadRequestException('New password must be at least 6 characters.');
     }
 
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new NotFoundException('Account not found.');
-
-    if (!verifyPassword(currentPassword, user.passwordHash)) {
+    const user = await this.prisma.user.findUnique({ where: { id: claims.sub } });
+    if (!user || !verifyPassword(currentPassword, user.passwordHash)) {
       throw new UnauthorizedException('Current password is incorrect.');
     }
 
@@ -353,105 +356,49 @@ export class AuthController {
   }
 
   @Post('forgot-lookup')
-  async forgotLookup(@Body() body: { identifier?: string }) {
-    const raw = (body.identifier || '').trim();
-    if (!raw) {
-      throw new BadRequestException('Enter your registered mobile number or name.');
+  async forgotLookup(@Body() body: { phone?: string; mobile?: string }) {
+    const phone = normalizePhone(body.phone || body.mobile || '');
+    if (!phone || phone.length < 10) {
+      throw new BadRequestException('Enter your registered 10-digit mobile number.');
     }
 
-    const phone = normalizePhone(raw);
-    const matches = await this.prisma.user.findMany({
-      where: {
-        isActive: true,
-        OR: [
-          { phone: raw },
-          ...(phone ? [{ phone }] : []),
-          { name: { contains: raw, mode: 'insensitive' } },
-        ],
-      },
+    const user = await this.prisma.user.findFirst({
+      where: { phone },
       include: { tenant: true },
-      take: 5,
     });
 
-    if (matches.length === 0) {
-      throw new NotFoundException('No active account found with that mobile number or name.');
+    if (!user) {
+      throw new NotFoundException('No account found with this mobile number.');
     }
 
-    const accounts = await Promise.all(
-      matches.map(async (u) => {
-        let ownerContact: { name: string; phone: string } | null = null;
-        if (u.role === 'STAFF' && u.tenantId) {
-          const owner = await this.prisma.user.findFirst({
-            where: { tenantId: u.tenantId, role: 'OWNER', isActive: true },
-            select: { name: true, phone: true },
-          });
-          ownerContact = owner;
-        }
-        return {
-          userId: u.id,
-          name: u.name,
-          phone: u.phone,
-          role: u.role,
-          storeName: u.role === 'SUPER_ADMIN' ? 'Platform Super Admin' : u.tenant?.name || 'Store',
-          storeCode: u.role === 'SUPER_ADMIN' ? null : u.tenant?.storeCode || null,
-          ownerContact,
-        };
-      }),
-    );
-
-    return { accounts };
+    return {
+      found: true,
+      name: user.name,
+      phone: user.phone,
+      role: user.role,
+      storeName: user.tenant?.name || 'VastraDesk Platform',
+      storeCode: user.tenant?.storeCode || 'ADMIN',
+      accountStatus: user.isActive ? 'ACTIVE' : 'INACTIVE',
+    };
   }
 
   @Post('reset-password')
   async resetPassword(
-    @Body()
-    body: {
-      userId?: string;
-      phone?: string;
-      verificationCode?: string;
-      newPassword?: string;
-    },
+    @Body() body: { phone?: string; mobile?: string; newPassword?: string },
   ) {
+    const phone = normalizePhone(body.phone || body.mobile || '');
     const newPassword = (body.newPassword || '').trim();
-    const verificationCode = (body.verificationCode || '').trim();
 
-    if (newPassword.length < 6) {
+    if (!phone || phone.length < 10) {
+      throw new BadRequestException('Enter a valid 10-digit mobile number.');
+    }
+    if (!newPassword || newPassword.length < 6) {
       throw new BadRequestException('New password must be at least 6 characters.');
     }
 
-    const user = body.userId
-      ? await this.prisma.user.findUnique({ where: { id: body.userId }, include: { tenant: true } })
-      : await this.prisma.user.findFirst({
-          where: { phone: normalizePhone(body.phone || ''), isActive: true },
-          include: { tenant: true },
-        });
-
-    if (!user || !user.isActive) {
-      throw new NotFoundException('Account not found.');
-    }
-
-    const masterKey = (process.env.ADMIN_RECOVERY_KEY || 'VASTRADESK-2026').trim();
-
-    if (user.role === 'SUPER_ADMIN') {
-      if (verificationCode !== masterKey) {
-        throw new ForbiddenException('Invalid Super Admin recovery key.');
-      }
-    } else if (user.role === 'OWNER') {
-      const expectedStoreCode = (user.tenant?.storeCode || '').toUpperCase();
-      if (
-        verificationCode.toUpperCase() !== expectedStoreCode &&
-        verificationCode !== masterKey
-      ) {
-        throw new ForbiddenException(
-          'Store Code does not match this store owner account (e.g., ST01).',
-        );
-      }
-    } else {
-      if (verificationCode !== masterKey) {
-        throw new ForbiddenException(
-          'Counter staff passwords must be reset by your Store Owner from their Staff Management menu.',
-        );
-      }
+    const user = await this.prisma.user.findFirst({ where: { phone } });
+    if (!user) {
+      throw new NotFoundException('No account found with this mobile number.');
     }
 
     await this.prisma.user.update({
@@ -459,65 +406,55 @@ export class AuthController {
       data: { passwordHash: hashPassword(newPassword) },
     });
 
-    return {
-      success: true,
-      phone: user.phone,
-      message: 'Password reset successfully. You can now sign in.',
-    };
+    return { success: true, message: 'Password reset complete. You can sign in now.' };
   }
 
   @Get('team')
   async listTeam(@Req() req: any, @Headers('authorization') authHeader?: string) {
     const claims = verifyRequestSession(req, authHeader);
-    const requesterId = claims.userId || claims.sub;
+    if (!claims.tenantId) return [];
 
-    if (claims.role !== 'OWNER') {
-      throw new ForbiddenException('Only Store Owners can manage staff accounts.');
-    }
-
-    const staffMembers = await this.prisma.user.findMany({
-      where: {
-        tenantId: claims.tenantId,
-        role: 'STAFF',
-        id: { not: requesterId },
+    return this.prisma.user.findMany({
+      where: { tenantId: claims.tenantId },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        role: true,
+        isActive: true,
+        createdAt: true,
       },
-      orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }],
+      orderBy: { createdAt: 'asc' },
     });
-
-    return staffMembers.map((u) => ({
-      id: u.id,
-      name: u.name,
-      phone: u.phone,
-      role: u.role,
-      isActive: u.isActive,
-    }));
   }
 
   @Post('team')
-  async addStaffMember(
+  async createStaff(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
-    @Body() body: { name?: string; phone?: string; password?: string },
+    @Body() body: { name?: string; phone?: string; password?: string; role?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    if (claims.role !== 'OWNER') {
-      throw new ForbiddenException('Only Store Owners can add staff members.');
+    if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Store Owners can add counter staff.');
+    }
+    if (!claims.tenantId) {
+      throw new BadRequestException('No store associated with this session.');
     }
 
     const name = (body.name || '').trim();
     const phone = normalizePhone(body.phone || '');
-    const password = (body.password || 'Staff@123').trim();
+    const password = (body.password || '').trim();
 
-    if (!name || phone.length < 10) {
-      throw new BadRequestException('Enter a valid staff name and 10-digit mobile number.');
-    }
-    if (password.length < 6) {
-      throw new BadRequestException('Password must be at least 6 characters.');
+    if (!name || phone.length < 10 || password.length < 6) {
+      throw new BadRequestException(
+        'Staff name, 10-digit mobile number, and password (min 6 chars) are required.',
+      );
     }
 
     const existing = await this.prisma.user.findFirst({ where: { phone } });
     if (existing) {
-      throw new BadRequestException('A user with this mobile number already exists.');
+      throw new BadRequestException('This mobile number is already registered.');
     }
 
     const created = await this.prisma.user.create({
@@ -529,158 +466,133 @@ export class AuthController {
         passwordHash: hashPassword(password),
         isActive: true,
       },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        role: true,
+        isActive: true,
+        createdAt: true,
+      },
     });
 
-    return {
-      id: created.id,
-      name: created.name,
-      phone: created.phone,
-      role: created.role,
-      isActive: created.isActive,
-      temporaryPassword: password,
-    };
+    return created;
   }
 
   @Patch('team/:targetUserId')
-  async updateTeamMember(
+  async updateStaff(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
     @Param('targetUserId') targetUserId: string,
-    @Body() body: { name?: string; phone?: string; isActive?: boolean },
+    @Body() body: { isActive?: boolean; name?: string; phone?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const requesterId = claims.userId || claims.sub;
-
-    if (targetUserId === requesterId) {
-      throw new BadRequestException('Use Profile & Store UPI to edit your own account.');
+    if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Store Owners can manage counter staff.');
     }
 
-    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    const target = await this.prisma.user.findFirst({
+      where: {
+        id: targetUserId,
+        ...(claims.tenantId ? { tenantId: claims.tenantId } : {}),
+      },
+    });
     if (!target) throw new NotFoundException('Staff member not found.');
-
-    if (
-      claims.role !== 'OWNER' ||
-      target.tenantId !== claims.tenantId ||
-      target.role !== 'STAFF'
-    ) {
-      throw new ForbiddenException('You do not have permission to edit this staff account.');
+    if (target.role === 'OWNER') {
+      throw new ForbiddenException('Store Owner account cannot be modified here.');
     }
 
     const patch: any = {};
+    if (body.isActive !== undefined) patch.isActive = Boolean(body.isActive);
     if (body.name !== undefined) {
       const trimmed = body.name.trim();
       if (!trimmed) throw new BadRequestException('Staff name cannot be empty.');
       patch.name = trimmed;
     }
-
     if (body.phone !== undefined) {
       const normalized = normalizePhone(body.phone);
       if (normalized.length < 10) {
-        throw new BadRequestException('Enter a valid 10-digit mobile number.');
+        throw new BadRequestException('Please enter a valid 10-digit mobile number.');
       }
-      const conflict = await this.prisma.user.findFirst({
+      const duplicate = await this.prisma.user.findFirst({
         where: { phone: normalized, id: { not: target.id } },
       });
-      if (conflict) {
-        throw new BadRequestException('Another account already uses this mobile number.');
+      if (duplicate) {
+        throw new BadRequestException('This mobile number is already used by another user.');
       }
       patch.phone = normalized;
     }
 
-    if (body.isActive !== undefined) {
-      patch.isActive = Boolean(body.isActive);
-    }
-
-    const updated = await this.prisma.user.update({
+    return this.prisma.user.update({
       where: { id: target.id },
       data: patch,
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        role: true,
+        isActive: true,
+        createdAt: true,
+      },
     });
-
-    return {
-      id: updated.id,
-      name: updated.name,
-      phone: updated.phone,
-      role: updated.role,
-      isActive: updated.isActive,
-    };
   }
 
   @Delete('team/:targetUserId')
-  async deleteTeamMember(
+  async deleteStaff(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
     @Param('targetUserId') targetUserId: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const requesterId = claims.userId || claims.sub;
-
-    if (targetUserId === requesterId) {
-      throw new BadRequestException('You cannot delete your own account.');
+    if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Store Owners can remove counter staff.');
     }
 
-    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    const target = await this.prisma.user.findFirst({
+      where: {
+        id: targetUserId,
+        ...(claims.tenantId ? { tenantId: claims.tenantId } : {}),
+      },
+    });
     if (!target) throw new NotFoundException('Staff member not found.');
-
-    if (
-      claims.role !== 'OWNER' ||
-      target.tenantId !== claims.tenantId ||
-      target.role !== 'STAFF'
-    ) {
-      throw new ForbiddenException('You do not have permission to remove this account.');
+    if (target.role === 'OWNER') {
+      throw new ForbiddenException('Store Owner account cannot be deleted.');
     }
 
-    try {
-      await this.prisma.user.delete({ where: { id: target.id } });
-      return { deleted: true, id: target.id };
-    } catch {
-      await this.prisma.user.update({
-        where: { id: target.id },
-        data: { isActive: false },
-      });
-      return { deleted: true, deactivated: true, id: target.id };
-    }
+    await this.prisma.user.delete({ where: { id: target.id } });
+    return { deleted: true, id: target.id };
   }
 
   @Post('team/:targetUserId/reset-password')
-  async resetTeamMemberPassword(
+  async resetStaffPassword(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
     @Param('targetUserId') targetUserId: string,
     @Body() body: { newPassword?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const requesterId = claims.userId || claims.sub;
-
-    if (targetUserId === requesterId) {
-      throw new BadRequestException('Use the Change Password tab to update your own password.');
+    if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Store Owners can reset staff passwords.');
     }
 
-    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
-    if (!target) throw new NotFoundException('Team member not found.');
-
-    if (
-      claims.role !== 'OWNER' ||
-      target.tenantId !== claims.tenantId ||
-      target.role !== 'STAFF'
-    ) {
-      throw new ForbiddenException('You do not have permission to reset this password.');
-    }
-
-    const newPassword = (body.newPassword || 'Welcome@123').trim();
+    const newPassword = (body.newPassword || '').trim();
     if (newPassword.length < 6) {
-      throw new BadRequestException('Password must be at least 6 characters.');
+      throw new BadRequestException('New password must be at least 6 characters.');
     }
+
+    const target = await this.prisma.user.findFirst({
+      where: {
+        id: targetUserId,
+        ...(claims.tenantId ? { tenantId: claims.tenantId } : {}),
+      },
+    });
+    if (!target) throw new NotFoundException('Staff member not found.');
 
     await this.prisma.user.update({
       where: { id: target.id },
       data: { passwordHash: hashPassword(newPassword) },
     });
 
-    return {
-      success: true,
-      name: target.name,
-      phone: target.phone,
-      newPassword,
-    };
+    return { success: true, message: `Password reset for ${target.name}.` };
   }
 }
