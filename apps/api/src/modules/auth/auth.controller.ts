@@ -14,7 +14,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
   getJwtSecret,
@@ -29,6 +29,30 @@ try {
   bcryptLib = require('bcryptjs');
 } catch {
   bcryptLib = null;
+}
+
+// In-memory revoked token IDs (jti); back with DB/Redis in multi-instance production
+const revokedTokenIds = new Map<string, number>();
+
+function recordRevokedJti(jti?: string, expSec?: number) {
+  if (!jti) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Prune expired entries opportunistically
+  for (const [key, exp] of revokedTokenIds.entries()) {
+    if (exp <= nowSec) revokedTokenIds.delete(key);
+  }
+  revokedTokenIds.set(jti, expSec || nowSec + 7 * 24 * 60 * 60);
+}
+
+export function isJtiRevoked(jti?: string): boolean {
+  if (!jti) return false;
+  const exp = revokedTokenIds.get(jti);
+  if (!exp) return false;
+  if (exp <= Math.floor(Date.now() / 1000)) {
+    revokedTokenIds.delete(jti);
+    return false;
+  }
+  return true;
 }
 
 function hashPassword(plain: string): string {
@@ -61,7 +85,13 @@ function verifyPassword(plain: string, storedHash: string): boolean {
 function signHs256Token(payload: Record<string, any>, secret: string): string {
   const header = { alg: 'HS256', typ: 'JWT' };
   const nowSec = Math.floor(Date.now() / 1000);
-  const fullPayload = { ...payload, iat: nowSec, exp: nowSec + 7 * 24 * 60 * 60 };
+  const expSec = nowSec + 7 * 24 * 60 * 60;
+  const fullPayload = {
+    ...payload,
+    jti: payload.jti || randomUUID(),
+    iat: nowSec,
+    exp: expSec,
+  };
   const headerB64 = Buffer.from(JSON.stringify(header)).toString('base64url');
   const payloadB64 = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
   const sig = createHmac('sha256', secret)
@@ -111,6 +141,7 @@ export class AuthController {
     return signHs256Token(
       {
         sub: user.id,
+        jti: randomUUID(),
         role: effectiveRole,
         baseRole: user.role,
         tenantId: effectiveTenantId,
@@ -121,6 +152,14 @@ export class AuthController {
 
   private setSessionCookie(res: any, req: any, token: string) {
     res?.setHeader?.('Set-Cookie', buildSessionCookie(token, req));
+  }
+
+  private assertActiveClaims(req: any, authHeader?: string) {
+    const claims: any = verifyRequestSession(req, authHeader);
+    if (claims?.jti && isJtiRevoked(claims.jti)) {
+      throw new UnauthorizedException('Session has been signed out. Please sign in again.');
+    }
+    return claims;
   }
 
   @Post('login')
@@ -153,14 +192,24 @@ export class AuthController {
     this.setSessionCookie(res, req, token);
 
     return {
-      token,
       user: this.serializeUser(user),
       tenant: this.serializeTenant(user.tenant),
     };
   }
 
   @Post('logout')
-  async logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
+  async logout(
+    @Req() req: any,
+    @Res({ passthrough: true }) res: any,
+    @Headers('authorization') authHeader?: string,
+  ) {
+    try {
+      const claims: any = verifyRequestSession(req, authHeader);
+      recordRevokedJti(claims?.jti, claims?.exp);
+    } catch {
+      // Even if expired/unreadable, still emit cookie-clearing headers
+    }
+
     res?.setHeader?.('Set-Cookie', buildClearSessionCookie(req));
     return { success: true };
   }
@@ -172,7 +221,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: any,
     @Headers('authorization') authHeader?: string,
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     const actor = await this.prisma.user.findUnique({ where: { id: claims.sub } });
     if (!actor || !actor.isActive) {
       throw new UnauthorizedException('Please sign in to continue.');
@@ -188,6 +237,7 @@ export class AuthController {
       throw new NotFoundException('Target store not found.');
     }
 
+    recordRevokedJti(claims?.jti, claims?.exp);
     const token = this.issueTokenForUser(actor, {
       tenantId: targetTenant.id,
       role: 'SUPER_ADMIN',
@@ -195,7 +245,6 @@ export class AuthController {
     this.setSessionCookie(res, req, token);
 
     return {
-      token,
       user: { ...this.serializeUser(actor), tenantId: targetTenant.id },
       tenant: this.serializeTenant(targetTenant),
       isAdminPreview: true,
@@ -208,12 +257,13 @@ export class AuthController {
     @Res({ passthrough: true }) res: any,
     @Headers('authorization') authHeader?: string,
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     const actor = await this.prisma.user.findUnique({ where: { id: claims.sub } });
     if (!actor || !actor.isActive) {
       throw new UnauthorizedException('Please sign in to continue.');
     }
 
+    recordRevokedJti(claims?.jti, claims?.exp);
     const token = this.issueTokenForUser(actor, {
       tenantId: actor.tenantId ?? null,
       role: actor.role,
@@ -221,7 +271,6 @@ export class AuthController {
     this.setSessionCookie(res, req, token);
 
     return {
-      token,
       user: this.serializeUser(actor),
       tenant: null,
       isAdminPreview: false,
@@ -230,7 +279,7 @@ export class AuthController {
 
   @Get('me')
   async me(@Req() req: any, @Headers('authorization') authHeader?: string) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     const user = await this.prisma.user.findUnique({
       where: { id: claims.sub },
       include: { tenant: true },
@@ -272,7 +321,7 @@ export class AuthController {
       storeAddress?: string;
     },
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     const user = await this.prisma.user.findUnique({
       where: { id: claims.sub },
       include: { tenant: true },
@@ -328,10 +377,11 @@ export class AuthController {
   @Post('change-password')
   async changePassword(
     @Req() req: any,
+    @Res({ passthrough: true }) res: any,
     @Headers('authorization') authHeader: string | undefined,
     @Body() body: { currentPassword?: string; newPassword?: string },
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     const currentPassword = (body.currentPassword || '').trim();
     const newPassword = (body.newPassword || '').trim();
 
@@ -352,7 +402,10 @@ export class AuthController {
       data: { passwordHash: hashPassword(newPassword) },
     });
 
-    return { success: true, message: 'Password updated successfully.' };
+    recordRevokedJti(claims?.jti, claims?.exp);
+    res?.setHeader?.('Set-Cookie', buildClearSessionCookie(req));
+
+    return { success: true, message: 'Password updated successfully. Please sign in again.' };
   }
 
   @Post('forgot-lookup')
@@ -411,7 +464,7 @@ export class AuthController {
 
   @Get('team')
   async listTeam(@Req() req: any, @Headers('authorization') authHeader?: string) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     if (!claims.tenantId) return [];
 
     return this.prisma.user.findMany({
@@ -434,7 +487,7 @@ export class AuthController {
     @Headers('authorization') authHeader: string | undefined,
     @Body() body: { name?: string; phone?: string; password?: string; role?: string },
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Only Store Owners can add counter staff.');
     }
@@ -486,7 +539,7 @@ export class AuthController {
     @Param('targetUserId') targetUserId: string,
     @Body() body: { isActive?: boolean; name?: string; phone?: string },
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Only Store Owners can manage counter staff.');
     }
@@ -543,7 +596,7 @@ export class AuthController {
     @Headers('authorization') authHeader: string | undefined,
     @Param('targetUserId') targetUserId: string,
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Only Store Owners can remove counter staff.');
     }
@@ -570,7 +623,7 @@ export class AuthController {
     @Param('targetUserId') targetUserId: string,
     @Body() body: { newPassword?: string },
   ) {
-    const claims = verifyRequestSession(req, authHeader);
+    const claims = this.assertActiveClaims(req, authHeader);
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Only Store Owners can reset staff passwords.');
     }

@@ -2,8 +2,10 @@ export const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://lo
 
 export async function apiFetch(path: string, options: RequestInit = {}) {
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+
   const headers: Record<string, string> = {
-    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(options.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
     ...((options.headers as Record<string, string>) || {}),
   };
 
@@ -11,6 +13,7 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
     ...options,
     headers,
     credentials: 'include',
+    cache: 'no-store',
   });
 
   const text = await response.text();
@@ -28,7 +31,10 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
           ? data.message.join(', ')
           : data.message
         : null) || `Request failed (${response.status})`;
-    throw new Error(msg);
+    const err: any = new Error(msg);
+    err.status = response.status;
+    err.data = data;
+    throw err;
   }
 
   return data;
