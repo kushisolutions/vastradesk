@@ -4,7 +4,7 @@ import { QrCode, Copy, Check, ExternalLink, AlertCircle } from 'lucide-react';
 interface UpiQrCodeProps {
   upiId?: string;
   payeeName: string;
-  amount: number;
+  amount?: number;
   orderNumber: string;
   compact?: boolean;
 }
@@ -20,7 +20,7 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
   const [imgError, setImgError] = useState(false);
 
   const cleanUpi = (upiId || '').trim();
-  const numericAmount = Number(amount);
+  const numericAmount = amount === undefined || amount === null ? 0 : Number(amount);
   const hasAmount = Number.isFinite(numericAmount) && numericAmount > 0;
   const formattedAmount = hasAmount ? numericAmount.toFixed(2) : '';
 
