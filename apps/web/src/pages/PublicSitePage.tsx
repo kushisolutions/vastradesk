@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -28,6 +28,82 @@ interface PublicSitePageProps {
   pathname: string;
   onNavigate: (path: string) => void;
 }
+
+const ROTATING_PHRASES = [
+  'Counter Billing & Receipts',
+  'Rack & Order Tracking',
+  'WhatsApp Order Alerts',
+  'Garment Condition Photos',
+];
+
+const HERO_STYLES = `
+@keyframes vdWordEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.98);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes vdGradientFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes vdPillDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(4px, -2px, 0);
+  }
+}
+
+.vd-word-glide {
+  display: inline-block;
+  background-image: linear-gradient(90deg, #4f46e5, #7c3aed, #0284c7, #4f46e5);
+  background-size: 220% 220%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation:
+    vdWordEnter 0.52s cubic-bezier(0.22, 1, 0.36, 1) both,
+    vdGradientFlow 5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.vd-badge-float {
+  animation: vdPillDrift 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vd-word-glide,
+  .vd-badge-float {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+    filter: none !important;
+  }
+  .vd-word-glide {
+    background-image: none !important;
+    color: #4f46e5 !important;
+    -webkit-text-fill-color: #4f46e5 !important;
+  }
+}
+`;
 
 const NAV_LINKS: Array<{ path: PublicRoute; label: string }> = [
   { path: '/', label: 'Home' },
@@ -264,6 +340,15 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({
 /* ---------------- HOME ---------------- */
 
 const HomeSection: React.FC<{ onNavigate: (p: string) => void }> = ({ onNavigate }) => {
+  const [phraseIndex, setPhraseIndex] = useState(0);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setPhraseIndex((prev) => (prev + 1) % ROTATING_PHRASES.length);
+    }, 2600);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const features = [
     {
       icon: Layers,
@@ -303,13 +388,24 @@ const HomeSection: React.FC<{ onNavigate: (p: string) => void }> = ({ onNavigate
       <section className="bg-gradient-to-b from-indigo-50/70 via-white to-slate-50 border-b border-slate-200/70">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-14 sm:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           <div className="lg:col-span-7 space-y-5">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
+            <style>{HERO_STYLES}</style>
+            <span className="vd-badge-float inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
               <Sparkles className="w-3.5 h-3.5" />
               Software for Laundry &amp; Dry-Cleaning Businesses
             </span>
 
-            <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-slate-900 tracking-tight leading-tight">
-              Counter Billing, Rack Tracking &amp; WhatsApp Receipts for Garment Care Stores
+            <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold text-slate-900 tracking-tight leading-[1.16]">
+              <span className="block min-h-[1.2em] overflow-hidden">
+                <span
+                  key={ROTATING_PHRASES[phraseIndex]}
+                  className="vd-word-glide"
+                >
+                  {ROTATING_PHRASES[phraseIndex]}
+                </span>
+              </span>
+              <span className="block text-slate-800 mt-1">
+                for Garment Care Stores
+              </span>
             </h1>
 
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
