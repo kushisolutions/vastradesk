@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Sparkles,
   Loader2,
   ArrowLeft,
   KeyRound,
@@ -122,15 +121,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl shadow-xl p-7 sm:p-8">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-md">
-            <Sparkles className="w-5 h-5" />
-          </div>
+          <img
+            src="/favicon.svg"
+            alt="VastraDesk"
+            className="w-11 h-11 rounded-2xl object-contain shrink-0 border border-slate-200/80 dark:border-slate-800 bg-white p-1"
+          />
           <div>
-            <h1 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+            <h1 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight">
               VastraDesk
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Dry-Cleaning POS, Rack Tracking &amp; Platform Admin
+              Garment Billing, Rack Tracking &amp; WhatsApp Receipts
             </p>
           </div>
         </div>
@@ -138,7 +139,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         {mode === 'login' ? (
           <div onKeyDown={handleKeyDown} className="space-y-4">
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 Sign in to VastraDesk
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -153,7 +154,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Mobile Number or Username
               </label>
               <div className="relative">
@@ -167,7 +168,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   placeholder="Enter mobile number or username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  className="w-full pl-4 pr-9 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full pl-4 pr-9 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
                 {identifier && (
                   <button
@@ -186,7 +187,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 Password
               </label>
               <div className="relative">
@@ -229,7 +230,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   setForgotError(null);
                   setResetDoneMsg(null);
                 }}
-                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
               >
                 Forgot username or password?
               </button>
@@ -240,14 +241,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             <button
               type="button"
               onClick={() => setMode('login')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-white"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Sign In
             </button>
 
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 Recover Account or Reset Password
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -263,7 +264,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
             {resetDoneMsg && (
               <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 text-emerald-700 text-xs font-medium space-y-2">
-                <div className="flex items-center gap-2 font-bold">
+                <div className="flex items-center gap-2 font-semibold">
                   <CheckCircle2 className="w-4 h-4" />
                   {resetDoneMsg}
                 </div>
@@ -278,7 +279,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             )}
 
             <form onSubmit={handleLookupAccount} className="space-y-3">
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Registered Mobile Number or Full Name
               </label>
               <div className="flex gap-2">
@@ -303,7 +304,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
             {foundAccounts.length > 0 && (
               <div className="space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Matching Account{foundAccounts.length > 1 ? 's' : ''}
                 </p>
                 {foundAccounts.map((acc) => (
@@ -317,13 +318,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                         : 'border-slate-200 dark:border-slate-700'
                     }`}
                   >
-                    <p className="text-sm font-bold text-slate-900 dark:text-white">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
                       {acc.name}{' '}
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-800">
                         {acc.role}
                       </span>
                     </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 flex items-center gap-1.5">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 flex items-center gap-1.5 tabular-nums">
                       <Phone className="w-3 h-3 text-indigo-600" />
                       Login ID: <strong>{acc.phone}</strong> · {acc.storeName}
                     </p>
@@ -336,11 +337,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               <>
                 {selectedAccount.role === 'STAFF' ? (
                   <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs space-y-1.5">
-                    <p className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <p className="font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
                       <ShieldCheck className="w-4 h-4" />
                       Staff Password Reset
                     </p>
-                    <p className="text-amber-800 dark:text-amber-300">
+                    <p className="text-amber-800 dark:text-amber-300 tabular-nums">
                       For store security, counter staff passwords are reset by your Store Owner
                       {selectedAccount.ownerContact
                         ? ` (${selectedAccount.ownerContact.name} · ${selectedAccount.ownerContact.phone})`
@@ -354,7 +355,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3"
                   >
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                         {selectedAccount.role === 'SUPER_ADMIN'
                           ? 'Super Admin Recovery Key'
                           : 'Your Store Code (for verification)'}
@@ -374,7 +375,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                         New Password (min 6 characters)
                       </label>
                       <input

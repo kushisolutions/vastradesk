@@ -140,6 +140,9 @@ export class OrdersController {
       expectedDeliveryAt?: string;
       advancePaid?: number;
       advanceMode?: string;
+      expressDelivery?: boolean;
+      expressFee?: number;
+      garmentPhotos?: Array<{ url: string; note?: string }>;
       items?: Array<{
         serviceId: string;
         quantity: number;
@@ -192,7 +195,8 @@ export class OrdersController {
       damagePhotoUrl?: string;
     }> = [];
 
-    let totalAmount = 0;
+    let itemsSubtotal = 0;
+    let hasExpressItem = false;
 
     rawItems.forEach((item, idx) => {
       const svc = serviceMap.get(item.serviceId);
@@ -200,13 +204,16 @@ export class OrdersController {
         throw new BadRequestException('One or more selected services no longer exist.');
       }
       const qty = Math.max(1, Math.round(Number(item.quantity || 1)));
-      const isExpress = (item.itemNotes || '').toLowerCase().includes('express');
+      if ((item.itemNotes || '').toLowerCase().includes('express')) {
+        hasExpressItem = true;
+      }
+
       const unitPrice =
         item.unitPrice !== undefined && !Number.isNaN(Number(item.unitPrice))
           ? Math.max(0, Number(item.unitPrice))
-          : Math.round(Number(svc.basePrice) * (isExpress ? 1.5 : 1));
+          : Number(svc.basePrice ?? 0);
 
-      totalAmount += unitPrice * qty;
+      itemsSubtotal += unitPrice * qty;
       orderItemsData.push({
         tenantId,
         serviceId: svc.id,
@@ -217,6 +224,43 @@ export class OrdersController {
         ...(item.damagePhotoUrl ? { damagePhotoUrl: item.damagePhotoUrl } : {}),
       });
     });
+
+    const isExpress = Boolean(body.expressDelivery) || hasExpressItem;
+    const configuredExpressFee = Number((tenant as any).expressFee ?? 40);
+    const expressFee = isExpress
+      ? body.expressFee !== undefined && !Number.isNaN(Number(body.expressFee))
+        ? Math.max(0, Number(body.expressFee))
+        : Math.max(0, configuredExpressFee)
+      : 0;
+
+    const preTaxAmount = itemsSubtotal + expressFee;
+    const gstEnabled = Boolean((tenant as any).gstEnabled);
+    const gstRate = Math.min(28, Math.max(0, Number((tenant as any).gstRate ?? 18)));
+    const gstInclusive = Boolean((tenant as any).gstInclusive);
+
+    let gstAmount = 0;
+    let totalAmount = preTaxAmount;
+
+    if (gstEnabled && gstRate > 0 && preTaxAmount > 0) {
+      if (gstInclusive) {
+        gstAmount = Number((preTaxAmount - preTaxAmount / (1 + gstRate / 100)).toFixed(2));
+        totalAmount = Number(preTaxAmount.toFixed(2));
+      } else {
+        gstAmount = Number(((preTaxAmount * gstRate) / 100).toFixed(2));
+        totalAmount = Number((preTaxAmount + gstAmount).toFixed(2));
+      }
+    }
+
+    const sanitizedPhotos = Array.isArray(body.garmentPhotos)
+      ? body.garmentPhotos
+          .filter((p) => p && typeof p.url === 'string' && p.url.trim().length > 0)
+          .slice(0, 8)
+          .map((p) => ({
+            url: p.url.trim(),
+            note: (p.note || '').trim() || undefined,
+            uploadedAt: new Date().toISOString(),
+          }))
+      : [];
 
     let customer = await this.prisma.customer.findFirst({
       where: { tenantId, phone },
@@ -245,7 +289,7 @@ export class OrdersController {
 
     const expectedDelivery = body.expectedDeliveryAt
       ? new Date(body.expectedDeliveryAt)
-      : new Date(Date.now() + 2 * 86400000);
+      : new Date(Date.now() + (isExpress ? 1 : 2) * 86400000);
 
     const created = await this.prisma.order.create({
       data: {
@@ -254,11 +298,14 @@ export class OrdersController {
         orderNumber,
         publicToken: randomUUID(),
         status: 'RECEIVED',
+        expressFee,
+        gstAmount,
         totalAmount,
         paidAmount,
         paymentStatus,
         paymentMode: paidAmount > 0 ? (body.advanceMode || 'CASH').toUpperCase() : null,
         expectedDeliveryAt: expectedDelivery,
+        ...(sanitizedPhotos.length > 0 ? { garmentPhotos: sanitizedPhotos } : {}),
         items: {
           create: orderItemsData,
         },
