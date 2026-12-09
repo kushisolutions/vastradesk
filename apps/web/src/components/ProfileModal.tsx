@@ -488,7 +488,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <UpiQrCode
                       upiId={upiId.trim()}
                       payeeName={storeName || 'VastraDesk Store'}
-                      amount={100}
                       orderNumber="TEST-QR"
                       compact
                     />

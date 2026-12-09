@@ -288,8 +288,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ tenant, highlightOrderId
 
                       <a
                         href={`/track/${order.publicToken}`}
-                        target="_blank"
-                        rel="noreferrer"
                         className="px-3 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1"
                       >
                         Customer Slip &amp; QR
