@@ -1,163 +1,204 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
-  ExternalLink,
-  MessageCircle,
-  PackageCheck,
-  Truck,
-  XCircle,
-  Loader2,
-  Phone,
-  Clock,
-  QrCode,
-  X,
-  CheckCircle2,
-  AlertCircle,
   RefreshCw,
+  Phone,
+  Calendar,
+  ExternalLink,
+  MessageSquare,
+  CheckCircle2,
+  Clock,
+  PackageCheck,
+  Tag,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
-import { OrderStepper } from '../components/OrderStepper';
-import { UpiQrCode } from '../components/UpiQrCode';
+import { toast } from '../components/Toast';
+
+export type OrderStatusFilter =
+  | 'ALL_ACTIVE'
+  | 'IN_PROCESS'
+  | 'READY'
+  | 'DELIVERED'
+  | 'CANCELLED';
 
 interface OrdersPageProps {
-  tenant?: any;
-  highlightOrderId?: string | null;
+  tenant: any;
+  initialStatusFilter?: OrderStatusFilter;
+  onNavigate?: (path: string) => void;
 }
 
-function extractOrderList(payload: any): any[] {
-  if (Array.isArray(payload)) return payload;
-  if (Array.isArray(payload?.orders)) return payload.orders;
-  if (Array.isArray(payload?.data)) return payload.data;
-  if (Array.isArray(payload?.items)) return payload.items;
-  return [];
+const RACK_OPTIONS = ['Rack A-1', 'Rack A-2', 'Rack B-1', 'Rack B-2', 'Rack C-1'];
+
+function formatCurrency(val: number): string {
+  return `₹${Math.round(Number(val) || 0).toLocaleString('en-IN')}`;
 }
 
-export const OrdersPage: React.FC<OrdersPageProps> = ({ tenant, highlightOrderId }) => {
-  const [allOrders, setAllOrders] = useState<any[]>([]);
+export const OrdersPage: React.FC<OrdersPageProps> = ({
+  tenant,
+  initialStatusFilter = 'ALL_ACTIVE',
+}) => {
+  const [orders, setOrders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [search, setSearch] = useState('');
-
-  // Rack selection per order
-  const [selectedRacks, setSelectedRacks] = useState<Record<string, string>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>(initialStatusFilter);
+  const [searchQuery, setSearchQuery] = useState('');
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
-  const [resendingOrderId, setResendingOrderId] = useState<string | null>(null);
 
-  // Delivery & Balance Settlement Modal (with UPI QR)
-  const [settleOrder, setSettleOrder] = useState<any | null>(null);
-  const [settleMode, setSettleMode] = useState<'UPI' | 'CASH'>('UPI');
-  const [settling, setSettling] = useState(false);
-
-  const fetchOrders = async (silent = false) => {
-    if (!silent) setLoading(true);
-    setLoadError(null);
+  const loadOrders = async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    else setLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('q', search.trim());
-      const qs = params.toString();
-      const data = await apiFetch(`/api/v1/orders${qs ? `?${qs}` : ''}`);
-      setAllOrders(extractOrderList(data));
+      const res = await apiFetch('/api/v1/orders');
+      const list = Array.isArray(res) ? res : res?.orders || res?.data || [];
+      setOrders(list);
     } catch (err: any) {
-      setLoadError(err?.message || 'Could not load orders from server.');
-      setAllOrders([]);
+      toast.error('Could Not Load Orders', err?.message || 'Please try again.');
     } finally {
-      if (!silent) setLoading(false);
+      setLoading(false);
+      setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    fetchOrders();
-  }, [search]);
+    loadOrders(false);
+  }, []);
 
-  const handleMarkReady = async (order: any) => {
-    const rack = (selectedRacks[order.id] || 'A-1').trim();
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+  }, [initialStatusFilter]);
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let inProcess = 0;
+    let ready = 0;
+    let delivered = 0;
+    let cancelled = 0;
+
+    for (const o of orders) {
+      const st = String(o.status || 'IN_PROCESS').toUpperCase();
+      if (st === 'CANCELLED') {
+        cancelled += 1;
+      } else if (st === 'DELIVERED') {
+        delivered += 1;
+      } else {
+        active += 1;
+        if (st === 'READY' || st === 'READY_ON_RACK') ready += 1;
+        else inProcess += 1;
+      }
+    }
+
+    return { active, inProcess, ready, delivered, cancelled };
+  }, [orders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return orders.filter((o) => {
+      const st = String(o.status || 'IN_PROCESS').toUpperCase();
+      const isReady = st === 'READY' || st === 'READY_ON_RACK';
+      const isDelivered = st === 'DELIVERED';
+      const isCancelled = st === 'CANCELLED';
+      const isActive = !isDelivered && !isCancelled;
+
+      let matchesStatus = true;
+      if (statusFilter === 'ALL_ACTIVE') matchesStatus = isActive;
+      else if (statusFilter === 'IN_PROCESS') matchesStatus = isActive && !isReady;
+      else if (statusFilter === 'READY') matchesStatus = isActive && isReady;
+      else if (statusFilter === 'DELIVERED') matchesStatus = isDelivered;
+      else if (statusFilter === 'CANCELLED') matchesStatus = isCancelled;
+
+      if (!matchesStatus) return false;
+      if (!q) return true;
+
+      const orderNum = String(o.orderNumber || '').toLowerCase();
+      const custName = String(o.customer?.name || o.customerName || '').toLowerCase();
+      const custPhone = String(o.customer?.phone || o.customerPhone || '').toLowerCase();
+      const rack = String(o.rackLocation || o.rackNumber || '').toLowerCase();
+
+      return (
+        orderNum.includes(q) ||
+        custName.includes(q) ||
+        custPhone.includes(q) ||
+        rack.includes(q)
+      );
+    });
+  }, [orders, statusFilter, searchQuery]);
+
+  const handleAssignRack = async (order: any, nextRack: string) => {
     setBusyOrderId(order.id);
     try {
-      await apiFetch(`/api/v1/orders/${order.id}/ready`, {
+      await apiFetch(`/api/v1/orders/${order.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ rackLocation: rack }),
+        body: JSON.stringify({
+          rackLocation: nextRack,
+          status: 'READY',
+        }),
       });
-      await fetchOrders(true);
+      setOrders((prev) =>
+        prev.map((row) =>
+          row.id === order.id ? { ...row, rackLocation: nextRack, status: 'READY' } : row,
+        ),
+      );
+      toast.success('Rack Assigned', `Order ${order.orderNumber} marked Ready on ${nextRack}.`);
     } catch (err: any) {
-      alert(err?.message || 'Could not update rack status.');
+      toast.error('Rack Update Failed', err?.message || 'Could not update rack.');
     } finally {
       setBusyOrderId(null);
     }
   };
 
-  const handleCustomRack = (orderId: string) => {
-    const custom = window.prompt('Enter custom rack or shelf code (e.g., C-4, Hanging-2):');
-    if (custom && custom.trim()) {
-      setSelectedRacks((prev) => ({ ...prev, [orderId]: custom.trim() }));
-    }
-  };
-
-  const handleConfirmDeliver = async () => {
-    if (!settleOrder) return;
-    const due = Math.max(0, Number(settleOrder.totalAmount) - Number(settleOrder.paidAmount));
-    setSettling(true);
+  const handleCollectAndDeliver = async (order: any) => {
+    const total = Number(order.totalAmount || 0);
+    setBusyOrderId(order.id);
     try {
-      await apiFetch(`/api/v1/orders/${settleOrder.id}/deliver`, {
+      await apiFetch(`/api/v1/orders/${order.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          paymentMode: settleMode,
-          amountPaidNow: due,
-          deliverNow: true,
+          status: 'DELIVERED',
+          paidAmount: total,
         }),
       });
-      setSettleOrder(null);
-      await fetchOrders(true);
+      setOrders((prev) =>
+        prev.map((row) =>
+          row.id === order.id ? { ...row, status: 'DELIVERED', paidAmount: total } : row,
+        ),
+      );
+      toast.success('Order Delivered', `${order.orderNumber} marked as delivered.`);
     } catch (err: any) {
-      alert(err?.message || 'Could not complete delivery.');
+      toast.error('Delivery Update Failed', err?.message || 'Please try again.');
     } finally {
-      setSettling(false);
+      setBusyOrderId(null);
     }
   };
 
   const handleResendWhatsapp = async (order: any) => {
-    setResendingOrderId(order.id);
-    try {
-      await apiFetch(`/api/v1/orders/${order.id}/resend-whatsapp`, { method: 'POST' });
-      alert(`WhatsApp notification queued for ${order.orderNumber}.`);
-    } catch (err: any) {
-      alert(err?.message || 'Could not send WhatsApp update.');
-    } finally {
-      setResendingOrderId(null);
-    }
-  };
-
-  const handleCancelOrder = async (order: any) => {
-    if (!window.confirm(`Cancel order ${order.orderNumber}?`)) return;
     setBusyOrderId(order.id);
     try {
-      await apiFetch(`/api/v1/orders/${order.id}/cancel`, { method: 'PATCH' });
-      await fetchOrders(true);
+      await apiFetch(`/api/v1/orders/${order.id}/notify-whatsapp`, {
+        method: 'POST',
+      });
+      toast.success(
+        'WhatsApp Queued',
+        `Receipt sent to ${order.customer?.phone || order.customerPhone}.`,
+      );
     } catch (err: any) {
-      alert(err?.message || 'Could not cancel order.');
+      toast.error('WhatsApp Failed', err?.message || 'Could not queue WhatsApp receipt.');
     } finally {
       setBusyOrderId(null);
     }
   };
 
-  const counts = {
-    ALL: allOrders.filter((o) => o.status !== 'CANCELLED').length,
-    IN_SHOP: allOrders.filter((o) => o.status === 'RECEIVED' || o.status === 'IN_PROCESS').length,
-    READY: allOrders.filter((o) => o.status === 'READY').length,
-    DELIVERED: allOrders.filter((o) => o.status === 'DELIVERED').length,
-    CANCELLED: allOrders.filter((o) => o.status === 'CANCELLED').length,
-  };
-
-  const visibleOrders = allOrders.filter((o) => {
-    if (statusFilter === 'ALL') return o.status !== 'CANCELLED';
-    if (statusFilter === 'IN_SHOP') return o.status === 'RECEIVED' || o.status === 'IN_PROCESS';
-    return o.status === statusFilter;
-  });
+  const filterPills: Array<{ id: OrderStatusFilter; label: string; count: number }> = [
+    { id: 'ALL_ACTIVE', label: 'All Active', count: counts.active },
+    { id: 'IN_PROCESS', label: 'In Process', count: counts.inProcess },
+    { id: 'READY', label: 'Ready on Rack', count: counts.ready },
+    { id: 'DELIVERED', label: 'Delivered', count: counts.delivered },
+    { id: 'CANCELLED', label: 'Cancelled', count: counts.cancelled },
+  ];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-      {/* Header & Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      {/* Header + Search */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
             Orders &amp; Rack Tracking
@@ -167,381 +208,296 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ tenant, highlightOrderId
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <div className="relative flex-1 sm:w-80">
+        <div className="flex items-center gap-2.5 w-full lg:w-auto">
+          <div className="relative flex-1 lg:w-72">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search order #, phone, name, or rack..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm shadow-sm"
+              className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
             />
           </div>
 
           <button
             type="button"
-            onClick={() => fetchOrders()}
-            disabled={loading}
-            className="p-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 shadow-sm"
-            title="Refresh orders"
+            onClick={() => loadOrders(true)}
+            disabled={refreshing}
+            className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 transition shrink-0"
+            aria-label="Refresh orders"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-indigo-600' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* Filter Pills */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { id: 'ALL', label: `All Active (${counts.ALL})` },
-          { id: 'IN_SHOP', label: `In Process (${counts.IN_SHOP})` },
-          { id: 'READY', label: `Ready on Rack (${counts.READY})` },
-          { id: 'DELIVERED', label: `Delivered (${counts.DELIVERED})` },
-          { id: 'CANCELLED', label: `Cancelled (${counts.CANCELLED})` },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setStatusFilter(tab.id)}
-            className={`px-4 py-2 rounded-full text-xs font-semibold border transition ${
-              statusFilter === tab.id
-                ? 'bg-slate-900 dark:bg-indigo-600 text-white border-slate-900 dark:border-indigo-600 shadow-sm'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Status Filter Pills */}
+      <div className="flex items-center gap-2 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] pb-1">
+        {filterPills.map((pill) => {
+          const active = statusFilter === pill.id;
+          return (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => setStatusFilter(pill.id)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition shrink-0 tabular-nums ${
+                active
+                  ? 'bg-slate-900 dark:bg-indigo-600 text-white shadow-2xs'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300'
+              }`}
+            >
+              {pill.label} ({pill.count})
+            </button>
+          );
+        })}
       </div>
 
-      {/* Error Banner */}
-      {loadError && (
-        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-3">
-          <span className="inline-flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            {loadError}
-          </span>
-          <button
-            type="button"
-            onClick={() => fetchOrders()}
-            className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold"
-          >
-            Retry
-          </button>
-        </div>
-      )}
-
-      {/* Orders List with Loading Skeletons */}
+      {/* Orders List */}
       {loading ? (
         <div className="space-y-4">
           {[1, 2, 3].map((n) => (
             <div
               key={n}
-              className="h-44 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 animate-pulse space-y-4"
-            >
-              <div className="h-4 w-1/3 bg-slate-200 dark:bg-slate-800 rounded-lg" />
-              <div className="h-6 w-2/3 bg-slate-100 dark:bg-slate-800/70 rounded-lg" />
-              <div className="h-10 w-full bg-slate-100 dark:bg-slate-800/50 rounded-xl" />
-            </div>
+              className="h-36 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 animate-pulse"
+            />
           ))}
         </div>
-      ) : visibleOrders.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-12 text-center">
-          <p className="text-base font-bold text-slate-800 dark:text-white">
-            No matching orders found
+      ) : filteredOrders.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-12 text-center space-y-2">
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            No orders match this view
           </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Create a new bill in Counter Billing or switch filter tabs above.
+          <p className="text-xs text-slate-500">
+            Try switching filter pills or clearing the search box.
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {visibleOrders.map((order) => {
+          {filteredOrders.map((order) => {
+            const st = String(order.status || 'IN_PROCESS').toUpperCase();
+            const isDelivered = st === 'DELIVERED';
+            const isReady = st === 'READY' || st === 'READY_ON_RACK' || isDelivered;
             const total = Number(order.totalAmount || 0);
             const paid = Number(order.paidAmount || 0);
-            const due = Math.max(0, total - paid);
-            const currentRack = selectedRacks[order.id] || order.rackLocation || 'A-1';
-            const isHighlighted = highlightOrderId && order.id === highlightOrderId;
+            const balance = Math.max(0, total - paid);
+            const rackLabel = order.rackLocation || order.rackNumber || 'Unassigned';
+            const customerName = order.customer?.name || order.customerName || 'Customer';
+            const customerPhone = order.customer?.phone || order.customerPhone || '';
+            const dueDateText = order.expectedDeliveryAt
+              ? new Date(order.expectedDeliveryAt).toLocaleDateString('en-GB')
+              : '—';
+
+            const itemsList: any[] = Array.isArray(order.items) ? order.items : [];
+            const isBusy = busyOrderId === order.id;
 
             return (
               <div
                 key={order.id}
-                className={`bg-white dark:bg-slate-900 border rounded-3xl p-5 shadow-sm transition space-y-4 ${
-                  isHighlighted
-                    ? 'border-indigo-500 ring-2 ring-indigo-500/20'
-                    : 'border-slate-200/80 dark:border-slate-800'
-                }`}
+                className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4"
               >
-                {/* Clean 3-Stage Stepper */}
-                <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
-                  <OrderStepper status={order.status} rackLocation={order.rackLocation} compact />
+                {/* Top Lifecycle Progress Strip */}
+                <div className="grid grid-cols-3 gap-2 text-[11px] font-semibold">
+                  <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                    <span className="w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-950 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="truncate">In Process</span>
+                    <span className="hidden sm:block flex-1 h-0.5 bg-emerald-200 dark:bg-emerald-900 rounded-full" />
+                  </div>
+
+                  <div
+                    className={`flex items-center gap-2 ${
+                      isReady
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                        isReady
+                          ? 'bg-emerald-100 dark:bg-emerald-950'
+                          : 'bg-amber-100 dark:bg-amber-950'
+                      }`}
+                    >
+                      {isReady ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                    <span className="truncate">
+                      {isReady ? `Ready · ${rackLabel}` : 'Ready on Rack'}
+                    </span>
+                    <span
+                      className={`hidden sm:block flex-1 h-0.5 rounded-full ${
+                        isDelivered
+                          ? 'bg-emerald-200 dark:bg-emerald-900'
+                          : 'bg-slate-200 dark:bg-slate-800'
+                      }`}
+                    />
+                  </div>
+
+                  <div
+                    className={`flex items-center justify-end gap-2 ${
+                      isDelivered
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                        isDelivered
+                          ? 'bg-emerald-100 dark:bg-emerald-950'
+                          : 'bg-slate-100 dark:bg-slate-800'
+                      }`}
+                    >
+                      <PackageCheck className="w-3.5 h-3.5" />
+                    </span>
+                    <span>Delivered</span>
+                  </div>
                 </div>
 
-                {/* Order Meta & Financials */}
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="space-y-2">
+                {/* Main Card Body: Left Order & Garments, Right Amounts & Actions */}
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 pt-1">
+                  <div className="space-y-2.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-base font-extrabold text-slate-900 dark:text-white">
+                      <span className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
                         {order.orderNumber}
                       </span>
 
-                      <a
-                        href={`/track/${order.publicToken}`}
-                        className="px-3 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1"
-                      >
-                        Customer Slip &amp; QR
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                      {order.publicToken && (
+                        <button
+                          type="button"
+                          onClick={() => window.open(`/track/${order.publicToken}`, '_blank')}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                        >
+                          <span>Customer Slip &amp; QR</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
 
                       <button
                         type="button"
-                        disabled={resendingOrderId === order.id}
+                        disabled={isBusy}
                         onClick={() => handleResendWhatsapp(order)}
-                        className="px-3 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                        className="px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1"
                       >
-                        {resendingOrderId === order.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <MessageCircle className="w-3.5 h-3.5" />
-                        )}
-                        {resendingOrderId === order.id ? 'Sending...' : 'Resend WhatsApp'}
+                        <MessageSquare className="w-3 h-3" />
+                        <span>Resend WhatsApp</span>
                       </button>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
-                      <span className="font-bold text-slate-900 dark:text-white">
-                        {order.customer?.name}
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">
+                        {customerName}
                       </span>
-                      <a
-                        href={`tel:${order.customer?.phone}`}
-                        className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold"
-                      >
-                        <Phone className="w-3 h-3" />
-                        {order.customer?.phone}
-                      </a>
-                      <span className="inline-flex items-center gap-1 text-slate-500">
-                        <Clock className="w-3 h-3" />
-                        Due: {new Date(order.expectedDeliveryAt).toLocaleDateString('en-IN')}
+                      {customerPhone && (
+                        <span className="inline-flex items-center gap-1 tabular-nums text-slate-500">
+                          <Phone className="w-3 h-3" />
+                          {customerPhone}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 tabular-nums text-slate-500">
+                        <Calendar className="w-3 h-3" />
+                        Due: {dueDateText}
                       </span>
                     </div>
 
-                    {/* Garments with Per-Item Pricing Breakdown */}
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {(order.items || []).map((item: any) => {
-                        const unit = Number(item.unitPrice || item.service?.basePrice || 0);
-                        const sub = unit * item.quantity;
-                        const garmentLabel = (
-                          item.service?.itemName ||
-                          item.service?.name ||
-                          'Garment'
-                        ).replace(/^\[ARCHIVED\]\s*/, '');
-                        return (
-                          <div
-                            key={item.id}
-                            className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 text-xs"
-                          >
-                            <span className="font-bold text-slate-900 dark:text-white">
-                              {item.quantity} × {garmentLabel}
+                    {/* Itemized Garment Chips */}
+                    {itemsList.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {itemsList.map((item: any, idx: number) => {
+                          const label =
+                            item.service?.itemName ||
+                            item.service?.name ||
+                            item.garmentName ||
+                            'Garment';
+                          const qty = Number(item.quantity || 1);
+                          const unit = Number(item.unitPrice || 0);
+                          return (
+                            <span
+                              key={item.id || idx}
+                              className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums"
+                            >
+                              <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                                {qty} × {label}
+                              </strong>{' '}
+                              ({formatCurrency(unit)} = {formatCurrency(qty * unit)})
                             </span>
-                            <span className="text-slate-500 dark:text-slate-400 ml-1.5">
-                              (₹{unit} = <strong>₹{sub}</strong>)
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Right Side: Amount & Intuitive Next Action */}
-                  <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 shrink-0">
-                    <div className="lg:text-right">
-                      <p className="text-xl font-extrabold text-slate-900 dark:text-white">
-                        ₹{total}
+                  {/* Right Summary & Action Column */}
+                  <div className="flex flex-row lg:flex-col items-center lg:items-end justify-between gap-3 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-slate-800">
+                    <div className="text-left lg:text-right tabular-nums">
+                      <p className="text-base font-extrabold text-slate-900 dark:text-white">
+                        {formatCurrency(total)}
                       </p>
-                      <p className="text-xs font-medium text-slate-500">
-                        Paid ₹{paid} ·{' '}
-                        {due > 0 ? (
-                          <span className="font-bold text-amber-600 dark:text-amber-400">
-                            Balance ₹{due}
+                      {isDelivered || balance <= 0 ? (
+                        <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                          Paid {formatCurrency(total)} · Paid in Full
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                          Paid {formatCurrency(paid)} ·{' '}
+                          <span className="text-rose-600 dark:text-rose-400">
+                            Balance {formatCurrency(balance)}
                           </span>
-                        ) : (
-                          <span className="font-bold text-emerald-600">Paid in Full</span>
-                        )}
-                      </p>
+                        </p>
+                      )}
                     </div>
 
-                    {(order.status === 'RECEIVED' || order.status === 'IN_PROCESS') && (
-                      <div className="flex flex-col sm:items-end gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] font-semibold text-slate-400 mr-1">
-                            Assign Rack:
-                          </span>
-                          {['A-1', 'A-2', 'B-1', 'Shelf'].map((rack) => (
-                            <button
-                              key={rack}
-                              type="button"
-                              onClick={() =>
-                                setSelectedRacks((prev) => ({ ...prev, [order.id]: rack }))
-                              }
-                              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
-                                currentRack === rack
-                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                              }`}
-                            >
-                              {rack}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => handleCustomRack(order.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
-                              !['A-1', 'A-2', 'B-1', 'Shelf'].includes(currentRack)
-                                ? 'bg-indigo-600 text-white border-indigo-600'
-                                : 'bg-slate-50 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
-                            }`}
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {!isDelivered && (
+                        <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                          <Tag className="w-3 h-3 text-indigo-600" />
+                          <select
+                            value={rackLabel === 'Unassigned' ? '' : rackLabel}
+                            disabled={isBusy}
+                            onChange={(e) => {
+                              if (e.target.value) handleAssignRack(order, e.target.value);
+                            }}
+                            className="bg-transparent focus:outline-none cursor-pointer"
+                            aria-label={`Assign rack for ${order.orderNumber}`}
                           >
-                            {!['A-1', 'A-2', 'B-1', 'Shelf'].includes(currentRack)
-                              ? currentRack
-                              : 'Custom'}
-                          </button>
-                        </div>
+                            <option value="">Rack</option>
+                            {RACK_OPTIONS.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={busyOrderId === order.id}
-                            onClick={() => handleMarkReady(order)}
-                            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 disabled:opacity-60"
-                          >
-                            {busyOrderId === order.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <PackageCheck className="w-3.5 h-3.5" />
-                            )}
-                            Mark Ready ({currentRack}) &amp; Notify
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={busyOrderId === order.id}
-                            onClick={() => handleCancelOrder(order)}
-                            title="Cancel Order"
-                            className="p-2 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-500 hover:bg-rose-50"
-                          >
-                            <XCircle className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {order.status === 'READY' && (
-                      <div className="flex items-center gap-2">
+                      {isDelivered ? (
+                        <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Delivered
+                        </span>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setSettleOrder(order);
-                            setSettleMode('UPI');
-                          }}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5"
+                          disabled={isBusy}
+                          onClick={() => handleCollectAndDeliver(order)}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition disabled:opacity-50 tabular-nums"
                         >
-                          {due > 0 ? (
-                            <QrCode className="w-3.5 h-3.5" />
-                          ) : (
-                            <Truck className="w-3.5 h-3.5" />
-                          )}
-                          {due > 0 ? `Collect ₹${due} & Deliver` : 'Complete Delivery'}
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {balance > 0
+                            ? `Collect ${formatCurrency(balance)} & Deliver`
+                            : 'Mark Delivered'}
                         </button>
-                      </div>
-                    )}
-
-                    {order.status === 'DELIVERED' && (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Delivered
-                      </span>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
             );
           })}
-        </div>
-      )}
-
-      {/* Pickup Settlement & UPI QR Modal */}
-      {settleOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                  Pickup &amp; Payment Settlement
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {settleOrder.orderNumber} · {settleOrder.customer?.name} (Rack{' '}
-                  {settleOrder.rackLocation || 'Main'})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettleOrder(null)}
-                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {Math.max(0, Number(settleOrder.totalAmount) - Number(settleOrder.paidAmount)) > 0 ? (
-              <>
-                <div className="grid grid-cols-2 gap-2">
-                  {(['UPI', 'CASH'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setSettleMode(m)}
-                      className={`py-2.5 rounded-xl text-xs font-bold border transition ${
-                        settleMode === m
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                      }`}
-                    >
-                      Collect via {m}
-                    </button>
-                  ))}
-                </div>
-
-                {settleMode === 'UPI' && (
-                  <UpiQrCode
-                    upiId={tenant?.upiId}
-                    payeeName={tenant?.name || 'VastraDesk Store'}
-                    amount={Math.max(
-                      0,
-                      Number(settleOrder.totalAmount) - Number(settleOrder.paidAmount),
-                    )}
-                    orderNumber={settleOrder.orderNumber}
-                    compact
-                  />
-                )}
-              </>
-            ) : (
-              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
-                Full payment of ₹{Number(settleOrder.totalAmount)} has already been received. Ready
-                to hand over garments.
-              </div>
-            )}
-
-            <button
-              type="button"
-              disabled={settling}
-              onClick={handleConfirmDeliver}
-              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-60"
-            >
-              {settling && <Loader2 className="w-4 h-4 animate-spin" />}
-              {settling ? 'Completing Delivery...' : 'Confirm Payment & Mark Delivered'}
-            </button>
-          </div>
         </div>
       )}
     </div>
