@@ -1,16 +1,25 @@
-export const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:4000';
+export const API_BASE_URL =
+  (import.meta as any).env?.VITE_API_URL || 'http://localhost:4000';
 
-export async function apiFetch(path: string, options: RequestInit = {}) {
+export interface ApiFetchOptions extends RequestInit {
+  suppress401Log?: boolean;
+}
+
+export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
+  const { suppress401Log, ...fetchOptions } = options;
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
-  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const isFormData =
+    typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
 
   const headers: Record<string, string> = {
-    ...(options.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
-    ...((options.headers as Record<string, string>) || {}),
+    ...(fetchOptions.body && !isFormData
+      ? { 'Content-Type': 'application/json' }
+      : {}),
+    ...((fetchOptions.headers as Record<string, string>) || {}),
   };
 
   const response = await fetch(url, {
-    ...options,
+    ...fetchOptions,
     headers,
     credentials: 'include',
     cache: 'no-store',
@@ -34,6 +43,7 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
     const err: any = new Error(msg);
     err.status = response.status;
     err.data = data;
+    err.silent = Boolean(suppress401Log && response.status === 401);
     throw err;
   }
 

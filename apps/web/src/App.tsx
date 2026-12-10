@@ -1,9 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { StoreHeader, PortalRoute } from './components/StoreHeader';
+import {
+  StoreHeader,
+  PortalRoute,
+  ProfileMenuAction,
+} from './components/StoreHeader';
+import {
+  ProfileSettingsModal,
+  SettingsSection,
+} from './components/ProfileSettingsModal';
 import { PosPage } from './pages/PosPage';
+import { OrdersPage, OrderStatusFilter } from './pages/OrdersPage';
 import { ServicesPricingPage } from './pages/ServicesPricingPage';
+import { ReportsPage } from './pages/ReportsPage';
+import { LoginPage } from './pages/LoginPage';
+import { PublicTrackPage } from './pages/PublicTrackPage';
+import { SuperAdminPage } from './pages/SuperAdminPage';
+import { ToastContainer } from './components/Toast';
 import { apiFetch } from './lib/apiClient';
-import { ClipboardList, BarChart3, ArrowLeft } from 'lucide-react';
+import { useTheme } from './lib/useTheme';
+import { Loader2 } from 'lucide-react';
 
 interface TenantSettings {
   id?: string;
@@ -11,67 +26,231 @@ interface TenantSettings {
   storeCode?: string;
   staffName?: string;
   upiId?: string;
+  address?: string;
+  phone?: string;
   expressFee?: number;
   gstEnabled?: boolean;
+  gstin?: string;
   gstRate?: number;
   gstInclusive?: boolean;
 }
 
 const DEFAULT_TENANT: TenantSettings = {
   name: 'VastraDesk Store',
-  storeCode: 'ST01',
-  staffName: 'Arun',
-  expressFee: 40,
-  gstEnabled: true,
+  storeCode: '',
+  expressFee: 0,
+  gstEnabled: false,
   gstRate: 18,
   gstInclusive: true,
 };
 
 export function App() {
-  const [activeRoute, setActiveRoute] = useState<PortalRoute>('pos');
+  const { dark, toggleTheme } = useTheme();
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+
+  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [tenant, setTenant] = useState<TenantSettings>(DEFAULT_TENANT);
-  const [lastCreatedOrder, setLastCreatedOrder] = useState<any | null>(null);
+
+  const [activeRoute, setActiveRoute] = useState<PortalRoute>('pos');
+  const [ordersFilter, setOrdersFilter] = useState<OrderStatusFilter>('ALL_ACTIVE');
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('profile');
+
+  const navigatePath = (nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setPathname(nextPath);
+  };
 
   useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (pathname.startsWith('/track/')) {
+      setAuthChecked(true);
+      return;
+    }
+
     let active = true;
-    apiFetch('/api/v1/store/settings')
-      .then((res) => {
-        if (!active || !res) return;
-        const data = res?.tenant || res;
-        setTenant((prev) => ({
-          ...prev,
-          ...data,
-          expressFee:
-            data?.expressFee !== undefined ? Number(data.expressFee) : prev.expressFee,
-          gstRate: data?.gstRate !== undefined ? Number(data.gstRate) : prev.gstRate,
-        }));
+
+    apiFetch('/api/v1/auth/me')
+      .then(async (meRes) => {
+        if (!active) return;
+        if (!meRes?.user) {
+          setCurrentUser(null);
+          return;
+        }
+
+        setCurrentUser(meRes.user);
+        const settingsRes = await apiFetch('/api/v1/store/settings').catch(() => null);
+        if (!active) return;
+
+        const mergedTenant = {
+          ...(meRes?.tenant || {}),
+          ...(settingsRes?.tenant || settingsRes || {}),
+        };
+        if (Object.keys(mergedTenant).length > 0) {
+          setTenant((prev) => ({
+            ...prev,
+            ...mergedTenant,
+            expressFee:
+              mergedTenant.expressFee !== undefined
+                ? Number(mergedTenant.expressFee)
+                : prev.expressFee,
+            gstRate:
+              mergedTenant.gstRate !== undefined
+                ? Number(mergedTenant.gstRate)
+                : prev.gstRate,
+          }));
+        }
+
+        if (window.location.pathname === '/login') {
+          navigatePath('/');
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        setCurrentUser(null);
+      })
+      .finally(() => {
+        if (active) setAuthChecked(true);
+      });
 
     return () => {
       active = false;
     };
   }, []);
 
+  const handleProfileMenuAction = async (action: ProfileMenuAction) => {
+    if (action === 'logout') {
+      await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+      setCurrentUser(null);
+      setTenant(DEFAULT_TENANT);
+      navigatePath('/login');
+      return;
+    }
+    setSettingsSection(action);
+    setSettingsModalOpen(true);
+  };
+
+  if (pathname.startsWith('/track/')) {
+    return (
+      <>
+        <ToastContainer />
+        <PublicTrackPage onNavigate={navigatePath} />
+      </>
+    );
+  }
+
+  // Render LoginPage immediately on /login without waiting for /api/v1/auth/me
+  if (pathname === '/login' && !currentUser) {
+    return (
+      <>
+        <ToastContainer />
+        <LoginPage
+          onLoginSuccess={({ user, tenant: nextTenant }) => {
+            setCurrentUser(user);
+            setAuthChecked(true);
+            if (nextTenant) {
+              setTenant((prev) => ({ ...prev, ...nextTenant }));
+            }
+            navigatePath('/');
+          }}
+        />
+      </>
+    );
+  }
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+        <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <>
+        <ToastContainer />
+        <LoginPage
+          onLoginSuccess={({ user, tenant: nextTenant }) => {
+            setCurrentUser(user);
+            if (nextTenant) {
+              setTenant((prev) => ({ ...prev, ...nextTenant }));
+            }
+            navigatePath('/');
+          }}
+        />
+      </>
+    );
+  }
+
+  const isSuperAdmin = String(currentUser.role || '').toUpperCase() === 'SUPER_ADMIN';
+  if (isSuperAdmin && !currentUser.tenantId) {
+    return (
+      <>
+        <ToastContainer />
+        <SuperAdminPage
+          user={currentUser}
+          dark={dark}
+          onToggleDark={toggleTheme}
+          onUserUpdated={(nextU) => setCurrentUser(nextU)}
+          onSwitchToStore={async (tenantId) => {
+            const res = await apiFetch(`/api/v1/auth/switch-store/${tenantId}`, {
+              method: 'POST',
+            });
+            if (res?.user) setCurrentUser(res.user);
+            if (res?.tenant) setTenant((prev) => ({ ...prev, ...res.tenant }));
+            setActiveRoute('pos');
+          }}
+          onLogout={() => handleProfileMenuAction('logout')}
+        />
+      </>
+    );
+  }
+
+  const isStoreOwner = ['OWNER', 'SUPER_ADMIN'].includes(
+    String(currentUser.role || '').toUpperCase(),
+  );
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
+      <ToastContainer />
+
       <StoreHeader
         activeRoute={activeRoute}
         onNavigate={setActiveRoute}
-        staffName={tenant.staffName || 'Arun'}
-        storeCode={tenant.storeCode || 'ST01'}
+        onProfileAction={handleProfileMenuAction}
+        staffName={currentUser.name}
+        storeCode={tenant.storeCode}
         isOnline={true}
-        userName="Raju G."
+        userName={currentUser.name}
+        isStoreOwner={isStoreOwner}
       />
 
       <main>
         {activeRoute === 'pos' && (
           <PosPage
             tenant={tenant}
-            onOrderCreatedRedirect={(createdOrder) => {
-              setLastCreatedOrder(createdOrder);
+            isActive={activeRoute === 'pos'}
+            onOrderCreatedRedirect={() => {
+              setOrdersFilter('ALL_ACTIVE');
               setActiveRoute('orders');
             }}
+          />
+        )}
+
+        {activeRoute === 'orders' && (
+          <OrdersPage
+            tenant={tenant}
+            initialStatusFilter={ordersFilter}
+            onNavigate={navigatePath}
           />
         )}
 
@@ -82,78 +261,28 @@ export function App() {
           />
         )}
 
-        {activeRoute === 'orders' && (
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
-                  Orders &amp; Racks
-                </h1>
-                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                  Track garment service tags, rack assignments, and customer pickups
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveRoute('pos')}
-                className="px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to Counter Billing</span>
-              </button>
-            </div>
-
-            <div className="bg-white border border-slate-200/80 rounded-3xl p-6 shadow-2xs space-y-3">
-              <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-                <ClipboardList className="w-4 h-4 text-[#4F46E5]" />
-                <span>
-                  {lastCreatedOrder?.orderNumber
-                    ? `Latest Order: ${lastCreatedOrder.orderNumber}`
-                    : 'Active Store Queue'}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                {lastCreatedOrder
-                  ? `Customer ${lastCreatedOrder.customer?.name || ''} (${
-                      lastCreatedOrder.customer?.phone || ''
-                    }) · Total ₹${lastCreatedOrder.totalAmount ?? ''}`
-                  : 'Create an order on Counter Billing to send a WhatsApp receipt and assign rack slots.'}
-              </p>
-            </div>
-          </div>
-        )}
-
         {activeRoute === 'reports' && (
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
-                  Reports &amp; Insights
-                </h1>
-                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                  Daily billing volume, service mix, and advance/balance collections
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveRoute('pos')}
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to Counter Billing</span>
-              </button>
-            </div>
-
-            <div className="bg-white border border-slate-200/80 rounded-3xl p-6 shadow-2xs flex items-center gap-3 text-xs text-slate-500">
-              <BarChart3 className="w-5 h-5 text-[#4F46E5] shrink-0" />
-              <span>
-                Store analytics hook into your orders and rate card endpoints for{' '}
-                <strong className="text-slate-800">{tenant.storeCode || 'ST01'}</strong>.
-              </span>
-            </div>
-          </div>
+          <ReportsPage
+            tenant={tenant}
+            onJumpToOrders={(filter) => {
+              setOrdersFilter(filter);
+              setActiveRoute('orders');
+            }}
+          />
         )}
       </main>
+
+      <ProfileSettingsModal
+        open={settingsModalOpen}
+        initialSection={settingsSection}
+        onClose={() => setSettingsModalOpen(false)}
+        user={currentUser}
+        tenant={tenant}
+        onUpdated={(nextUser, nextTenant) => {
+          if (nextUser) setCurrentUser(nextUser);
+          if (nextTenant) setTenant((prev) => ({ ...prev, ...nextTenant }));
+        }}
+      />
     </div>
   );
 }

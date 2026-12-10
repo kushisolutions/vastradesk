@@ -1,16 +1,32 @@
-import React from 'react';
-import { Receipt, ClipboardList, CircleDollarSign, BarChart3, Shirt } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Receipt,
+  ClipboardList,
+  Tag,
+  BarChart3,
+  Shirt,
+  ChevronDown,
+  User,
+  QrCode,
+  KeyRound,
+  Users,
+  LogOut,
+} from 'lucide-react';
 
 export type PortalRoute = 'pos' | 'orders' | 'pricing' | 'reports';
+
+export type ProfileMenuAction = 'profile' | 'upi' | 'password' | 'staff' | 'logout';
 
 interface StoreHeaderProps {
   activeRoute: PortalRoute;
   onNavigate: (route: PortalRoute) => void;
+  onProfileAction?: (action: ProfileMenuAction) => void;
   staffName?: string;
   storeCode?: string;
   isOnline?: boolean;
   userName?: string;
   userAvatarUrl?: string;
+  isStoreOwner?: boolean;
 }
 
 const NAV_TABS: Array<{
@@ -20,27 +36,77 @@ const NAV_TABS: Array<{
 }> = [
   { id: 'pos', label: 'Counter Billing', icon: Receipt },
   { id: 'orders', label: 'Orders & Racks', icon: ClipboardList },
-  { id: 'pricing', label: 'Services & Pricing', icon: CircleDollarSign },
+  { id: 'pricing', label: 'Services & Pricing', icon: Tag },
   { id: 'reports', label: 'Reports & Insights', icon: BarChart3 },
 ];
 
 export const StoreHeader: React.FC<StoreHeaderProps> = ({
   activeRoute,
   onNavigate,
-  staffName = 'Arun',
-  storeCode = 'ST01',
+  onProfileAction,
+  staffName,
+  storeCode,
   isOnline = true,
-  userName = 'Raju G.',
+  userName = 'Account',
   userAvatarUrl,
+  isStoreOwner = true,
 }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [faviconFailed, setFaviconFailed] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [menuOpen]);
+
+  const triggerAction = (action: ProfileMenuAction) => {
+    setMenuOpen(false);
+    onProfileAction?.(action);
+  };
+
+  const initials = (userName || 'U')
+    .split(' ')
+    .filter(Boolean)
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  const statusMeta = [isOnline ? 'Online' : 'Offline', staffName, storeCode]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
-    <header className="sticky top-0 z-40 w-full bg-white border-b border-slate-200/80">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-7 h-16 flex items-center justify-between gap-4">
+    <header className="sticky top-0 z-40 w-full bg-white border-b border-slate-200/80 text-slate-900">
+      <div className="w-full px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
         {/* Left: VastraDesk Brand + Status Pill */}
-        <div className="flex items-center gap-3.5 shrink-0">
-          <div className="w-9 h-9 rounded-xl bg-[#4F46E5] text-white flex items-center justify-center shadow-xs">
-            <Shirt className="w-4.5 h-4.5" />
-          </div>
+        <div className="flex items-center gap-3 shrink-0">
+          {faviconFailed ? (
+            <div className="w-9 h-9 rounded-xl bg-[#4F46E5] text-white flex items-center justify-center shadow-xs">
+              <Shirt className="w-4 h-4" />
+            </div>
+          ) : (
+            <img
+              src="/favicon.svg"
+              alt="VastraDesk"
+              onError={() => setFaviconFailed(true)}
+              className="w-9 h-9 rounded-xl object-contain shrink-0"
+            />
+          )}
           <div className="leading-tight">
             <span className="text-[15px] font-extrabold text-slate-900 tracking-tight block">
               VastraDesk
@@ -49,17 +115,19 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
               by Kushvi Technologies
             </span>
           </div>
-          <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-[11px] font-semibold whitespace-nowrap ml-1">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                isOnline ? 'bg-emerald-500' : 'bg-slate-400'
-              }`}
-            />
-            {isOnline ? 'Online' : 'Offline'} · {staffName} · {storeCode}
-          </span>
+          {statusMeta && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-[11px] font-semibold whitespace-nowrap ml-1">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                }`}
+              />
+              {statusMeta}
+            </span>
+          )}
         </div>
 
-        {/* Right: Horizontal Navigation + Profile Badge */}
+        {/* Right: Horizontal Navigation + Interactive Profile Dropdown */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <nav
             aria-label="Primary Store Navigation"
@@ -86,26 +154,105 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
             })}
           </nav>
 
-          <div className="hidden md:flex items-center gap-2 pl-2 border-l border-slate-200/80 shrink-0">
-            {userAvatarUrl ? (
-              <img
-                src={userAvatarUrl}
-                alt={userName}
-                className="w-7 h-7 rounded-full object-cover border border-slate-200"
+          <div ref={menuRef} className="relative pl-2 border-l border-slate-200/80 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+              className="inline-flex items-center gap-2 px-2 py-1.5 rounded-xl bg-white hover:bg-slate-100/80 text-slate-900 transition text-left"
+            >
+              {userAvatarUrl ? (
+                <img
+                  src={userAvatarUrl}
+                  alt={userName}
+                  className="w-7 h-7 rounded-full object-cover border border-slate-200"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-full bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center">
+                  {initials}
+                </div>
+              )}
+              <span className="hidden md:inline text-xs font-bold text-slate-800 whitespace-nowrap">
+                {userName}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                  menuOpen ? 'rotate-180' : ''
+                }`}
               />
-            ) : (
-              <div className="w-7 h-7 rounded-full bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center">
-                {userName
-                  .split(' ')
-                  .map((p) => p[0])
-                  .join('')
-                  .slice(0, 2)
-                  .toUpperCase()}
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-60 rounded-2xl bg-white text-slate-900 border border-slate-200 shadow-xl py-1.5 z-50"
+              >
+                <div className="px-3.5 py-2 border-b border-slate-100">
+                  <p className="text-xs font-extrabold text-slate-900 truncate">{userName}</p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {isStoreOwner ? 'Store Owner' : 'Counter Staff'}
+                    {storeCode ? ` · ${storeCode}` : ''}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => triggerAction('profile')}
+                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                >
+                  <User className="w-3.5 h-3.5 text-[#4F46E5]" />
+                  <span>Manage Profile &amp; Store</span>
+                </button>
+
+                {isStoreOwner && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => triggerAction('upi')}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-[#4F46E5]" />
+                    <span>UPI ID &amp; QR Settings</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => triggerAction('password')}
+                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#4F46E5]" />
+                  <span>Change Password</span>
+                </button>
+
+                {isStoreOwner && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => triggerAction('staff')}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  >
+                    <Users className="w-3.5 h-3.5 text-[#4F46E5]" />
+                    <span>Staff Management</span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-slate-100" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => triggerAction('logout')}
+                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2.5"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
               </div>
             )}
-            <span className="text-xs font-bold text-slate-800 whitespace-nowrap">
-              {userName}
-            </span>
           </div>
         </div>
       </div>

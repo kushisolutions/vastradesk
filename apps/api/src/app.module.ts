@@ -7,6 +7,7 @@ import { R2StorageService } from './common/storage/r2.service';
 import { AuthController } from './modules/auth/auth.controller';
 import { AdminController } from './modules/admin/admin.controller';
 import { StoreController } from './modules/store/store.controller';
+import { StoreService } from './modules/store/store.service';
 import { OrdersController } from './modules/orders/orders.controller';
 import { OrdersService } from './modules/orders/orders.service';
 import { PublicController } from './modules/public/public.controller';
@@ -25,6 +26,7 @@ import { WhatsappController } from './modules/notifications/whatsapp.controller'
   ],
   providers: [
     PrismaService,
+    StoreService,
     R2StorageService,
     { provide: EVENT_BUS, useClass: PgBossEventBus },
     OrdersService,

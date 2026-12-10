@@ -1,5 +1,5 @@
-import React from 'react';
-import { Receipt, ClipboardList, Layers, BarChart3, Sparkles } from 'lucide-react';
+import React, { useState } from 'react';
+import { ClipboardList, Layers, BarChart3, Sparkles, Stamp } from 'lucide-react';
 
 export type StorePortalTab = 'pos' | 'orders' | 'pricing' | 'reports';
 
@@ -16,7 +16,7 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'pos', label: 'Counter Billing', icon: Receipt },
+  { id: 'pos', label: 'Counter Billing', icon: Stamp },
   { id: 'orders', label: 'Orders & Racks', icon: ClipboardList },
   { id: 'pricing', label: 'Services & Pricing', icon: Layers },
   { id: 'reports', label: 'Reports & Insights', icon: BarChart3 },
@@ -29,14 +29,25 @@ export const StoreTopNav: React.FC<StoreTopNavProps> = ({
   staffName = 'Staff',
   storeCode = 'ST01',
 }) => {
+  const [faviconFailed, setFaviconFailed] = useState(false);
+
   return (
     <header className="sticky top-0 z-40 w-full bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200/80 dark:border-slate-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
         {/* Brand */}
         <div className="flex items-center gap-2.5 shrink-0">
-          <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-2xs">
-            <Sparkles className="w-4 h-4" />
-          </div>
+          {faviconFailed ? (
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-2xs">
+              <Sparkles className="w-4 h-4" />
+            </div>
+          ) : (
+            <img
+              src="/favicon.svg"
+              alt="VastraDesk"
+              onError={() => setFaviconFailed(true)}
+              className="w-9 h-9 rounded-xl object-contain shrink-0"
+            />
+          )}
           <div className="leading-tight">
             <p className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
               VastraDesk
