@@ -93,16 +93,6 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
       </p>
 
       <div className="mt-3 flex flex-col sm:flex-row items-center justify-center gap-2">
-        <a
-          href={upiUri}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition"
-        >
-          {hasAmount
-            ? `Pay ₹${numericAmount.toLocaleString('en-IN')} in UPI App`
-            : 'Pay in UPI App'}
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
-
         <button
           type="button"
           onClick={handleCopyUpi}

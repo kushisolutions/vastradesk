@@ -13,11 +13,9 @@ import {
   ChevronDown,
   ChevronUp,
   Camera,
-  Lock,
-  Unlock,
   ScanBarcode,
-  Shirt,
   X,
+  Check,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { UpiQrCode } from '../components/UpiQrCode';
@@ -25,6 +23,7 @@ import { GarmentIcon } from '../components/GarmentIcon';
 
 interface PosPageProps {
   tenant: any;
+  isActive?: boolean;
   onOrderCreatedRedirect: (createdOrder: any) => void;
 }
 
@@ -33,13 +32,11 @@ interface GarmentPhotoItem {
   note?: string;
 }
 
-interface GarmentCatalogDefinition {
+interface CatalogGarment {
   id: string;
   garmentName: string;
-  categoryPill: string;
-  defaultService: string;
-  services: string[];
-  baseRate: number;
+  categoryName: string;
+  defaultTurnaroundDays: number;
   isPopular: boolean;
 }
 
@@ -47,236 +44,10 @@ interface BillLineItem {
   lineKey: string;
   serviceId: string;
   garmentName: string;
-  categoryPill: string;
+  categoryName: string;
   serviceName: string;
   unitPrice: number;
   qty: number;
-}
-
-const BLOCKED_SERVICE_PATTERNS = [
-  'dry clean',
-  'rolling & polish',
-  'rolling and polish',
-  'bridal / wedding care',
-  'bridal & wedding care',
-  'bridal care',
-  'wedding care',
-  'stain removal',
-  'sanitization & odor removal',
-  'sanitization and odor removal',
-  'leather & suede care',
-  'leather and suede care',
-];
-
-const CATEGORY_PILLS = [
-  'Popular',
-  'Men',
-  'Women',
-  'Kids',
-  'Household',
-  'Ethnic Wear',
-  'Footwear & Bags',
-  'Alterations',
-];
-
-const MASTER_GARMENTS: GarmentCatalogDefinition[] = [
-  {
-    id: 'g-mens-shirt',
-    garmentName: "Men's Shirt",
-    categoryPill: 'Men',
-    defaultService: 'Steam Press',
-    services: [
-      'Steam Press',
-      'Wash & Iron',
-      'Wash & Fold',
-      'Starch & Finish',
-      'Express Steam',
-      'Premium Care',
-      'Antiseptic Wash',
-      'Softener Finish',
-    ],
-    baseRate: 25,
-    isPopular: true,
-  },
-  {
-    id: 'g-trousers-jeans',
-    garmentName: 'Trousers / Jeans',
-    categoryPill: 'Men',
-    defaultService: 'Wash & Iron',
-    services: ['Wash & Iron', 'Steam Press', 'Wash & Fold', 'Starch & Finish', 'Softener Finish'],
-    baseRate: 100,
-    isPopular: true,
-  },
-  {
-    id: 'g-silk-saree',
-    garmentName: 'Silk Saree',
-    categoryPill: 'Women',
-    defaultService: 'Steam Press',
-    services: ['Steam Press', 'Wash & Fold', 'Premium Care', 'Softener Finish'],
-    baseRate: 300,
-    isPopular: true,
-  },
-  {
-    id: 'g-heavy-lehenga',
-    garmentName: 'Heavy Lehenga',
-    categoryPill: 'Women',
-    defaultService: 'Steam Press',
-    services: ['Steam Press', 'Wash & Fold', 'Premium Care'],
-    baseRate: 650,
-    isPopular: true,
-  },
-  {
-    id: 'g-chinos-slacks',
-    garmentName: 'Chinos / Slacks',
-    categoryPill: 'Men',
-    defaultService: 'Wash & Iron',
-    services: ['Wash & Iron', 'Steam Press', 'Wash & Fold', 'Starch & Finish'],
-    baseRate: 120,
-    isPopular: true,
-  },
-  {
-    id: 'g-blazer-jacket',
-    garmentName: 'Blazer / Jacket',
-    categoryPill: 'Men',
-    defaultService: 'Steam Press',
-    services: ['Steam Press', 'Wash & Iron', 'Premium Care'],
-    baseRate: 220,
-    isPopular: true,
-  },
-  {
-    id: 'g-tshirt-polo',
-    garmentName: 'T-Shirt / Polo',
-    categoryPill: 'Men',
-    defaultService: 'Wash & Iron',
-    services: ['Wash & Iron', 'Wash & Fold', 'Steam Press', 'Softener Finish'],
-    baseRate: 35,
-    isPopular: true,
-  },
-  {
-    id: 'g-salwar-kameez',
-    garmentName: 'Salwar Kameez',
-    categoryPill: 'Women',
-    defaultService: 'Steam Press',
-    services: ['Steam Press', 'Wash & Iron', 'Starch & Finish', 'Softener Finish'],
-    baseRate: 150,
-    isPopular: true,
-  },
-  {
-    id: 'g-designer-blouse',
-    garmentName: 'Designer Blouse',
-    categoryPill: 'Women',
-    defaultService: 'Steam Press',
-    services: ['Steam Press', 'Wash & Iron', 'Premium Care'],
-    baseRate: 80,
-    isPopular: false,
-  },
-  {
-    id: 'g-kurta-pyjama',
-    garmentName: 'Kurta Pyjama',
-    categoryPill: 'Ethnic Wear',
-    defaultService: 'Steam Press',
-    services: ['Steam Press', 'Wash & Iron', 'Starch & Finish'],
-    baseRate: 160,
-    isPopular: false,
-  },
-  {
-    id: 'g-kids-uniform',
-    garmentName: 'Kids Frock / Uniform',
-    categoryPill: 'Kids',
-    defaultService: 'Wash & Iron',
-    services: ['Wash & Iron', 'Wash & Fold', 'Steam Press', 'Antiseptic Wash'],
-    baseRate: 45,
-    isPopular: false,
-  },
-  {
-    id: 'g-bedsheet-double',
-    garmentName: 'Bed Sheet (Double)',
-    categoryPill: 'Household',
-    defaultService: 'Wash & Fold',
-    services: ['Wash & Fold', 'Wash & Iron', 'Steam Press', 'Antiseptic Wash'],
-    baseRate: 140,
-    isPopular: false,
-  },
-  {
-    id: 'g-blanket-comforter',
-    garmentName: 'Blanket / Comforter',
-    categoryPill: 'Household',
-    defaultService: 'Wash & Fold',
-    services: ['Wash & Fold', 'Steam Press', 'Antiseptic Wash'],
-    baseRate: 280,
-    isPopular: false,
-  },
-  {
-    id: 'g-sneakers-shoes',
-    garmentName: 'Sneakers / Shoes',
-    categoryPill: 'Footwear & Bags',
-    defaultService: 'Shoe Cleaning',
-    services: ['Shoe Cleaning'],
-    baseRate: 250,
-    isPopular: false,
-  },
-  {
-    id: 'g-handbag-bag',
-    garmentName: 'Handbag / Backpack',
-    categoryPill: 'Footwear & Bags',
-    defaultService: 'Bag Cleaning',
-    services: ['Bag Cleaning'],
-    baseRate: 200,
-    isPopular: false,
-  },
-  {
-    id: 'g-alteration-hem',
-    garmentName: 'Hemming & Alterations',
-    categoryPill: 'Alterations',
-    defaultService: 'Stitching & Alterations',
-    services: ['Stitching & Alterations'],
-    baseRate: 90,
-    isPopular: false,
-  },
-];
-
-const DEFAULT_SERVICE_PRICES: Record<string, Record<string, number>> = {
-  "Men's Shirt": {
-    'Steam Press': 25,
-    'Wash & Iron': 30,
-    'Wash & Fold': 22,
-    'Starch & Finish': 32,
-    'Express Steam': 40,
-    'Premium Care': 55,
-    'Antiseptic Wash': 35,
-    'Softener Finish': 28,
-  },
-  'Trousers / Jeans': {
-    'Wash & Iron': 100,
-    'Steam Press': 45,
-    'Wash & Fold': 80,
-    'Starch & Finish': 110,
-    'Softener Finish': 105,
-  },
-  'Chinos / Slacks': {
-    'Wash & Iron': 120,
-    'Steam Press': 45,
-    'Wash & Fold': 95,
-    'Starch & Finish': 130,
-  },
-  'T-Shirt / Polo': {
-    'Wash & Iron': 35,
-    'Wash & Fold': 25,
-    'Steam Press': 20,
-    'Softener Finish': 38,
-  },
-};
-
-function isBlockedService(label: string): boolean {
-  const clean = (label || '').trim().toLowerCase();
-  if (!clean) return false;
-  return BLOCKED_SERVICE_PATTERNS.some((b) => clean.includes(b));
-}
-
-function sanitizeService(label: string, fallback = 'Steam Press'): string {
-  const clean = (label || '').trim();
-  if (!clean || isBlockedService(clean)) return fallback;
-  return clean;
 }
 
 function formatDateInput(daysFromNow: number): string {
@@ -325,28 +96,24 @@ async function compressImageFile(file: File): Promise<string> {
   });
 }
 
-export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreatedRedirect }) => {
-  const [services, setServices] = useState<any[]>([]);
+export const PosPage: React.FC<PosPageProps> = ({
+  tenant,
+  isActive = true,
+  onOrderCreatedRedirect,
+}) => {
+  const [legacyServices, setLegacyServices] = useState<any[]>([]);
+  const [hierarchyCategories, setHierarchyCategories] = useState<any[]>([]);
+  const [hierarchyGarments, setHierarchyGarments] = useState<any[]>([]);
+  const [hierarchyServices, setHierarchyServices] = useState<any[]>([]);
   const [storeRates, setStoreRates] = useState<any[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [garmentSearch, setGarmentSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Popular');
 
-  // Option B: Active Garment + Wrapping Multi-Row Service Radio Strip
-  const [activeGarmentId, setActiveGarmentId] = useState<string>(MASTER_GARMENTS[0].id);
-  const [lockServiceAcrossGarments, setLockServiceAcrossGarments] = useState<boolean>(false);
-  const [lockedServiceName, setLockedServiceName] = useState<string>('Steam Press');
-
-  const [selectedServiceByGarment, setSelectedServiceByGarment] = useState<
-    Record<string, string>
-  >(() => {
-    const initial: Record<string, string> = {};
-    for (const g of MASTER_GARMENTS) {
-      initial[g.id] = g.defaultService;
-    }
-    return initial;
-  });
+  const [serviceSearch, setServiceSearch] = useState('');
+  const [selectedGarmentId, setSelectedGarmentId] = useState<string>('');
+  const [selectedServices, setSelectedServices] = useState<string[]>([]);
 
   // Customer & Live Bill state
   const [customerPhone, setCustomerPhone] = useState('');
@@ -365,7 +132,7 @@ export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreatedRedirect
   const [expressEnabled, setExpressEnabled] = useState(false);
   const expressFee = useMemo(() => {
     const raw = Number(tenant?.expressFee);
-    return !Number.isNaN(raw) && raw >= 0 ? raw : 40;
+    return !Number.isNaN(raw) && raw >= 0 ? raw : 0;
   }, [tenant?.expressFee]);
 
   const [advanceInput, setAdvanceInput] = useState<string>('');
@@ -376,11 +143,12 @@ export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreatedRedirect
   const gstEnabled = Boolean(tenant?.gstEnabled);
   const gstRate = useMemo(() => {
     const raw = Number(tenant?.gstRate);
-    return !Number.isNaN(raw) && raw >= 0 ? raw : 18;
+    return !Number.isNaN(raw) && raw >= 0 ? raw : 0;
   }, [tenant?.gstRate]);
-  const gstInclusive = tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true;
+  const gstInclusive = Boolean(tenant?.gstInclusive);
 
   useEffect(() => {
+    if (!isActive) return;
     let active = true;
     setLoadingCatalog(true);
 
@@ -390,14 +158,11 @@ export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreatedRedirect
     ])
       .then(([svcData, hierarchy]) => {
         if (!active) return;
-        const cleanSvcs = (Array.isArray(svcData) ? svcData : []).filter(
-          (s: any) => !isBlockedService(s?.serviceType || s?.category || ''),
-        );
-        const cleanRates = (Array.isArray(hierarchy?.rates) ? hierarchy.rates : []).filter(
-          (r: any) => !isBlockedService(r?.serviceName || ''),
-        );
-        setServices(cleanSvcs);
-        setStoreRates(cleanRates);
+        setLegacyServices(Array.isArray(svcData) ? svcData : []);
+        setHierarchyCategories(Array.isArray(hierarchy?.categories) ? hierarchy.categories : []);
+        setHierarchyGarments(Array.isArray(hierarchy?.garmentTypes) ? hierarchy.garmentTypes : []);
+        setHierarchyServices(Array.isArray(hierarchy?.services) ? hierarchy.services : []);
+        setStoreRates(Array.isArray(hierarchy?.rates) ? hierarchy.rates : []);
       })
       .finally(() => {
         if (active) setLoadingCatalog(false);
@@ -406,7 +171,121 @@ export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreatedRedirect
     return () => {
       active = false;
     };
-  }, []);
+  }, [isActive]);
+
+  const catalogGarments: CatalogGarment[] = useMemo(() => {
+    const categoryNameById = new Map<string, string>(
+      hierarchyCategories.map((c: any) => [String(c.id), String(c.name || '').trim()]),
+    );
+
+    const visibleRateGarmentIds = new Set<string>(
+      storeRates
+        .filter((r: any) => r.isVisibleInPos !== false && r.garmentTypeId)
+        .map((r: any) => String(r.garmentTypeId)),
+    );
+
+    if (hierarchyGarments.length > 0) {
+      const filteredTypes =
+        visibleRateGarmentIds.size > 0
+          ? hierarchyGarments.filter((gt: any) => visibleRateGarmentIds.has(String(gt.id)))
+          : hierarchyGarments;
+
+      const list = (filteredTypes.length > 0 ? filteredTypes : hierarchyGarments).map(
+        (gt: any, idx: number): CatalogGarment => ({
+          id: String(gt.id),
+          garmentName: String(gt.name || '').trim(),
+          categoryName:
+            categoryNameById.get(String(gt.categoryId)) ||
+            String(gt.category?.name || '').trim(),
+          defaultTurnaroundDays: Number(gt.defaultTurnaroundDays ?? 2),
+          isPopular: idx < 8,
+        }),
+      );
+      if (list.length > 0) return list;
+    }
+
+    if (storeRates.length > 0) {
+      const seen = new Map<string, CatalogGarment>();
+      storeRates
+        .filter((r: any) => r.isVisibleInPos !== false)
+        .forEach((r: any) => {
+          const gName = String(r.garmentTypeName || '').trim();
+          const cName = String(r.categoryName || '').trim();
+          const key = `${cName.toLowerCase()}::${gName.toLowerCase()}`;
+          if (gName && !seen.has(key)) {
+            seen.set(key, {
+              id: String(r.garmentTypeId || key),
+              garmentName: gName,
+              categoryName: cName,
+              defaultTurnaroundDays: Number(r.defaultTurnaroundDays ?? 2),
+              isPopular: seen.size < 8,
+            });
+          }
+        });
+      if (seen.size > 0) return Array.from(seen.values());
+    }
+
+    if (legacyServices.length > 0) {
+      const seen = new Map<string, CatalogGarment>();
+      legacyServices.forEach((s: any) => {
+        const gName = String(s.itemName || s.name || '').trim();
+        const cName = String(s.category || '').trim();
+        const key = `${cName.toLowerCase()}::${gName.toLowerCase()}`;
+        if (gName && !seen.has(key)) {
+          seen.set(key, {
+            id: String(s.id || key),
+            garmentName: gName,
+            categoryName: cName,
+            defaultTurnaroundDays: 2,
+            isPopular: seen.size < 8,
+          });
+        }
+      });
+      if (seen.size > 0) return Array.from(seen.values());
+    }
+
+    return [];
+  }, [hierarchyCategories, hierarchyGarments, storeRates, legacyServices]);
+
+  const categoryPills: string[] = useMemo(() => {
+    const names = new Set<string>(['Popular']);
+    if (hierarchyCategories.length > 0) {
+      hierarchyCategories.forEach((c: any) => {
+        const n = String(c?.name || '').trim();
+        if (n) names.add(n);
+      });
+    } else {
+      catalogGarments.forEach((g) => {
+        if (g.categoryName) names.add(g.categoryName);
+      });
+    }
+    return Array.from(names);
+  }, [hierarchyCategories, catalogGarments]);
+
+  const catalogServices: string[] = useMemo(() => {
+    if (storeRates.length > 0) {
+      return Array.from(
+        new Set<string>(
+          storeRates
+            .filter((r: any) => r.isVisibleInPos !== false && r?.serviceName)
+            .map((r: any) => String(r.serviceName).trim()),
+        ),
+      );
+    }
+
+    const names = new Set<string>();
+    hierarchyServices.forEach((s: any) => {
+      if (s?.isActive === false) return;
+      const n = String(s?.name || '').trim();
+      if (n) names.add(n);
+    });
+    legacyServices.forEach((s: any) => {
+      if (s?.isActive === false) return;
+      const n = String(s?.serviceType || '').trim();
+      if (n) names.add(n);
+    });
+    return Array.from(names);
+  }, [hierarchyServices, storeRates, legacyServices]);
 
   useEffect(() => {
     const digits = normalizePhone(customerPhone);
@@ -446,216 +325,201 @@ export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreatedRedirect
 
   const resolveMappedPrice = (
     garmentName: string,
-    categoryPill: string,
+    categoryName: string,
     serviceName: string,
-    fallbackBase: number,
   ): number => {
     const gLower = garmentName.trim().toLowerCase();
     const sLower = serviceName.trim().toLowerCase();
-    const cLower = categoryPill.trim().toLowerCase();
+    const cLower = categoryName.trim().toLowerCase();
 
     const exactRate = storeRates.find((r) => {
       const rGarment = String(r.garmentTypeName || '').trim().toLowerCase();
       const rService = String(r.serviceName || '').trim().toLowerCase();
       const rCat = String(r.categoryName || '').trim().toLowerCase();
       return (
+        r.isVisibleInPos !== false &&
         rGarment === gLower &&
         rService === sLower &&
-        (!rCat || rCat === cLower || cLower === 'popular' || cLower === 'ethnic wear') &&
-        Number(r.basePrice) > 0
+        (!rCat || rCat === cLower)
       );
     });
-    if (exactRate) return Number(exactRate.basePrice);
+    if (exactRate) return Number(exactRate.basePrice ?? 0);
 
-    const exactSvc = services.find((s) => {
+    const anyCatRate = storeRates.find((r) => {
+      const rGarment = String(r.garmentTypeName || '').trim().toLowerCase();
+      const rService = String(r.serviceName || '').trim().toLowerCase();
+      return r.isVisibleInPos !== false && rGarment === gLower && rService === sLower;
+    });
+    if (anyCatRate) return Number(anyCatRate.basePrice ?? 0);
+
+    const exactLegacy = legacyServices.find((s) => {
       const sGarment = String(s.itemName || s.name || '').trim().toLowerCase();
       const sService = String(s.serviceType || '').trim().toLowerCase();
-      return sGarment === gLower && sService === sLower && Number(s.basePrice) > 0;
+      return sGarment === gLower && sService === sLower;
     });
-    if (exactSvc) return Number(exactSvc.basePrice);
+    if (exactLegacy) return Number(exactLegacy.basePrice ?? 0);
 
-    const preset = DEFAULT_SERVICE_PRICES[garmentName]?.[serviceName];
-    if (preset) return preset;
-
-    const garmentAnyRate = storeRates.find(
-      (r) =>
-        String(r.garmentTypeName || '').trim().toLowerCase() === gLower &&
-        !isBlockedService(r.serviceName || '') &&
-        Number(r.basePrice) > 0,
-    );
-    if (garmentAnyRate) return Number(garmentAnyRate.basePrice);
-
-    if (sLower.includes('wash & iron')) return Math.round(fallbackBase * 1.15);
-    if (sLower.includes('starch')) return Math.round(fallbackBase * 1.25);
-    if (sLower.includes('wash & fold')) return Math.max(20, Math.round(fallbackBase * 0.88));
-    if (sLower.includes('express')) return Math.round(fallbackBase * 1.5);
-    if (sLower.includes('premium')) return Math.round(fallbackBase * 2);
-    return fallbackBase;
+    return 0;
   };
 
   const resolveBackendServiceId = (garmentName: string, serviceName: string): string => {
     const gLower = garmentName.trim().toLowerCase();
     const sLower = serviceName.trim().toLowerCase();
 
-    const exact = services.find(
+    const exact = legacyServices.find(
       (s) =>
         String(s.itemName || s.name || '').trim().toLowerCase() === gLower &&
         String(s.serviceType || '').trim().toLowerCase() === sLower,
     );
     if (exact?.id) return exact.id;
 
-    const byGarment = services.find(
+    const byGarment = legacyServices.find(
       (s) => String(s.itemName || s.name || '').trim().toLowerCase() === gLower,
     );
     if (byGarment?.id) return byGarment.id;
 
-    if (services[0]?.id) return services[0].id;
+    if (legacyServices[0]?.id) return legacyServices[0].id;
     return `pos-${gLower.replace(/[^a-z0-9]+/g, '-')}`;
   };
 
-  const getAvailableServicesForGarment = (garment: GarmentCatalogDefinition): string[] => {
-    const gLower = garment.garmentName.trim().toLowerCase();
-    const configured = storeRates
-      .filter(
-        (r) =>
-          String(r.garmentTypeName || '').trim().toLowerCase() === gLower &&
-          r.isActive !== false &&
-          !isBlockedService(r.serviceName || ''),
-      )
-      .map((r) => String(r.serviceName).trim());
-
-    const merged = new Set<string>([
-      ...configured,
-      ...garment.services.filter((s) => !isBlockedService(s)),
-    ]);
-    return Array.from(merged);
-  };
-
-  const getEffectiveServiceForGarment = (garment: GarmentCatalogDefinition): string => {
-    const available = getAvailableServicesForGarment(garment);
-    if (lockServiceAcrossGarments && available.includes(lockedServiceName)) {
-      return sanitizeService(lockedServiceName);
-    }
-    const picked = selectedServiceByGarment[garment.id] || garment.defaultService;
-    return sanitizeService(
-      available.includes(picked) ? picked : available[0] || garment.defaultService,
-    );
-  };
-
-  const activeGarment = useMemo(() => {
-    return MASTER_GARMENTS.find((g) => g.id === activeGarmentId) || MASTER_GARMENTS[0];
-  }, [activeGarmentId]);
-
-  const activeGarmentServices = useMemo(() => {
-    return getAvailableServicesForGarment(activeGarment);
-  }, [activeGarment, storeRates]);
-
-  const activeGarmentService = useMemo(() => {
-    return getEffectiveServiceForGarment(activeGarment);
-  }, [
-    activeGarment,
-    lockServiceAcrossGarments,
-    lockedServiceName,
-    selectedServiceByGarment,
-    storeRates,
-  ]);
+  const selectedGarment = useMemo(() => {
+    return catalogGarments.find((g) => g.id === selectedGarmentId) || null;
+  }, [catalogGarments, selectedGarmentId]);
 
   const visibleGarments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return MASTER_GARMENTS.filter((g) => {
-      const catMatch =
-        selectedCategory === 'Popular' ? g.isPopular : g.categoryPill === selectedCategory;
-      const chosenSvc = getEffectiveServiceForGarment(g);
-      const searchMatch =
-        !q ||
-        g.garmentName.toLowerCase().includes(q) ||
-        g.categoryPill.toLowerCase().includes(q) ||
-        g.services.some((s) => s.toLowerCase().includes(q)) ||
-        chosenSvc.toLowerCase().includes(q);
-
-      return catMatch && searchMatch;
-    });
-  }, [
-    searchQuery,
-    selectedCategory,
-    selectedServiceByGarment,
-    lockServiceAcrossGarments,
-    lockedServiceName,
-    storeRates,
-  ]);
-
-  const handleSelectGarmentTile = (garment: GarmentCatalogDefinition) => {
-    setActiveGarmentId(garment.id);
-    if (!lockServiceAcrossGarments && !selectedServiceByGarment[garment.id]) {
-      setSelectedServiceByGarment((prev) => ({
-        ...prev,
-        [garment.id]: garment.defaultService,
-      }));
+    const q = garmentSearch.trim().toLowerCase();
+    if (q) {
+      const seenNames = new Set<string>();
+      return catalogGarments.filter((g) => {
+        const matches =
+          g.garmentName.toLowerCase().includes(q) ||
+          g.categoryName.toLowerCase().includes(q);
+        if (!matches) return false;
+        const nameKey = g.garmentName.toLowerCase();
+        if (seenNames.has(nameKey)) return false;
+        seenNames.add(nameKey);
+        return true;
+      });
     }
-  };
 
-  const handleSelectRadioService = (garment: GarmentCatalogDefinition, serviceName: string) => {
-    const clean = sanitizeService(serviceName);
-    setActiveGarmentId(garment.id);
-    setSelectedServiceByGarment((prev) => ({
-      ...prev,
-      [garment.id]: clean,
-    }));
-    if (lockServiceAcrossGarments) {
-      setLockedServiceName(clean);
-    }
-  };
+    return catalogGarments.filter((g) =>
+      selectedCategory === 'Popular' ? g.isPopular : g.categoryName === selectedCategory,
+    );
+  }, [catalogGarments, garmentSearch, selectedCategory]);
 
-  const addGarmentWithService = (
-    garment: GarmentCatalogDefinition,
-    serviceName: string,
+  const visibleServices = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    if (!q) return catalogServices;
+    return catalogServices.filter((svc) => svc.toLowerCase().includes(q));
+  }, [catalogServices, serviceSearch]);
+
+  const addGarmentWithServices = (
+    garment: CatalogGarment,
+    serviceNames: string[],
     delta = 1,
   ) => {
-    const cleanService = sanitizeService(serviceName);
-    const unitPrice = resolveMappedPrice(
-      garment.garmentName,
-      garment.categoryPill,
-      cleanService,
-      garment.baseRate,
-    );
-    const serviceId = resolveBackendServiceId(garment.garmentName, cleanService);
-    const lineKey = `${garment.garmentName.toLowerCase()}::${cleanService.toLowerCase()}::${unitPrice}`;
+    const validServices = serviceNames.map((s) => s.trim()).filter(Boolean);
+    if (validServices.length === 0) return;
 
     setCart((prev) => {
-      const idx = prev.findIndex((row) => row.lineKey === lineKey);
-      if (idx === -1) {
-        if (delta <= 0) return prev;
-        return [
-          ...prev,
-          {
-            lineKey,
-            serviceId,
-            garmentName: garment.garmentName,
-            categoryPill: garment.categoryPill,
-            serviceName: cleanService,
-            unitPrice,
-            qty: delta,
-          },
-        ];
+      let next = [...prev];
+      for (const svcName of validServices) {
+        const unitPrice = resolveMappedPrice(
+          garment.garmentName,
+          garment.categoryName,
+          svcName,
+        );
+        const serviceId = resolveBackendServiceId(garment.garmentName, svcName);
+        const lineKey = `${garment.garmentName.toLowerCase()}::${svcName.toLowerCase()}::${unitPrice}`;
+
+        const idx = next.findIndex((row) => row.lineKey === lineKey);
+        if (idx === -1) {
+          if (delta > 0) {
+            next.push({
+              lineKey,
+              serviceId,
+              garmentName: garment.garmentName,
+              categoryName: garment.categoryName,
+              serviceName: svcName,
+              unitPrice,
+              qty: delta,
+            });
+          }
+        } else {
+          const nextQty = next[idx].qty + delta;
+          if (nextQty <= 0) {
+            next.splice(idx, 1);
+          } else {
+            next[idx] = { ...next[idx], qty: nextQty };
+          }
+        }
       }
-      const nextQty = prev[idx].qty + delta;
-      if (nextQty <= 0) return prev.filter((_, i) => i !== idx);
-      const copy = [...prev];
-      copy[idx] = { ...copy[idx], qty: nextQty };
-      return copy;
+      return next;
     });
   };
 
-  const getActiveLineQty = (garment: GarmentCatalogDefinition): number => {
-    const chosenService = getEffectiveServiceForGarment(garment);
-    const unitPrice = resolveMappedPrice(
-      garment.garmentName,
-      garment.categoryPill,
-      chosenService,
-      garment.baseRate,
+  const handleToggleService = (svcName: string) => {
+    const clean = svcName.trim();
+    if (!clean) return;
+
+    const alreadySelected = selectedServices.includes(clean);
+    if (alreadySelected) {
+      setSelectedServices((prev) => prev.filter((s) => s !== clean));
+      if (selectedGarment) {
+        const gLower = selectedGarment.garmentName.toLowerCase();
+        const sLower = clean.toLowerCase();
+        setCart((prev) =>
+          prev.filter(
+            (row) =>
+              !(
+                row.garmentName.toLowerCase() === gLower &&
+                row.serviceName.toLowerCase() === sLower
+              ),
+          ),
+        );
+      }
+    } else {
+      setSelectedServices((prev) => [...prev, clean]);
+      if (selectedGarment) {
+        addGarmentWithServices(selectedGarment, [clean], 1);
+      }
+    }
+  };
+
+  const getGarmentQtyForSelectedServices = (garment: CatalogGarment): number => {
+    const gLower = garment.garmentName.toLowerCase();
+    if (selectedServices.length === 0) {
+      return cart
+        .filter((row) => row.garmentName.toLowerCase() === gLower)
+        .reduce((sum, row) => sum + row.qty, 0);
+    }
+    const activeSet = new Set(selectedServices.map((s) => s.toLowerCase()));
+    const matching = cart.filter(
+      (row) =>
+        row.garmentName.toLowerCase() === gLower &&
+        activeSet.has(row.serviceName.toLowerCase()),
     );
-    const lineKey = `${garment.garmentName.toLowerCase()}::${chosenService.toLowerCase()}::${unitPrice}`;
-    return cart.find((row) => row.lineKey === lineKey)?.qty || 0;
+    if (matching.length === 0) return 0;
+    return Math.min(...matching.map((m) => m.qty));
+  };
+
+  const getServicesForGarmentAction = (garment: CatalogGarment): string[] => {
+    if (selectedServices.length > 0) return selectedServices;
+    const gLower = garment.garmentName.toLowerCase();
+    const mappedServices = Array.from(
+      new Set(
+        storeRates
+          .filter(
+            (r) =>
+              String(r.garmentTypeName || '').trim().toLowerCase() === gLower &&
+              r.isVisibleInPos !== false &&
+              r.serviceName,
+          )
+          .map((r) => String(r.serviceName).trim()),
+      ),
+    );
+    if (mappedServices.length > 0) return [mappedServices[0]];
+    return catalogServices.length > 0 ? [catalogServices[0]] : [];
   };
 
   const updateCartLineQty = (lineKey: string, delta: number) => {
@@ -771,620 +635,578 @@ export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreatedRedirect
     }
   };
 
-  const activeGarmentRate = resolveMappedPrice(
-    activeGarment.garmentName,
-    activeGarment.categoryPill,
-    activeGarmentService,
-    activeGarment.baseRate,
-  );
-
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-5">
-      {/* Page Title */}
       <div>
         <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
-          Quick Counter Billing
+          Counter Billing
         </h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          Fast visual counter billing, rack tracking &amp; WhatsApp receipts
-        </p>
       </div>
 
-      {/* Main Split Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT PANE: Quick Garment Catalog (8 cols) */}
-        <section className="lg:col-span-8 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
-          <h2 className="text-base font-extrabold text-slate-900">Quick Garment Catalog</h2>
-
-          {/* Search Bar with Scan Button */}
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search garments or services... (e.g. shirt, saree)"
-                className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="p-1 text-slate-400 hover:text-slate-600 absolute right-2.5 top-1/2 -translate-y-1/2"
-                  aria-label="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+        {/* LEFT PANE (8 cols) */}
+        <div className="lg:col-span-8 space-y-6">
+          {/* Garments */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between px-1 min-h-[24px]">
+              <h2 className="text-base font-extrabold text-slate-900">Garments</h2>
+              {selectedGarment && (
+                <span className="text-xs font-semibold text-slate-500">
+                  Selected: <strong className="text-slate-900">{selectedGarment.garmentName}</strong>
+                </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              title="Quick Barcode / Tag Filter"
-              className="p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 shrink-0"
-            >
-              <ScanBarcode className="w-4 h-4" />
-            </button>
-          </div>
 
-          {/* Category Filter Pills */}
-          <div className="flex flex-wrap items-center gap-2">
-            {CATEGORY_PILLS.map((pill) => {
-              const active = selectedCategory === pill;
-              return (
-                <button
-                  key={pill}
-                  type="button"
-                  onClick={() => setSelectedCategory(pill)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition border ${
-                    active
-                      ? 'bg-[#4F46E5] text-white border-[#4F46E5] shadow-2xs'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {pill === 'Popular' ? `★ ${pill}` : pill}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Option B: Active Garment Service Selector Box (Wrapping Multi-Row Radio Pills, Zero Horizontal Scroll) */}
-          <div className="rounded-2xl border border-[#C7D2FE] bg-[#F5F7FF] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
               <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-white border border-indigo-200 text-indigo-600 flex items-center justify-center">
-                  <Shirt className="w-3.5 h-3.5" />
-                </span>
-                <span className="text-xs sm:text-sm font-extrabold text-slate-900">
-                  Active: {activeGarment.garmentName}
-                </span>
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={garmentSearch}
+                    onChange={(e) => setGarmentSearch(e.target.value)}
+                    placeholder="Search all garments..."
+                    className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                  />
+                  {garmentSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setGarmentSearch('')}
+                      className="p-1 text-slate-400 hover:text-slate-600 absolute right-2.5 top-1/2 -translate-y-1/2"
+                      aria-label="Clear garment search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGarmentSearch('')}
+                  title="Quick Barcode / Tag Filter"
+                  className="p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 shrink-0"
+                >
+                  <ScanBarcode className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              {!garmentSearch.trim() ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {categoryPills.map((pill) => {
+                    const active = selectedCategory === pill;
+                    return (
+                      <button
+                        key={pill}
+                        type="button"
+                        onClick={() => setSelectedCategory(pill)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition border ${
+                          active
+                            ? 'bg-[#4F46E5] text-white border-[#4F46E5] shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pill === 'Popular' ? `★ ${pill}` : pill}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between text-xs text-slate-500 px-1">
+                  <span>
+                    Showing <strong className="text-slate-900">{visibleGarments.length}</strong>{' '}
+                    matching {visibleGarments.length === 1 ? 'garment' : 'garments'} across all categories
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setGarmentSearch('')}
+                    className="text-indigo-600 font-semibold hover:underline"
+                  >
+                    Reset search
+                  </button>
+                </div>
+              )}
+
+              {loadingCatalog ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                    <div key={n} className="h-40 rounded-2xl bg-slate-100 animate-pulse" />
+                  ))}
+                </div>
+              ) : visibleGarments.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 py-8 px-4 text-center text-xs text-slate-400">
+                  {garmentSearch.trim()
+                    ? `No garments found matching "${garmentSearch.trim()}".`
+                    : 'No garments available in this category.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                  {visibleGarments.map((garment) => {
+                    const activeQty = getGarmentQtyForSelectedServices(garment);
+                    const isSelectedTile = selectedGarment?.id === garment.id;
+                    const actionServices = getServicesForGarmentAction(garment);
+
+                    return (
+                      <div
+                        key={garment.id}
+                        onClick={() => setSelectedGarmentId(garment.id)}
+                        className={`cursor-pointer rounded-2xl border overflow-hidden flex flex-col justify-between transition bg-white ${
+                          isSelectedTile
+                            ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/20 shadow-xs'
+                            : 'border-slate-200/90 hover:border-indigo-300'
+                        }`}
+                      >
+                        <GarmentIcon
+                          garmentName={garment.garmentName}
+                          categoryName={garment.categoryName}
+                          size="tile"
+                        />
+
+                        <div className="p-3 text-center space-y-2.5">
+                          <p className="text-xs sm:text-[13px] font-extrabold text-slate-900 leading-tight">
+                            {garment.garmentName}
+                          </p>
+
+                          <div onClick={(e) => e.stopPropagation()}>
+                            {activeQty > 0 ? (
+                              <div className="flex items-center justify-between rounded-xl bg-[#4F46E5] text-white px-3 py-1.5 tabular-nums">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    addGarmentWithServices(garment, actionServices, -1)
+                                  }
+                                  className="p-0.5 hover:bg-indigo-700 rounded"
+                                  aria-label={`Remove one ${garment.garmentName}`}
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="text-xs font-bold">{activeQty}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    addGarmentWithServices(garment, actionServices, 1)
+                                  }
+                                  className="p-0.5 hover:bg-indigo-700 rounded"
+                                  aria-label={`Add one more ${garment.garmentName}`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={actionServices.length === 0}
+                                onClick={() => {
+                                  setSelectedGarmentId(garment.id);
+                                  addGarmentWithServices(garment, actionServices, 1);
+                                }}
+                                className="w-full py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-[#4F46E5] hover:text-white hover:border-[#4F46E5] text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1 transition disabled:opacity-40"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Services (Multi-Select & Unselect) */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between px-1 min-h-[24px]">
+              <h2 className="text-base font-extrabold text-slate-900">Services</h2>
+              {selectedServices.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-indigo-600 tabular-nums">
+                    {selectedServices.length} selected
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedServices([])}
+                    className="text-xs font-semibold text-slate-400 hover:text-slate-700 underline"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={serviceSearch}
+                  onChange={(e) => setServiceSearch(e.target.value)}
+                  placeholder="Search services..."
+                  className="w-full pl-10 pr-9 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                />
+                {serviceSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setServiceSearch('')}
+                    className="p-1 text-slate-400 hover:text-slate-600 absolute right-2.5 top-1/2 -translate-y-1/2"
+                    aria-label="Clear service search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div
+                className="flex flex-wrap items-center gap-2"
+                role="group"
+                aria-label="Select Services"
+              >
+                {visibleServices.map((svcName) => {
+                  const isSelected = selectedServices.includes(svcName);
+                  return (
+                    <button
+                      key={svcName}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => handleToggleService(svcName)}
+                      className={`px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+                        isSelected
+                          ? 'bg-[#4F46E5] text-white border-[#4F46E5] shadow-2xs'
+                          : 'bg-slate-50/80 text-slate-700 border-slate-200 hover:bg-indigo-50 hover:border-indigo-300 hover:text-[#4338CA]'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{svcName}</span>
+                    </button>
+                  );
+                })}
+                {!loadingCatalog && visibleServices.length === 0 && (
+                  <p className="text-xs text-slate-400 py-2">
+                    No active services available. Enable services in Services &amp; Pricing.
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* RIGHT PANE (4 cols): Aligned Header + Customer Bill */}
+        <div className="lg:col-span-4 space-y-3 lg:sticky lg:top-20">
+          <div className="flex items-center justify-between px-1 min-h-[24px]">
+            <h2 className="text-base font-extrabold text-slate-900">Customer Bill</h2>
+          </div>
+
+          <form
+            onSubmit={handleCreateBill}
+            className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-5"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                  Customer Mobile
+                </label>
+                <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                  <Smartphone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(normalizePhone(e.target.value))}
+                    placeholder="10-digit mobile"
+                    className="w-full bg-transparent text-xs font-semibold text-slate-900 tabular-nums focus:outline-none min-w-0"
+                  />
+                  {existingCustomerLabel && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[9px] font-bold whitespace-nowrap shrink-0">
+                      {existingCustomerLabel}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                  Customer Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="Customer name"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-600">Added Items</p>
+              {cart.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 py-5 px-3 text-center text-xs text-slate-400">
+                  Select garments and services on the left to add items.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 border-t border-b border-slate-100 max-h-52 overflow-y-auto">
+                  {cart.map((row) => (
+                    <div
+                      key={row.lineKey}
+                      className="py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">
+                          {row.garmentName} ({row.serviceName})
+                        </p>
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          {row.qty} {row.qty === 1 ? 'pc' : 'pcs'} · ₹{row.unitPrice}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
+                        <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => updateCartLineQty(row.lineKey, -1)}
+                            className="p-0.5 text-slate-600 hover:text-slate-900"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="text-xs font-bold min-w-[12px] text-center">
+                            {row.qty}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateCartLineQty(row.lineKey, 1)}
+                            className="p-0.5 text-slate-600 hover:text-slate-900"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <span className="text-xs font-extrabold text-slate-900 w-11 text-right">
+                          ₹{row.unitPrice * row.qty}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white">
+              <button
+                type="button"
+                onClick={() => setNotePhotoExpanded((v) => !v)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-700"
+              >
+                <span>
+                  + Add Note / Photo Proof
+                  {garmentPhotos.length > 0 ? ` (${garmentPhotos.length})` : ''}
+                </span>
+                {notePhotoExpanded ? (
+                  <ChevronUp className="w-4 h-4 text-slate-400" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                )}
+              </button>
+
+              {notePhotoExpanded && (
+                <div className="px-3.5 pb-3 pt-1 space-y-2 border-t border-slate-100">
+                  <input
+                    type="text"
+                    value={garmentNote}
+                    onChange={(e) => setGarmentNote(e.target.value)}
+                    placeholder="Optional garment note"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs"
+                  />
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {garmentPhotos.length}/6 photos
+                    </span>
+                    <label className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
+                      {uploadingPhoto ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5 text-indigo-600" />
+                      )}
+                      <span>Photo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        multiple
+                        onChange={handlePhotoSelect}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">Delivery Date</label>
+              <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto [&::-webkit-scrollbar]:hidden">
                 <button
                   type="button"
-                  onClick={() => {
-                    setLockServiceAcrossGarments((prev) => {
-                      const next = !prev;
-                      if (next) setLockedServiceName(activeGarmentService);
-                      return next;
-                    });
-                  }}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition ${
-                    lockServiceAcrossGarments
+                  onClick={() => applyDeliveryPreset('tom', 1)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold whitespace-nowrap shrink-0 transition ${
+                    deliveryChip === 'tom'
                       ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  {lockServiceAcrossGarments ? (
-                    <>
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Locked: {lockedServiceName}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Unlock className="w-3.5 h-3.5" />
-                      <span>Lock Service</span>
-                    </>
-                  )}
+                  Tomorrow
                 </button>
-
                 <button
                   type="button"
-                  onClick={() =>
-                    addGarmentWithService(activeGarment, activeGarmentService, 1)
-                  }
-                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 text-slate-800 text-xs font-bold tabular-nums"
+                  onClick={() => applyDeliveryPreset('+2', 2)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold whitespace-nowrap shrink-0 transition ${
+                    deliveryChip === '+2'
+                      ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
                 >
-                  +1 (₹{activeGarmentRate})
+                  +2 Days
                 </button>
-
                 <button
                   type="button"
-                  onClick={() =>
-                    addGarmentWithService(activeGarment, activeGarmentService, 2)
-                  }
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 text-slate-800 text-xs font-bold tabular-nums"
+                  onClick={() => applyDeliveryPreset('+3', 3)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold whitespace-nowrap shrink-0 transition ${
+                    deliveryChip === '+3'
+                      ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
                 >
-                  +2
+                  +3 Days
                 </button>
-              </div>
-            </div>
-
-            {/* Wrapping Radio Pills */}
-            <div
-              className="flex flex-wrap items-center gap-2"
-              role="radiogroup"
-              aria-label={`Service options for ${activeGarment.garmentName}`}
-            >
-              {activeGarmentServices.map((svcName) => {
-                const isSelected = activeGarmentService === svcName;
-                const priceForSvc = resolveMappedPrice(
-                  activeGarment.garmentName,
-                  activeGarment.categoryPill,
-                  svcName,
-                  activeGarment.baseRate,
-                );
-                return (
-                  <label
-                    key={svcName}
-                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-semibold cursor-pointer transition tabular-nums ${
-                      isSelected
-                        ? 'bg-[#EEF2FF] text-[#4338CA] border-[#4F46E5] ring-1 ring-[#4F46E5]/30'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="active-garment-service-radio"
-                      checked={isSelected}
-                      onChange={() => handleSelectRadioService(activeGarment, svcName)}
-                      className="accent-[#4F46E5] w-3.5 h-3.5"
-                    />
-                    <span>{svcName}</span>
-                    <span className="font-extrabold text-[#4338CA]">₹{priceForSvc}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 4-Column Shaded Garment Cards Grid */}
-          {loadingCatalog ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                <div key={n} className="h-44 rounded-2xl bg-slate-100 animate-pulse" />
-              ))}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-              {visibleGarments.map((garment) => {
-                const chosenService = getEffectiveServiceForGarment(garment);
-                const mappedPrice = resolveMappedPrice(
-                  garment.garmentName,
-                  garment.categoryPill,
-                  chosenService,
-                  garment.baseRate,
-                );
-                const activeQty = getActiveLineQty(garment);
-                const isSelectedTile = garment.id === activeGarment.id;
-
-                return (
-                  <div
-                    key={garment.id}
-                    onClick={() => handleSelectGarmentTile(garment)}
-                    className={`cursor-pointer rounded-2xl border overflow-hidden flex flex-col justify-between transition bg-white ${
-                      isSelectedTile
-                        ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/20 shadow-xs'
-                        : 'border-slate-200/90 hover:border-indigo-300'
-                    }`}
-                  >
-                    {/* Top Shaded Artwork Header */}
-                    <GarmentIcon
-                      garmentName={garment.garmentName}
-                      categoryName={garment.categoryPill}
-                      size="tile"
-                    />
-
-                    {/* Center Garment Info + Bottom Action */}
-                    <div className="p-3 text-center space-y-2.5">
-                      <div>
-                        <p className="text-xs sm:text-[13px] font-extrabold text-slate-900 leading-tight">
-                          {garment.garmentName}
-                        </p>
-                        <p className="text-[11px] font-medium text-slate-500 mt-0.5 tabular-nums">
-                          {chosenService} · ₹{mappedPrice}
-                        </p>
-                      </div>
-
-                      <div onClick={(e) => e.stopPropagation()}>
-                        {activeQty > 0 ? (
-                          <div className="flex items-center justify-between rounded-xl bg-[#4F46E5] text-white px-3 py-1.5 tabular-nums">
-                            <button
-                              type="button"
-                              onClick={() => addGarmentWithService(garment, chosenService, -1)}
-                              className="p-0.5 hover:bg-indigo-700 rounded"
-                              aria-label={`Remove one ${garment.garmentName}`}
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="text-xs font-bold">{activeQty}</span>
-                            <button
-                              type="button"
-                              onClick={() => addGarmentWithService(garment, chosenService, 1)}
-                              className="p-0.5 hover:bg-indigo-700 rounded"
-                              aria-label={`Add one more ${garment.garmentName}`}
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveGarmentId(garment.id);
-                              addGarmentWithService(garment, chosenService, 1);
-                            }}
-                            className="w-full py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-[#4F46E5] hover:text-white hover:border-[#4F46E5] text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1 transition"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* RIGHT PANE: Live Bill & Customer (4 cols) */}
-        <form
-          onSubmit={handleCreateBill}
-          className="lg:col-span-4 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4 lg:sticky lg:top-20"
-        >
-          <h2 className="text-base font-extrabold text-slate-900">Live Bill &amp; Customer</h2>
-
-          {/* Two-Column Customer Mobile + Customer Name */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Customer Mobile
-              </label>
-              <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2">
-                <Smartphone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <input
-                  type="tel"
-                  required
-                  maxLength={10}
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(normalizePhone(e.target.value))}
-                  placeholder="98480 22345"
-                  className="w-full bg-transparent text-xs font-semibold text-slate-900 tabular-nums focus:outline-none min-w-0"
+                  type="date"
+                  value={deliveryDate}
+                  onChange={(e) => {
+                    setDeliveryChip('custom');
+                    setDeliveryDate(e.target.value);
+                  }}
+                  className="w-[108px] px-2 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-medium text-slate-700 tabular-nums shrink-0 ml-auto"
                 />
-                {existingCustomerLabel && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[9px] font-bold whitespace-nowrap shrink-0">
-                    {existingCustomerLabel}
-                  </span>
-                )}
               </div>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Customer Name
-              </label>
-              <input
-                type="text"
-                required
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Raju Gogula"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-              />
-            </div>
-          </div>
-
-          {/* Added Items */}
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-600">Added Items</p>
-            {cart.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-200 py-5 px-3 text-center text-xs text-slate-400">
-                Select a garment &amp; service on the left to build the bill.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 border-t border-b border-slate-100 max-h-52 overflow-y-auto">
-                {cart.map((row) => (
-                  <div
-                    key={row.lineKey}
-                    className="py-2.5 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 truncate">
-                        {row.garmentName} · {row.serviceName}
-                      </p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
-                        {row.qty} {row.qty === 1 ? 'pc' : 'pcs'} · ₹{row.unitPrice}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
-                      <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => updateCartLineQty(row.lineKey, -1)}
-                          className="p-0.5 text-slate-600 hover:text-slate-900"
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                        <span className="text-xs font-bold min-w-[12px] text-center">
-                          {row.qty}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => updateCartLineQty(row.lineKey, 1)}
-                          className="p-0.5 text-slate-600 hover:text-slate-900"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <span className="text-xs font-extrabold text-slate-900 w-11 text-right">
-                        ₹{row.unitPrice * row.qty}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Collapsible + Add Note / Photo Proof */}
-          <div className="rounded-xl border border-slate-200 bg-white">
-            <button
-              type="button"
-              onClick={() => setNotePhotoExpanded((v) => !v)}
-              className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-semibold text-slate-700"
-            >
-              <span>
-                + Add Note / Photo Proof
-                {garmentPhotos.length > 0 ? ` (${garmentPhotos.length})` : ''}
+            <div className="flex items-center justify-between py-0.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 tabular-nums">
+                <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
+                Express Priority (+₹{expressFee})
               </span>
-              {notePhotoExpanded ? (
-                <ChevronUp className="w-4 h-4 text-slate-400" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              )}
-            </button>
-
-            {notePhotoExpanded && (
-              <div className="px-3.5 pb-3 pt-1 space-y-2 border-t border-slate-100">
-                <input
-                  type="text"
-                  value={garmentNote}
-                  onChange={(e) => setGarmentNote(e.target.value)}
-                  placeholder="Optional garment note (e.g. collar mark, delicate embroidery)"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs"
+              <button
+                type="button"
+                role="switch"
+                aria-checked={expressEnabled}
+                onClick={() => setExpressEnabled((v) => !v)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+                  expressEnabled ? 'bg-[#4F46E5]' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${
+                    expressEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
                 />
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] text-slate-400 tabular-nums">
-                    {garmentPhotos.length}/6 photos
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">Advance Paid</label>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="text-xs font-bold text-slate-500 absolute left-3 top-1/2 -translate-y-1/2">
+                    ₹
                   </span>
-                  <label className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
-                    {uploadingPhoto ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="w-3.5 h-3.5 text-indigo-600" />
-                    )}
-                    <span>Photo</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      multiple
-                      onChange={handlePhotoSelect}
-                      className="hidden"
-                    />
-                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={grandTotal}
+                    placeholder="0"
+                    value={advanceInput}
+                    onChange={(e) => setAdvanceInput(e.target.value)}
+                    className="w-full pl-7 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="inline-flex rounded-xl border border-slate-200 p-0.5 bg-white shrink-0">
+                  {(['CASH', 'UPI'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setPaymentMode(mode)}
+                      className={`px-3.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                        paymentMode === mode
+                          ? 'bg-[#4F46E5] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
                 </div>
               </div>
-            )}
-          </div>
-
-          {/* Delivery Date (Single Horizontal Row, Single Native Calendar Icon) */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700">Delivery Date</label>
-            <div className="flex items-center gap-1 flex-nowrap overflow-x-auto [&::-webkit-scrollbar]:hidden">
-              <button
-                type="button"
-                onClick={() => applyDeliveryPreset('tom', 1)}
-                className={`px-2 py-1.5 rounded-xl border text-[10px] font-semibold whitespace-nowrap shrink-0 transition ${
-                  deliveryChip === 'tom'
-                    ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
-                    : 'bg-white text-slate-700 border-slate-200'
-                }`}
-              >
-                Tomorrow (Fast)
-              </button>
-              <button
-                type="button"
-                onClick={() => applyDeliveryPreset('+2', 2)}
-                className={`px-2 py-1.5 rounded-xl border text-[10px] font-semibold whitespace-nowrap shrink-0 transition ${
-                  deliveryChip === '+2'
-                    ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
-                    : 'bg-white text-slate-700 border-slate-200'
-                }`}
-              >
-                +2 Days (Standard, Selected)
-              </button>
-              <button
-                type="button"
-                onClick={() => applyDeliveryPreset('+3', 3)}
-                className={`px-2 py-1.5 rounded-xl border text-[10px] font-semibold whitespace-nowrap shrink-0 transition ${
-                  deliveryChip === '+3'
-                    ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
-                    : 'bg-white text-slate-700 border-slate-200'
-                }`}
-              >
-                +3 Days
-              </button>
-              <input
-                type="date"
-                value={deliveryDate}
-                onChange={(e) => {
-                  setDeliveryChip('custom');
-                  setDeliveryDate(e.target.value);
-                }}
-                className="px-2 py-1.5 rounded-xl border border-slate-200 bg-white text-[10px] font-medium tabular-nums shrink-0 ml-auto"
-              />
             </div>
-          </div>
 
-          {/* Express Priority Row */}
-          <div className="flex items-center justify-between py-1">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 tabular-nums">
-              <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
-              Express Priority (+₹{expressFee})
-            </span>
+            <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 space-y-2 text-xs tabular-nums">
+              <div className="flex justify-between text-slate-600">
+                <span>Total Garments</span>
+                <span className="font-bold text-slate-900">{totalGarments} pcs</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Subtotal</span>
+                <span className="font-bold text-slate-900">₹{subtotal}</span>
+              </div>
+              {appliedExpressFee > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Express Fee</span>
+                  <span className="font-bold text-slate-900">+₹{appliedExpressFee}</span>
+                </div>
+              )}
+              {gstEnabled && (
+                <div className="flex justify-between text-slate-600">
+                  <span>
+                    GST ({gstRate}% {gstInclusive ? 'incl.' : 'excl.'})
+                  </span>
+                  <span className="font-bold text-slate-900">₹{gstAmount}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-sm font-extrabold text-slate-900 pt-1 border-t border-slate-200/70">
+                <span>Grand Total</span>
+                <span>₹{grandTotal}</span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Advance Paid</span>
+                <span className="font-bold text-slate-900">-₹{advancePaid}</span>
+              </div>
+              <div className="flex justify-between text-xs font-extrabold text-amber-600 pt-0.5">
+                <span>Balance Due</span>
+                <span>₹{balanceDue}</span>
+              </div>
+            </div>
+
             <button
-              type="button"
-              role="switch"
-              aria-checked={expressEnabled}
-              onClick={() => setExpressEnabled((v) => !v)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                expressEnabled ? 'bg-[#4F46E5]' : 'bg-slate-300'
-              }`}
+              type="submit"
+              disabled={submitting || cart.length === 0}
+              className="w-full py-3.5 px-4 rounded-2xl bg-[#161B2E] hover:bg-[#0F1322] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-50 tabular-nums"
             >
-              <span
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${
-                  expressEnabled ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Creating Bill...</span>
+                </>
+              ) : (
+                <>
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Create Bill &amp; Send WhatsApp Receipt (₹{grandTotal})</span>
+                </>
+              )}
             </button>
-          </div>
-
-          {/* Advance Paid + Quick Chips (₹0, 50%, Full) + CASH/UPI Toggle */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700">Advance Paid</label>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="relative flex-1 min-w-[84px]">
-                <span className="text-xs font-bold text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2">
-                  ₹
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  max={grandTotal}
-                  placeholder="0"
-                  value={advanceInput}
-                  onChange={(e) => setAdvanceInput(e.target.value)}
-                  className="w-full pl-6 pr-2 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setAdvanceInput('0')}
-                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 tabular-nums"
-              >
-                ₹0
-              </button>
-              <button
-                type="button"
-                onClick={() => setAdvanceInput(String(Math.round(grandTotal * 0.5)))}
-                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 tabular-nums"
-              >
-                50%
-              </button>
-              <button
-                type="button"
-                onClick={() => setAdvanceInput(String(grandTotal))}
-                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 tabular-nums"
-              >
-                Full
-              </button>
-
-              <div className="inline-flex rounded-xl border border-slate-200 p-0.5 bg-white">
-                {(['CASH', 'UPI'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setPaymentMode(mode)}
-                    className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
-                      paymentMode === mode
-                        ? 'bg-[#4F46E5] text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Totals Box */}
-          <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-3.5 space-y-1.5 text-xs tabular-nums">
-            <div className="flex justify-between text-slate-600">
-              <span>Total Garments</span>
-              <span className="font-bold text-slate-900">{totalGarments} pcs</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span>Subtotal</span>
-              <span className="font-bold text-slate-900">₹{subtotal}</span>
-            </div>
-            {appliedExpressFee > 0 && (
-              <div className="flex justify-between text-slate-600">
-                <span>Express Fee</span>
-                <span className="font-bold text-slate-900">+₹{appliedExpressFee}</span>
-              </div>
-            )}
-            {gstEnabled && (
-              <div className="flex justify-between text-slate-600">
-                <span>
-                  GST ({gstRate}% {gstInclusive ? 'incl.' : 'excl.'})
-                </span>
-                <span className="font-bold text-slate-900">₹{gstAmount}</span>
-              </div>
-            )}
-            <div className="flex justify-between text-sm font-extrabold text-slate-900 pt-1">
-              <span>Grand Total</span>
-              <span>₹{grandTotal}</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span>Advance Paid</span>
-              <span className="font-bold text-slate-900">-₹{advancePaid}</span>
-            </div>
-            <div className="flex justify-between text-xs font-extrabold text-amber-600 pt-0.5">
-              <span>Balance Due</span>
-              <span>₹{balanceDue}</span>
-            </div>
-          </div>
-
-          {/* Dark Primary Submit CTA */}
-          <button
-            type="submit"
-            disabled={submitting || cart.length === 0}
-            className="w-full py-3.5 px-4 rounded-2xl bg-[#161B2E] hover:bg-[#0F1322] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-50 tabular-nums"
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Creating Bill...</span>
-              </>
-            ) : (
-              <>
-                <MessageCircle className="w-4 h-4" />
-                <span>Create Bill &amp; Send WhatsApp Receipt (₹{grandTotal})</span>
-              </>
-            )}
-          </button>
-        </form>
+          </form>
+        </div>
       </div>
 
-      {/* Order Confirmation Modal */}
       {createdOrderModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5">

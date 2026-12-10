@@ -5,14 +5,14 @@ import {
   Query,
   Body,
   Param,
+  Req,
   Headers,
   Header,
-  UnauthorizedException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { verifyRequestSession } from '../../common/auth/session.util';
 import { WhatsAppWorker, OrderWaEvent } from './whatsapp.worker';
 
 @Controller('api/v1')
@@ -20,7 +20,6 @@ export class WhatsappController {
   constructor(
     private readonly whatsappWorker: WhatsAppWorker,
     private readonly prisma: PrismaService,
-    private readonly jwtService: JwtService,
   ) {}
 
   @Get('webhooks/whatsapp')
@@ -46,35 +45,28 @@ export class WhatsappController {
   }
 
   @Post('orders/:id/resend-whatsapp')
+  @Post('orders/:id/notify-whatsapp')
   async resendOrderWhatsapp(
+    @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
     @Param('id') orderId: string,
   ) {
-    const token = authHeader?.replace(/^Bearer\s+/i, '').trim();
-    if (!token) throw new UnauthorizedException('Missing bearer token');
-
-    let payload: any;
-    try {
-      payload = this.jwtService.verify(token, {
-        secret: process.env.JWT_SECRET || 'vastradesk_local_jwt_secret_change_in_prod',
-      });
-    } catch {
-      throw new UnauthorizedException('Invalid or expired token');
-    }
+    const claims = verifyRequestSession(req, authHeader);
 
     const order = await this.prisma.order.findFirst({
-      where: { id: orderId, tenantId: payload.tenantId },
+      where: { id: orderId, tenantId: claims.tenantId },
     });
     if (!order) throw new NotFoundException('Order not found');
 
+    const normalizedStatus = String(order.status || '').toUpperCase();
     const event: OrderWaEvent =
-      order.status === 'DELIVERED'
+      normalizedStatus === 'DELIVERED'
         ? 'ORDER_DELIVERED'
-        : order.status === 'READY'
+        : normalizedStatus === 'READY' || normalizedStatus === 'READY_FOR_PICKUP'
           ? 'ORDER_READY'
           : 'ORDER_CREATED';
 
-    await this.whatsappWorker.sendOrderNotification(payload.tenantId, order.id, event);
+    await this.whatsappWorker.sendOrderNotification(claims.tenantId, order.id, event);
     return { queued: true, event, orderNumber: order.orderNumber };
   }
 }

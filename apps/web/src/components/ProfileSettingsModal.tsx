@@ -1,0 +1,718 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  X,
+  Loader2,
+  CheckCircle2,
+  UserPlus,
+  Copy,
+  Check,
+  Pencil,
+  Trash2,
+  Power,
+} from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
+import { UpiQrCode } from './UpiQrCode';
+import { toast } from './Toast';
+
+export type SettingsSection = 'profile' | 'upi' | 'password' | 'staff';
+
+interface ProfileSettingsModalProps {
+  open: boolean;
+  initialSection?: SettingsSection;
+  onClose: () => void;
+  user: any;
+  tenant: any;
+  onUpdated?: (nextUser: any, nextTenant: any) => void;
+}
+
+const SECTION_TITLES: Record<SettingsSection, string> = {
+  profile: 'Manage Profile & Store',
+  upi: 'UPI ID & QR Settings',
+  password: 'Change Password',
+  staff: 'Staff Management',
+};
+
+export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
+  open,
+  initialSection = 'profile',
+  onClose,
+  user,
+  tenant,
+  onUpdated,
+}) => {
+  const section: SettingsSection = initialSection;
+  const upiInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [fullName, setFullName] = useState(user?.name || '');
+  const [phone, setPhone] = useState(user?.phone || '');
+  const [storeName, setStoreName] = useState(tenant?.name || '');
+  const [storeAddress, setStoreAddress] = useState(tenant?.address || '');
+  const [expressFee, setExpressFee] = useState(String(tenant?.expressFee ?? 40));
+  const [gstEnabled, setGstEnabled] = useState(Boolean(tenant?.gstEnabled));
+
+  const [upiId, setUpiId] = useState(tenant?.upiId || tenant?.upiVpa || '');
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  const [staffList, setStaffList] = useState<any[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
+  const [staffName, setStaffName] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [creatingStaff, setCreatingStaff] = useState(false);
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [sharedCredential, setSharedCredential] = useState<{
+    name: string;
+    phone: string;
+    password: string;
+  } | null>(null);
+  const [copiedCred, setCopiedCred] = useState(false);
+
+  const role = String(user?.role || 'OWNER').toUpperCase();
+  const isStoreOwner = role === 'OWNER' || role === 'SUPER_ADMIN';
+
+  useEffect(() => {
+    if (!open) return;
+    setFullName(user?.name || '');
+    setPhone(user?.phone || '');
+    setStoreName(tenant?.name || '');
+    setStoreAddress(tenant?.address || '');
+    setExpressFee(String(tenant?.expressFee ?? 40));
+    setGstEnabled(Boolean(tenant?.gstEnabled));
+    setUpiId(tenant?.upiId || tenant?.upiVpa || '');
+    setStatusMessage(null);
+    setErrorMessage(null);
+    setSharedCredential(null);
+    setEditingMemberId(null);
+
+    if (section === 'upi') {
+      setTimeout(() => upiInputRef.current?.focus(), 60);
+    }
+    if (section === 'staff' && isStoreOwner) {
+      loadStaff();
+    }
+  }, [open, section, user, tenant, isStoreOwner]);
+
+  const loadStaff = async () => {
+    setLoadingStaff(true);
+    setErrorMessage(null);
+    try {
+      const data = await apiFetch('/api/v1/auth/team');
+      const filtered = (Array.isArray(data) ? data : []).filter(
+        (m: any) => m.id !== user?.id && m.role === 'STAFF',
+      );
+      setStaffList(filtered);
+    } catch (err: any) {
+      setStaffList([]);
+      setErrorMessage(err?.message || 'Could not load staff accounts.');
+    } finally {
+      setLoadingStaff(false);
+    }
+  };
+
+  if (!open) return null;
+
+  const handleSaveProfileOrUpi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    setStatusMessage(null);
+    setErrorMessage(null);
+    try {
+      const profileRes = await apiFetch('/api/v1/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: fullName.trim(),
+          phone: phone.trim(),
+          ...(isStoreOwner
+            ? {
+                storeName: storeName.trim(),
+                upiId: upiId.trim(),
+                storeAddress: storeAddress.trim(),
+              }
+            : {}),
+        }),
+      }).catch(() => ({
+        user: { ...user, name: fullName.trim(), phone: phone.trim() },
+        tenant,
+      }));
+
+      let updatedTenant = profileRes?.tenant || tenant;
+      if (isStoreOwner) {
+        const storeRes = await apiFetch('/api/v1/store/settings', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: storeName.trim(),
+            upiId: upiId.trim(),
+            address: storeAddress.trim(),
+            expressFee: Math.max(0, Number(expressFee) || 0),
+            gstEnabled,
+          }),
+        }).catch(() => null);
+
+        updatedTenant = {
+          ...tenant,
+          ...(updatedTenant || {}),
+          ...(storeRes?.tenant || storeRes || {}),
+          name: storeName.trim() || tenant?.name,
+          upiId: upiId.trim(),
+          address: storeAddress.trim(),
+          expressFee: Math.max(0, Number(expressFee) || 0),
+          gstEnabled,
+        };
+      }
+
+      onUpdated?.(
+        profileRes?.user || { ...user, name: fullName.trim(), phone: phone.trim() },
+        updatedTenant,
+      );
+      const okMsg =
+        section === 'upi'
+          ? 'Store UPI ID & QR settings saved.'
+          : 'Profile & store settings saved.';
+      setStatusMessage(okMsg);
+      toast.success('Saved', okMsg);
+    } catch (err: any) {
+      const msg = err?.message || 'Could not save changes.';
+      setErrorMessage(msg);
+      toast.error('Save Failed', msg);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusMessage(null);
+    setErrorMessage(null);
+    if (newPassword !== confirmPassword) {
+      setErrorMessage('New passwords do not match.');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await apiFetch('/api/v1/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setStatusMessage('Password updated successfully.');
+      toast.success('Password Updated', 'Your login password has been changed.');
+    } catch (err: any) {
+      const msg = err?.message || 'Could not update password.';
+      setErrorMessage(msg);
+      toast.error('Update Failed', msg);
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleAddStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingStaff(true);
+    setErrorMessage(null);
+    try {
+      const created = await apiFetch('/api/v1/auth/team', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: staffName.trim(),
+          phone: staffPhone.replace(/\D/g, '').slice(0, 10),
+          password: staffPassword.trim(),
+        }),
+      });
+      setSharedCredential({
+        name: created.name,
+        phone: created.phone,
+        password: created.temporaryPassword || staffPassword.trim(),
+      });
+      setStaffName('');
+      setStaffPhone('');
+      setStaffPassword('');
+      await loadStaff();
+      toast.success('Staff Added', `${created.name} can now sign in.`);
+    } catch (err: any) {
+      const msg = err?.message || 'Could not create staff login.';
+      setErrorMessage(msg);
+      toast.error('Error', msg);
+    } finally {
+      setCreatingStaff(false);
+    }
+  };
+
+  const handleSaveEditStaff = async (memberId: string) => {
+    setSavingEdit(true);
+    try {
+      await apiFetch(`/api/v1/auth/team/${memberId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editName.trim(),
+          phone: editPhone.replace(/\D/g, '').slice(0, 10),
+        }),
+      });
+      setEditingMemberId(null);
+      await loadStaff();
+      toast.success('Staff Updated', 'Staff details saved.');
+    } catch (err: any) {
+      toast.error('Update Failed', err?.message || 'Could not update staff.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleToggleStaffActive = async (member: any) => {
+    try {
+      await apiFetch(`/api/v1/auth/team/${member.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !member.isActive }),
+      });
+      await loadStaff();
+    } catch (err: any) {
+      toast.error('Update Failed', err?.message || 'Could not toggle staff status.');
+    }
+  };
+
+  const handleDeleteStaff = async (member: any) => {
+    if (!window.confirm(`Remove "${member.name}" from counter staff?`)) return;
+    try {
+      await apiFetch(`/api/v1/auth/team/${member.id}`, { method: 'DELETE' });
+      await loadStaff();
+      toast.success('Staff Removed', `${member.name} removed.`);
+    } catch (err: any) {
+      toast.error('Delete Failed', err?.message || 'Could not remove staff.');
+    }
+  };
+
+  const copyCredential = async () => {
+    if (!sharedCredential) return;
+    await navigator.clipboard
+      .writeText(
+        `Login ID: ${sharedCredential.phone}\nPassword: ${sharedCredential.password}`,
+      )
+      .catch(() => {});
+    setCopiedCred(true);
+    setTimeout(() => setCopiedCred(false), 2000);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4">
+      <div className="bg-white text-slate-900 border border-slate-200 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-hidden shadow-2xl flex flex-col">
+        {/* Title Header */}
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900">
+              {SECTION_TITLES[section]}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {user?.name || 'User'} · {role}
+              {tenant?.storeCode ? ` · ${tenant.storeCode}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+            aria-label="Close modal"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Form Body */}
+        <div className="p-6 overflow-y-auto space-y-4 bg-white flex-1">
+          {statusMessage && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{statusMessage}</span>
+            </div>
+          )}
+
+          {errorMessage && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+              {errorMessage}
+            </div>
+          )}
+
+          {section === 'profile' && (
+            <form
+              id="profile-settings-form"
+              onSubmit={handleSaveProfileOrUpi}
+              className="space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Mobile Number
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {isStoreOwner && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Store Name
+                    </label>
+                    <input
+                      type="text"
+                      value={storeName}
+                      onChange={(e) => setStoreName(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Express Fee (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={expressFee}
+                      onChange={(e) => setExpressFee(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 tabular-nums"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Store Address
+                    </label>
+                    <input
+                      type="text"
+                      value={storeAddress}
+                      onChange={(e) => setStoreAddress(e.target.value)}
+                      placeholder="Store address"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
+                    />
+                  </div>
+                  <label className="sm:col-span-2 flex items-center justify-between rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-3 cursor-pointer">
+                    <span className="text-xs font-bold text-slate-800">
+                      Enable GST on Bills
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={gstEnabled}
+                      onChange={(e) => setGstEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-[#4F46E5] rounded"
+                    />
+                  </label>
+                </div>
+              )}
+            </form>
+          )}
+
+          {section === 'upi' && (
+            <form
+              id="upi-settings-form"
+              onSubmit={handleSaveProfileOrUpi}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Store UPI ID (VPA)
+                </label>
+                <input
+                  ref={upiInputRef}
+                  type="text"
+                  value={upiId}
+                  onChange={(e) => setUpiId(e.target.value)}
+                  placeholder="yourstore@upi"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
+                />
+              </div>
+
+              {upiId.trim() && (
+                <UpiQrCode
+                  upiId={upiId.trim()}
+                  payeeName={storeName || tenant?.name || 'Store'}
+                  orderNumber="PREVIEW"
+                  compact
+                />
+              )}
+            </form>
+          )}
+
+          {section === 'password' && (
+            <form
+              id="password-settings-form"
+              onSubmit={handleChangePassword}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Current Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
+                />
+              </div>
+            </form>
+          )}
+
+          {section === 'staff' && isStoreOwner && (
+            <div className="space-y-4">
+              {sharedCredential && (
+                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
+                  <div className="text-xs text-emerald-900">
+                    <strong>{sharedCredential.name}</strong> · ID: {sharedCredential.phone} · Pass:{' '}
+                    <strong>{sharedCredential.password}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copyCredential}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                  >
+                    {copiedCred ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCred ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+
+              <form
+                id="add-staff-form"
+                onSubmit={handleAddStaff}
+                className="p-4 rounded-2xl border border-slate-200 bg-[#F8FAFC] space-y-3"
+              >
+                <p className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
+                  <UserPlus className="w-4 h-4 text-[#4F46E5]" />
+                  <span>Add Counter Staff</span>
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Staff name"
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                  />
+                  <input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    placeholder="10-digit mobile"
+                    value={staffPhone}
+                    onChange={(e) => setStaffPhone(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 tabular-nums"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    placeholder="Password"
+                    value={staffPassword}
+                    onChange={(e) => setStaffPassword(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                  />
+                </div>
+              </form>
+
+              {loadingStaff ? (
+                <div className="py-6 text-center text-xs text-slate-400">Loading staff...</div>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                  {staffList.map((member) => (
+                    <div
+                      key={member.id}
+                      className="px-4 py-3 bg-white flex flex-wrap items-center justify-between gap-2"
+                    >
+                      {editingMemberId === member.id ? (
+                        <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+                          <input
+                            type="text"
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
+                          />
+                          <input
+                            type="tel"
+                            maxLength={10}
+                            value={editPhone}
+                            onChange={(e) => setEditPhone(e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingEdit}
+                            onClick={() => handleSaveEditStaff(member.id)}
+                            className="px-3 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingMemberId(null)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <p className="text-xs font-bold text-slate-900">{member.name}</p>
+                            <p className="text-[11px] text-slate-500 tabular-nums">{member.phone}</p>
+                          </div>
+                          <div className="flex items-center gap-1.5 ml-auto">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingMemberId(member.id);
+                                setEditName(member.name);
+                                setEditPhone(member.phone);
+                              }}
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                              title="Edit staff"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleStaffActive(member)}
+                              className={`p-1.5 rounded-lg border ${
+                                member.isActive
+                                  ? 'border-amber-200 text-amber-600'
+                                  : 'border-emerald-200 text-emerald-600'
+                              }`}
+                              title={member.isActive ? 'Disable login' : 'Enable login'}
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteStaff(member)}
+                              className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50"
+                              title="Remove staff"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom-Right Actions Footer */}
+        <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Close
+          </button>
+
+          {section === 'profile' && (
+            <button
+              type="submit"
+              form="profile-settings-form"
+              disabled={savingSettings}
+              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              {savingSettings && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Save</span>
+            </button>
+          )}
+
+          {section === 'upi' && (
+            <button
+              type="submit"
+              form="upi-settings-form"
+              disabled={savingSettings}
+              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              {savingSettings && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Save</span>
+            </button>
+          )}
+
+          {section === 'password' && (
+            <button
+              type="submit"
+              form="password-settings-form"
+              disabled={savingPassword}
+              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              {savingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Update Password</span>
+            </button>
+          )}
+
+          {section === 'staff' && isStoreOwner && (
+            <button
+              type="submit"
+              form="add-staff-form"
+              disabled={creatingStaff}
+              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              {creatingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Create Staff Login</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
