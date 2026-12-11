@@ -39,12 +39,21 @@ export class StoreController {
   ) {}
 
   private get storeServiceSettingDelegate() {
-    return (this.prisma as unknown as {
-      storeServiceSetting: {
+    const delegate = (this.prisma as unknown as {
+      storeServiceSetting?: {
         findMany: (args: any) => Promise<Array<{ serviceId: string; isEnabled: boolean }>>;
         upsert: (args: any) => Promise<any>;
       };
     }).storeServiceSetting;
+
+    if (delegate && typeof delegate.findMany === 'function' && typeof delegate.upsert === 'function') {
+      return delegate;
+    }
+
+    return {
+      findMany: async (): Promise<Array<{ serviceId: string; isEnabled: boolean }>> => [],
+      upsert: async (): Promise<any> => null,
+    };
   }
 
   private mapServiceDto(svc: any) {

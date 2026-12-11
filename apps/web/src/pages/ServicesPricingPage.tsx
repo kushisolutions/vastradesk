@@ -75,7 +75,7 @@ function parseExplicitBoolean(val: unknown): boolean | undefined {
   return undefined;
 }
 
-function normalizeServiceActive(raw: any, defaultEnabled = true): boolean {
+function normalizeServiceActive(raw: any, defaultEnabled = false): boolean {
   const explicit =
     parseExplicitBoolean(raw?.isActive) ??
     parseExplicitBoolean(raw?.active) ??
@@ -281,13 +281,11 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           : servicesRaw?.services || [];
         const rawRateArr = Array.isArray(ratesRaw) ? ratesRaw : ratesRaw?.rates || [];
 
-        const hasExistingStoreData = rawRateArr.length > 0;
-
         const apiServices: StoreServiceItem[] = rawServiceArr
           .map((s: any, idx: number) => ({
             id: String(s?.id || `${storeScopeKey}-svc-${idx}`),
             name: String(s?.name || '').trim(),
-            isActive: normalizeServiceActive(s, !hasExistingStoreData),
+            isActive: normalizeServiceActive(s, false),
           }))
           .filter((s: StoreServiceItem) => Boolean(s.name));
 
@@ -300,7 +298,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           isActive:
             r?.isVisibleInPos !== undefined
               ? Boolean(r.isVisibleInPos)
-              : Boolean(r?.isActive ?? true),
+              : Boolean(r?.isActive ?? false),
         }));
 
         const derivedServicesMap = new Map<string, StoreServiceItem>();
@@ -314,7 +312,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             derivedServicesMap.set(key, {
               id: `${storeScopeKey}-derived-${derivedServicesMap.size}`,
               name: r.serviceName,
-              isActive: hasExistingStoreData ? Boolean(r.isActive) : true,
+              isActive: Boolean(r.isActive),
             });
           }
         });
@@ -344,14 +342,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           if (!active || !res) return;
 
           const rawRateArr = Array.isArray(res.rates) ? res.rates : [];
-          const hasExistingStoreData = rawRateArr.length > 0;
 
           const apiServices: StoreServiceItem[] = Array.isArray(res.services)
             ? res.services
                 .map((s: any, idx: number) => ({
                   id: String(s?.id || `${storeScopeKey}-svc-${idx}`),
                   name: String(s?.name || '').trim(),
-                  isActive: normalizeServiceActive(s, !hasExistingStoreData),
+                  isActive: normalizeServiceActive(s, false),
                 }))
                 .filter((s: StoreServiceItem) => Boolean(s.name))
             : [];
@@ -365,7 +362,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             isActive:
               r?.isVisibleInPos !== undefined
                 ? Boolean(r.isVisibleInPos)
-                : Boolean(r?.isActive ?? true),
+                : Boolean(r?.isActive ?? false),
           }));
 
           setStoreServices(apiServices);

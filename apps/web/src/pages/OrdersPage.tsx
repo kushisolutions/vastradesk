@@ -91,14 +91,122 @@ function toIsoInputDate(d: Date): string {
 }
 
 function normalizeStatus(raw?: string): string {
-  const s = String(raw || '').toUpperCase();
-  if (s === 'READY' || s === 'READY_FOR_PICKUP' || s === 'READY_ON_RACK') {
+  const s = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+
+  if (
+    s === 'READY' ||
+    s === 'READY_FOR_PICKUP' ||
+    s === 'READY_ON_RACK' ||
+    s === 'RACK_ASSIGNED'
+  ) {
     return 'READY_FOR_PICKUP';
   }
-  if (s === 'RECEIVED' || s === 'IN_PROCESS' || s === 'PROCESSING' || s === 'WASHING') {
+  if (
+    s === 'RECEIVED' ||
+    s === 'IN_PROCESS' ||
+    s === 'IN_PROGRESS' ||
+    s === 'PROCESSING' ||
+    s === 'WASHING' ||
+    s === 'PENDING' ||
+    s === 'NEW'
+  ) {
     return 'IN_PROCESS';
   }
+  if (s === 'DELIVERED' || s === 'COMPLETED' || s === 'PICKED_UP') {
+    return 'DELIVERED';
+  }
+  if (s === 'CANCELLED' || s === 'CANCELED' || s === 'VOID') {
+    return 'CANCELLED';
+  }
   return s || 'IN_PROCESS';
+}
+
+function matchesStatusFilter(rawStatus: string | undefined, filter: OrderStatusFilter): boolean {
+  const st = normalizeStatus(rawStatus);
+  if (filter === 'ALL_ACTIVE') {
+    return st !== 'DELIVERED' && st !== 'CANCELLED';
+  }
+  return st === filter;
+}
+
+function getPeriodRange(
+  period: OrderDatePeriod,
+  customFrom: string,
+  customTo: string,
+): { start: Date | null; end: Date | null } {
+  const now = new Date();
+  if (period === 'ALL') {
+    return { start: null, end: null };
+  }
+  if (period === 'WEEKLY') {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 7);
+    start.setHours(0, 0, 0, 0);
+    return { start, end: null };
+  }
+  if (period === 'MONTHLY') {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 30);
+    start.setHours(0, 0, 0, 0);
+    return { start, end: null };
+  }
+  if (period === 'YEARLY') {
+    const start = new Date(now);
+    start.setFullYear(start.getFullYear() - 1);
+    start.setHours(0, 0, 0, 0);
+    return { start, end: null };
+  }
+  // CUSTOM
+  const start = customFrom ? new Date(`${customFrom}T00:00:00`) : null;
+  const end = customTo ? new Date(`${customTo}T23:59:59.999`) : null;
+  return {
+    start: start && !Number.isNaN(start.getTime()) ? start : null,
+    end: end && !Number.isNaN(end.getTime()) ? end : null,
+  };
+}
+
+function matchesDatePeriod(
+  order: OrderRecord,
+  period: OrderDatePeriod,
+  customFrom: string,
+  customTo: string,
+): boolean {
+  if (period === 'ALL') return true;
+  const rawDate = order.createdAt || order.expectedDeliveryAt;
+  if (!rawDate) return true;
+  const dt = new Date(rawDate);
+  if (Number.isNaN(dt.getTime())) return true;
+
+  const { start, end } = getPeriodRange(period, customFrom, customTo);
+  if (start && dt < start) return false;
+  if (end && dt > end) return false;
+  return true;
+}
+
+function matchesSearchQuery(order: OrderRecord, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+
+  const orderNo = String(order.orderNumber || '').toLowerCase();
+  const rack = String(order.rackLocation || '').toLowerCase();
+  const custName = String(order.customer?.name || '').toLowerCase();
+  const custPhone = String(order.customer?.phone || '').toLowerCase();
+  const itemsMatch = (order.items || []).some((it) => {
+    const notes = String(it.itemNotes || '').toLowerCase();
+    const svc = String(it.service?.name || it.service?.itemName || it.service?.serviceType || '').toLowerCase();
+    return notes.includes(q) || svc.includes(q);
+  });
+
+  return (
+    orderNo.includes(q) ||
+    rack.includes(q) ||
+    custName.includes(q) ||
+    custPhone.includes(q) ||
+    itemsMatch
+  );
 }
 
 function formatShortDate(raw?: string | null): string {
@@ -142,7 +250,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   onNavigate,
 }) => {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [counts, setCounts] = useState<Record<OrderStatusFilter, number>>(EMPTY_COUNTS);
+  const [serverCounts, setServerCounts] = useState<Record<OrderStatusFilter, number> | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -166,9 +274,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [completingPickup, setCompletingPickup] = useState(false);
 
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  const lastInitialFilterRef = useRef<OrderStatusFilter>(initialStatusFilter);
 
   useEffect(() => {
-    setStatusFilter(initialStatusFilter);
+    if (lastInitialFilterRef.current !== initialStatusFilter) {
+      lastInitialFilterRef.current = initialStatusFilter;
+      setStatusFilter(initialStatusFilter);
+    }
   }, [initialStatusFilter]);
 
   useEffect(() => {
@@ -183,9 +295,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       const params = new URLSearchParams();
       params.set('limit', String(PAGE_SIZE));
       params.set('offset', String(offsetValue));
-      if (statusFilter && statusFilter !== 'ALL_ACTIVE') {
-        params.set('status', statusFilter);
-      }
       if (datePeriod !== 'ALL') {
         params.set('period', datePeriod);
       }
@@ -198,7 +307,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       }
       return `/api/v1/orders?${params.toString()}`;
     },
-    [statusFilter, datePeriod, customFrom, customTo, debouncedSearch],
+    [datePeriod, customFrom, customTo, debouncedSearch],
   );
 
   const fetchOrdersPage = useCallback(
@@ -245,13 +354,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         });
 
         if (res?.counts && typeof res.counts === 'object') {
-          setCounts({
+          setServerCounts({
             ALL_ACTIVE: Number(res.counts.ALL_ACTIVE ?? 0),
             IN_PROCESS: Number(res.counts.IN_PROCESS ?? 0),
             READY_FOR_PICKUP: Number(res.counts.READY_FOR_PICKUP ?? 0),
             DELIVERED: Number(res.counts.DELIVERED ?? 0),
             CANCELLED: Number(res.counts.CANCELLED ?? 0),
           });
+        } else {
+          setServerCounts(null);
         }
         setHasMore(serverHasMore);
       } finally {
@@ -289,19 +400,37 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     return () => observer.disconnect();
   }, [hasMore, loading, loadingMore, handleLoadMore]);
 
-  const visibleOrders = useMemo(() => {
-    return orders.filter((o) => {
+  const dateAndSearchFilteredOrders = useMemo(() => {
+    return orders.filter(
+      (o) =>
+        matchesDatePeriod(o, datePeriod, customFrom, customTo) &&
+        matchesSearchQuery(o, debouncedSearch),
+    );
+  }, [orders, datePeriod, customFrom, customTo, debouncedSearch]);
+
+  const counts = useMemo<Record<OrderStatusFilter, number>>(() => {
+    if (serverCounts && datePeriod === 'ALL' && !debouncedSearch) {
+      return serverCounts;
+    }
+    const next: Record<OrderStatusFilter, number> = { ...EMPTY_COUNTS };
+    for (const o of dateAndSearchFilteredOrders) {
       const st = normalizeStatus(o.status);
-      if (statusFilter === 'ALL_ACTIVE') {
-        return st !== 'DELIVERED' && st !== 'CANCELLED';
+      if (st !== 'DELIVERED' && st !== 'CANCELLED') {
+        next.ALL_ACTIVE += 1;
       }
-      if (statusFilter === 'IN_PROCESS') return st === 'IN_PROCESS';
-      if (statusFilter === 'READY_FOR_PICKUP') return st === 'READY_FOR_PICKUP';
-      if (statusFilter === 'DELIVERED') return st === 'DELIVERED';
-      if (statusFilter === 'CANCELLED') return st === 'CANCELLED';
-      return true;
-    });
-  }, [orders, statusFilter]);
+      if (st === 'IN_PROCESS') next.IN_PROCESS += 1;
+      if (st === 'READY_FOR_PICKUP') next.READY_FOR_PICKUP += 1;
+      if (st === 'DELIVERED') next.DELIVERED += 1;
+      if (st === 'CANCELLED') next.CANCELLED += 1;
+    }
+    return next;
+  }, [serverCounts, datePeriod, debouncedSearch, dateAndSearchFilteredOrders]);
+
+  const visibleOrders = useMemo(() => {
+    return dateAndSearchFilteredOrders.filter((o) =>
+      matchesStatusFilter(o.status, statusFilter),
+    );
+  }, [dateAndSearchFilteredOrders, statusFilter]);
 
   const handleAssignRack = async (order: OrderRecord, nextRack: string) => {
     if (!nextRack) return;
@@ -313,7 +442,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       });
       const rec = updated?.order || updated;
       setOrders((prev) =>
-        prev.map((row) => (row.id === order.id ? { ...row, ...rec } : row)),
+        prev.map((row) =>
+          row.id === order.id
+            ? { ...row, ...rec, status: rec?.status || 'READY_FOR_PICKUP', rackLocation: nextRack }
+            : row,
+        ),
       );
       void fetchOrdersPage({ offset: 0, append: false });
       toast.success(`Rack ${nextRack} assigned`, `Order ${order.orderNumber} is ready for pickup.`);
@@ -401,7 +534,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       });
       const rec = updated?.order || updated;
       setOrders((prev) =>
-        prev.map((row) => (row.id === checkoutOrder.id ? { ...row, ...rec } : row)),
+        prev.map((row) =>
+          row.id === checkoutOrder.id
+            ? {
+                ...row,
+                ...rec,
+                status: rec?.status || 'DELIVERED',
+                paidAmount:
+                  rec?.paidAmount !== undefined ? rec.paidAmount : paid + extraPaid,
+              }
+            : row,
+        ),
       );
       setCheckoutOrder(null);
       void fetchOrdersPage({ offset: 0, append: false });

@@ -49,12 +49,26 @@ export class StoreService {
   constructor(private readonly prisma: PrismaService) {}
 
   private get storeServiceSettingDelegate() {
-    return (this.prisma as unknown as {
-      storeServiceSetting: {
+    const delegate = (this.prisma as unknown as {
+      storeServiceSetting?: {
         findMany: (args: any) => Promise<StoreServiceSettingRecord[]>;
         upsert: (args: any) => Promise<StoreServiceSettingRecord>;
       };
     }).storeServiceSetting;
+
+    if (delegate && typeof delegate.findMany === 'function' && typeof delegate.upsert === 'function') {
+      return delegate;
+    }
+
+    return {
+      findMany: async (): Promise<StoreServiceSettingRecord[]> => [],
+      upsert: async (): Promise<StoreServiceSettingRecord> => ({
+        id: '',
+        tenantId: '',
+        serviceId: '',
+        isEnabled: false,
+      }),
+    };
   }
 
   async setGarmentServiceActive(
