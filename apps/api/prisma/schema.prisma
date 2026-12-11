@@ -48,6 +48,7 @@ model Tenant {
 
   users             User[]
   services          Service[]
+  serviceSettings   StoreServiceSetting[]
   storeServiceRates StoreServiceRate[]
   customers         Customer[]
   orders            Order[]
@@ -107,7 +108,22 @@ model GarmentService {
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
 
-  storeRates StoreServiceRate[]
+  tenantSettings StoreServiceSetting[]
+  storeRates     StoreServiceRate[]
+}
+
+model StoreServiceSetting {
+  id        String   @id @default(uuid())
+  tenantId  String
+  serviceId String
+  isEnabled Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  service GarmentService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, serviceId])
+  @@index([tenantId])
 }
 
 model StoreServiceRate {
