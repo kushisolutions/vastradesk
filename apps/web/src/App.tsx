@@ -13,6 +13,7 @@ import { OrdersPage, OrderStatusFilter } from './pages/OrdersPage';
 import { ServicesPricingPage } from './pages/ServicesPricingPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { LoginPage } from './pages/LoginPage';
+import { PublicSitePage } from './pages/PublicSitePage';
 import { PublicTrackPage } from './pages/PublicTrackPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
 import { ToastContainer } from './components/Toast';
@@ -131,7 +132,7 @@ export function App() {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
       setCurrentUser(null);
       setTenant(DEFAULT_TENANT);
-      navigatePath('/login');
+      navigatePath('/');
       return;
     }
     setSettingsSection(action);
@@ -174,19 +175,12 @@ export function App() {
     );
   }
 
+  // Render PublicSitePage for unauthenticated visitors on "/" and public pages
   if (!currentUser) {
     return (
       <>
         <ToastContainer />
-        <LoginPage
-          onLoginSuccess={({ user, tenant: nextTenant }) => {
-            setCurrentUser(user);
-            if (nextTenant) {
-              setTenant((prev) => ({ ...prev, ...nextTenant }));
-            }
-            navigatePath('/');
-          }}
-        />
+        <PublicSitePage pathname={pathname} onNavigate={navigatePath} />
       </>
     );
   }
