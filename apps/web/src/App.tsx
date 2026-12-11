@@ -59,10 +59,14 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('profile');
 
   const navigatePath = (nextPath: string) => {
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath);
+    const [targetPathname, targetHash] = nextPath.split('#');
+    const normalizedPath = targetPathname || '/';
+    const fullUrl = targetHash ? `${normalizedPath}#${targetHash}` : normalizedPath;
+
+    if (window.location.pathname + window.location.hash !== fullUrl) {
+      window.history.pushState({}, '', fullUrl);
     }
-    setPathname(nextPath);
+    setPathname(normalizedPath);
   };
 
   useEffect(() => {
