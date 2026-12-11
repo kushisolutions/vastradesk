@@ -31,7 +31,9 @@ import { UpiQrCode } from '../components/UpiQrCode';
 
 interface PosPageProps {
   tenant?: any;
+  isActive?: boolean;
   onOrderCreated?: (order: any) => void;
+  onOrderCreatedRedirect?: () => void;
 }
 
 interface CatalogRateEntry {
@@ -112,7 +114,12 @@ function addDaysIsoDate(days: number): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreated }) => {
+export const PosPage: React.FC<PosPageProps> = ({
+  tenant,
+  isActive: _isActive,
+  onOrderCreated,
+  onOrderCreatedRedirect,
+}) => {
   const [backgroundSyncing, setBackgroundSyncing] = useState(true);
   const [rates, setRates] = useState<CatalogRateEntry[]>([]);
   const [enabledServices, setEnabledServices] = useState<EnabledStoreService[]>([]);
@@ -654,6 +661,7 @@ export const PosPage: React.FC<PosPageProps> = ({ tenant, onOrderCreated }) => {
       setItemPhotoDraft('');
       showToast(`Order ${created?.orderNumber || ''} created!`);
       onOrderCreated?.(created);
+      onOrderCreatedRedirect?.();
     } catch (err: any) {
       alert(err?.message || 'Could not create order. Please check mapped rates and try again.');
     } finally {
