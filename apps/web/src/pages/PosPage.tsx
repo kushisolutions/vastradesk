@@ -24,6 +24,10 @@ import {
   Tag,
   X,
   MessageCircle,
+  Printer,
+  ExternalLink,
+  ArrowRight,
+  ReceiptText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -77,6 +81,23 @@ interface CartLineItem {
   quantity: number;
   note?: string;
   photoUrl?: string;
+}
+
+interface CreatedOrderSlipSnapshot {
+  order: any;
+  customerName: string;
+  customerPhone: string;
+  deliveryDate: string;
+  expressDelivery: boolean;
+  advancePaid: number;
+  advanceMode: 'CASH' | 'UPI';
+  items: CartLineItem[];
+  totalPieces: number;
+  itemsSubtotal: number;
+  expressFee: number;
+  gstAmount: number;
+  grandTotal: number;
+  balanceDue: number;
 }
 
 const GARMENT_IMAGE_CACHE_NAME = 'vastradesk-garment-images-v1';
@@ -256,6 +277,7 @@ export const PosPage: React.FC<PosPageProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [lastCreatedOrder, setLastCreatedOrder] = useState<any | null>(null);
+  const [orderSlip, setOrderSlip] = useState<CreatedOrderSlipSnapshot | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -371,7 +393,6 @@ export const PosPage: React.FC<PosPageProps> = ({
       setCatalogGarmentsSeed(Array.from(garmentSeedMap.values()));
       setCategories(['Popular', ...uniqueCats]);
 
-      // Warm browser/memory image cache once for garment images
       for (const seed of garmentSeedMap.values()) {
         if (seed.imageUrl) {
           void getCachedGarmentImage(seed.imageUrl);
@@ -466,9 +487,13 @@ export const PosPage: React.FC<PosPageProps> = ({
 
   const filteredEnabledServices = useMemo(() => {
     const q = serviceSearch.trim().toLowerCase();
-    if (!q) return enabledServices;
-    return enabledServices.filter((s) => s.name.toLowerCase().includes(q));
-  }, [enabledServices, serviceSearch]);
+    return enabledServices.filter((s) => {
+      const searchOk = !q || s.name.toLowerCase().includes(q);
+      if (!searchOk) return false;
+      if (!selectedGarment) return true;
+      return Boolean(rateLookup.get(`${selectedGarment.key}::${s.name.toLowerCase()}`));
+    });
+  }, [enabledServices, serviceSearch, selectedGarment, rateLookup]);
 
   const unmappedServicesForSelected = useMemo(() => {
     if (!selectedGarment || backgroundSyncing) return [];
@@ -738,10 +763,28 @@ export const PosPage: React.FC<PosPageProps> = ({
       return;
     }
 
+    const normalizedPhone = cleanPhone.slice(-10);
+    const snapshot: CreatedOrderSlipSnapshot = {
+      order: null,
+      customerName: cleanName,
+      customerPhone: normalizedPhone,
+      deliveryDate,
+      expressDelivery,
+      advancePaid: totals.advancePaid,
+      advanceMode,
+      items: validItems,
+      totalPieces: totals.totalPieces,
+      itemsSubtotal: totals.itemsSubtotal,
+      expressFee: totals.appliedExpressFee,
+      gstAmount: totals.gstAmount,
+      grandTotal: totals.grandTotal,
+      balanceDue: totals.balanceDue,
+    };
+
     setSubmitting(true);
     try {
       const payload = {
-        customerPhone: cleanPhone.slice(-10),
+        customerPhone: normalizedPhone,
         customerName: cleanName,
         expectedDeliveryAt: deliveryDate
           ? new Date(`${deliveryDate}T18:00:00`).toISOString()
@@ -764,12 +807,19 @@ export const PosPage: React.FC<PosPageProps> = ({
         })),
       };
 
-      const created = await apiFetch('/api/v1/orders', {
+      const rawCreated = await apiFetch('/api/v1/orders', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
 
-      setLastCreatedOrder(created);
+      const createdOrder = rawCreated?.order ?? rawCreated?.data ?? rawCreated;
+
+      setLastCreatedOrder(createdOrder);
+      setOrderSlip({
+        ...snapshot,
+        order: createdOrder,
+      });
+
       setCart([]);
       setSelectedGarmentKey(null);
       setGarmentStageQty({});
@@ -780,14 +830,43 @@ export const PosPage: React.FC<PosPageProps> = ({
       setExpressDelivery(false);
       setItemNoteDraft('');
       setItemPhotoDraft('');
-      showToast(`Order ${created?.orderNumber || ''} created!`);
-      onOrderCreated?.(created);
-      onOrderCreatedRedirect?.();
+
+      showToast(`Order ${createdOrder?.orderNumber || ''} created!`);
+      onOrderCreated?.(createdOrder);
     } catch (err: any) {
       alert(err?.message || 'Could not create order. Please check mapped rates and try again.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleCloseSlipStayOnPos = () => {
+    setOrderSlip(null);
+  };
+
+  const handleGoToOrdersFromSlip = () => {
+    setOrderSlip(null);
+    onOrderCreatedRedirect?.();
+  };
+
+  const buildWhatsAppReceiptUrl = (slip: CreatedOrderSlipSnapshot) => {
+    const orderNo = slip.order?.orderNumber || slip.order?.id || 'NEW';
+    const trackUrl = slip.order?.publicToken
+      ? `${window.location.origin}/track/${slip.order.publicToken}`
+      : '';
+    const lines = [
+      `*${tenant?.name || 'VastraDesk'}* — Order Receipt`,
+      `Order #: *${orderNo}*`,
+      `Customer: ${slip.customerName} (${slip.customerPhone})`,
+      `Items: ${slip.totalPieces} pcs | Total: *₹${slip.grandTotal}*`,
+      slip.advancePaid > 0
+        ? `Advance (${slip.advanceMode}): ₹${slip.advancePaid} | Balance Due: *₹${slip.balanceDue}*`
+        : `Balance Due: *₹${slip.balanceDue}*`,
+      slip.deliveryDate ? `Expected Delivery: ${slip.deliveryDate}` : '',
+      trackUrl ? `Track Order: ${trackUrl}` : '',
+    ].filter(Boolean);
+
+    return `https://wa.me/91${slip.customerPhone}?text=${encodeURIComponent(lines.join('\n'))}`;
   };
 
   return (
@@ -799,6 +878,176 @@ export const PosPage: React.FC<PosPageProps> = ({
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{toastMsg}</span>
+        </div>
+      )}
+
+      {orderSlip && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="order-slip-title"
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
+                  <ReceiptText className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3
+                    id="order-slip-title"
+                    className="text-base font-extrabold text-slate-900"
+                  >
+                    Order Details Slip
+                  </h3>
+                  <p className="text-xs font-semibold text-slate-500 tabular-nums">
+                    Order #{orderSlip.order?.orderNumber || orderSlip.order?.id || 'Created'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCloseSlipStayOnPos}
+                aria-label="Close order slip"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-2xl bg-[#F8FAFC] border border-slate-200/80 p-3.5 text-xs">
+              <div>
+                <p className="text-[11px] text-slate-400 font-semibold">Customer</p>
+                <p className="font-extrabold text-slate-900">{orderSlip.customerName}</p>
+                <p className="text-slate-600 tabular-nums">{orderSlip.customerPhone}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-[11px] text-slate-400 font-semibold">Expected Delivery</p>
+                <p className="font-extrabold text-slate-900 tabular-nums">
+                  {orderSlip.deliveryDate || '—'}
+                </p>
+                {orderSlip.expressDelivery && (
+                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                    Express Priority
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Garments &amp; Services ({orderSlip.totalPieces} pcs)
+              </p>
+              <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 px-3.5">
+                {orderSlip.items.map((item) => (
+                  <div
+                    key={item.lineKey}
+                    className="py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums"
+                  >
+                    <div>
+                      <p className="font-extrabold text-slate-900">
+                        {item.garmentName} ({item.serviceName})
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {item.quantity} × ₹{item.unitPrice}
+                        {item.note ? ` · ${item.note}` : ''}
+                      </p>
+                    </div>
+                    <span className="font-extrabold text-slate-900">
+                      ₹{item.unitPrice * item.quantity}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#F8FAFC] border border-slate-200/80 p-3.5 space-y-1.5 text-xs tabular-nums">
+              <div className="flex justify-between text-slate-600">
+                <span>Subtotal</span>
+                <span className="font-bold text-slate-900">₹{orderSlip.itemsSubtotal}</span>
+              </div>
+              {orderSlip.expressFee > 0 && (
+                <div className="flex justify-between text-amber-700">
+                  <span>Express Priority</span>
+                  <span className="font-bold">+₹{orderSlip.expressFee}</span>
+                </div>
+              )}
+              {orderSlip.gstAmount > 0 && (
+                <div className="flex justify-between text-slate-500">
+                  <span>GST</span>
+                  <span className="font-semibold">₹{orderSlip.gstAmount}</span>
+                </div>
+              )}
+              <div className="pt-1.5 border-t border-slate-200/80 flex justify-between text-sm font-extrabold text-slate-900">
+                <span>Grand Total</span>
+                <span>₹{orderSlip.grandTotal}</span>
+              </div>
+              <div className="flex justify-between text-[11px] font-bold text-emerald-700">
+                <span>Advance Paid ({orderSlip.advanceMode})</span>
+                <span>₹{orderSlip.advancePaid}</span>
+              </div>
+              <div className="flex justify-between text-xs font-extrabold text-slate-800">
+                <span>Balance Due</span>
+                <span>₹{orderSlip.balanceDue}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <a
+                href={buildWhatsAppReceiptUrl(orderSlip)}
+                target="_blank"
+                rel="noreferrer"
+                className="flex-1 min-w-[140px] py-2.5 px-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Send WhatsApp</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="py-2.5 px-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print</span>
+              </button>
+
+              {orderSlip.order?.publicToken && (
+                <a
+                  href={`/track/${orderSlip.order.publicToken}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="py-2.5 px-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-indigo-600 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Track Link</span>
+                </a>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={handleCloseSlipStayOnPos}
+                className="py-2.5 px-4 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold"
+              >
+                New Bill
+              </button>
+
+              {onOrderCreatedRedirect && (
+                <button
+                  type="button"
+                  onClick={handleGoToOrdersFromSlip}
+                  className="py-2.5 px-4 rounded-2xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <span>Go to Orders</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
