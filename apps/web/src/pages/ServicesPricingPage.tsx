@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
@@ -17,6 +17,7 @@ import {
   Zap,
   ShieldCheck,
   Tag,
+  ChevronDown,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -39,6 +40,12 @@ interface StoreServiceItem {
   id: string;
   name: string;
   isActive: boolean;
+}
+
+interface CatalogGarmentTypeItem {
+  id: string;
+  name: string;
+  categoryName: string;
 }
 
 interface ModalServiceRow {
@@ -84,6 +91,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const [showOnlyActiveRows, setShowOnlyActiveRows] = useState(true);
 
   const [storeServices, setStoreServices] = useState<StoreServiceItem[]>([]);
+  const [catalogGarmentTypes, setCatalogGarmentTypes] = useState<CatalogGarmentTypeItem[]>([]);
   const [newServiceName, setNewServiceName] = useState('');
   const [addingService, setAddingService] = useState(false);
   const [savingServices, setSavingServices] = useState(false);
@@ -112,13 +120,37 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const [modalOpen, setModalOpen] = useState(false);
   const [modalCategory, setModalCategory] = useState<string>('');
   const [modalGarmentName, setModalGarmentName] = useState('');
+  const [garmentMenuOpen, setGarmentMenuOpen] = useState(false);
   const [modalActiveInPos, setModalActiveInPos] = useState(true);
   const [modalServiceRows, setModalServiceRows] = useState<ModalServiceRow[]>([]);
+  const garmentPickerRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
   };
+
+  useEffect(() => {
+    if (tenant) {
+      setExpressFee(String(tenant?.expressFee ?? 0));
+      setGstEnabled(Boolean(tenant?.gstEnabled));
+      setGstRate(String(tenant?.gstRate ?? 18));
+      setGstInclusive(
+        tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
+      );
+    }
+  }, [tenant]);
+
+  useEffect(() => {
+    if (!garmentMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (garmentPickerRef.current && !garmentPickerRef.current.contains(e.target as Node)) {
+        setGarmentMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [garmentMenuOpen]);
 
   useEffect(() => {
     let active = true;
@@ -130,18 +162,41 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
         const apiCats: string[] = Array.isArray(res.categories)
           ? res.categories
+              .filter((c: any) => c?.isActive !== false)
               .map((c: any) => String(c?.name || '').trim())
               .filter(Boolean)
           : [];
 
-        const apiServices: Array<{ id: string; name: string }> = Array.isArray(res.services)
-          ? res.services
-              .map((s: any, idx: number) => ({
-                id: String(s?.id || `svc-${idx}`),
-                name: String(s?.name || '').trim(),
+        const catMap = new Map<string, string>(
+          (Array.isArray(res.categories) ? res.categories : []).map((c: any) => [
+            String(c.id),
+            String(c.name || '').trim(),
+          ]),
+        );
+
+        const apiGarmentTypes: CatalogGarmentTypeItem[] = Array.isArray(res.garmentTypes)
+          ? res.garmentTypes
+              .filter((gt: any) => gt?.isActive !== false)
+              .map((gt: any) => ({
+                id: String(gt?.id || ''),
+                name: String(gt?.name || '').trim(),
+                categoryName:
+                  catMap.get(String(gt?.categoryId)) ||
+                  String(gt?.category?.name || '').trim(),
               }))
-              .filter((s) => Boolean(s.name))
+              .filter((gt) => Boolean(gt.name))
           : [];
+
+        const apiServices: Array<{ id: string; name: string; isActive: boolean }> =
+          Array.isArray(res.services)
+            ? res.services
+                .map((s: any, idx: number) => ({
+                  id: String(s?.id || `svc-${idx}`),
+                  name: String(s?.name || '').trim(),
+                  isActive: s?.isActive !== false,
+                }))
+                .filter((s) => Boolean(s.name))
+            : [];
 
         const apiRates: PriceMappingRow[] = Array.isArray(res.rates)
           ? res.rates.map((r: any, i: number) => ({
@@ -160,21 +215,18 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         const derivedCats = Array.from(
           new Set([
             ...apiCats,
+            ...apiGarmentTypes.map((gt) => gt.categoryName).filter(Boolean),
             ...apiRates.map((r) => r.categoryName).filter(Boolean),
           ]),
         );
 
+        // Map Store Services directly from service.isActive state
         const derivedServicesMap = new Map<string, StoreServiceItem>();
         apiServices.forEach((s) => {
-          const matchingRates = apiRates.filter(
-            (r) => r.serviceName.toLowerCase() === s.name.toLowerCase(),
-          );
-          const isServiceActive =
-            matchingRates.length > 0 ? matchingRates.some((r) => r.isActive) : true;
           derivedServicesMap.set(s.name.toLowerCase(), {
             id: s.id,
             name: s.name,
-            isActive: isServiceActive,
+            isActive: Boolean(s.isActive),
           });
         });
 
@@ -182,29 +234,29 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           if (!r.serviceName) return;
           const key = r.serviceName.toLowerCase();
           if (!derivedServicesMap.has(key)) {
-            const matchingRates = apiRates.filter(
-              (x) => x.serviceName.toLowerCase() === key,
-            );
             derivedServicesMap.set(key, {
               id: `derived-${derivedServicesMap.size}`,
               name: r.serviceName,
-              isActive: matchingRates.some((x) => x.isActive),
+              isActive: Boolean(r.isActive),
             });
           }
         });
 
         setCategories(['All', ...derivedCats]);
+        setCatalogGarmentTypes(apiGarmentTypes);
         setStoreServices(Array.from(derivedServicesMap.values()));
         setRows(apiRates);
         if (derivedCats.length > 0) {
-          setModalCategory(derivedCats[0]);
+          setModalCategory((prev) => prev || derivedCats[0]);
         }
       })
-      .catch(() => {
+      .catch((err: any) => {
         if (!active) return;
         setCategories(['All']);
+        setCatalogGarmentTypes([]);
         setStoreServices([]);
         setRows([]);
+        alert(err?.message || 'Failed to load catalog hierarchy.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -223,7 +275,22 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const garmentSuggestions = useMemo(() => {
     const seen = new Set<string>();
     const list: string[] = [];
-    rows.forEach((r) => {
+
+    for (const gt of catalogGarmentTypes) {
+      if (
+        !modalCategory ||
+        !gt.categoryName ||
+        gt.categoryName.toLowerCase() === modalCategory.toLowerCase()
+      ) {
+        const key = gt.name.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push(gt.name);
+        }
+      }
+    }
+
+    for (const r of rows) {
       if (
         r.garmentName &&
         (!modalCategory || r.categoryName.toLowerCase() === modalCategory.toLowerCase())
@@ -234,9 +301,16 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           list.push(r.garmentName);
         }
       }
-    });
+    }
+
     return list;
-  }, [rows, modalCategory]);
+  }, [catalogGarmentTypes, rows, modalCategory]);
+
+  const filteredGarmentOptions = useMemo(() => {
+    const q = modalGarmentName.trim().toLowerCase();
+    if (!q) return garmentSuggestions;
+    return garmentSuggestions.filter((g) => g.toLowerCase().includes(q));
+  }, [garmentSuggestions, modalGarmentName]);
 
   const activeServiceNames = useMemo(
     () => new Set(storeServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
@@ -266,7 +340,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     nextRows: PriceMappingRow[],
     nextActiveServices: Set<string>,
   ) => {
-    await apiFetch('/api/v1/store/rates/bulk', {
+    return apiFetch('/api/v1/store/rates/bulk', {
       method: 'POST',
       body: JSON.stringify({
         rates: nextRows.map((r) => ({
@@ -278,13 +352,14 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             r.isActive && nextActiveServices.has(r.serviceName.toLowerCase()),
         })),
       }),
-    }).catch(() => null);
+    });
   };
 
   const handleAddStoreService = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newServiceName.trim();
     if (!clean) return;
+
     const exists = storeServices.some(
       (s) => s.name.toLowerCase() === clean.toLowerCase(),
     );
@@ -298,60 +373,42 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       setStoreServices(nextServices);
       setRows(nextRows);
       setNewServiceName('');
-      await persistRatesSnapshot(
-        nextRows,
-        new Set(nextServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
-      );
-      showToast(`Enabled "${clean}"`);
+      try {
+        await persistRatesSnapshot(
+          nextRows,
+          new Set(nextServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
+        );
+        showToast(`Enabled "${clean}"`);
+      } catch (err: any) {
+        alert(err?.message || `Failed to enable "${clean}".`);
+      }
       return;
     }
 
     setAddingService(true);
     try {
-      const defaultCat =
-        selectedCategory === 'All' ? categoryChoices[0] || 'General' : selectedCategory;
-      const defaultGarment = garmentSuggestions[0] || rows[0]?.garmentName || 'General';
-
       const created = await apiFetch('/api/v1/store/services', {
         method: 'POST',
         body: JSON.stringify({
           name: clean,
-          serviceType: clean,
-          category: defaultCat,
-          basePrice: 0,
           isActive: true,
         }),
-      }).catch(() => null);
+      });
 
       const nextServices: StoreServiceItem[] = [
         ...storeServices,
         {
           id: String(created?.id || `svc-${Date.now()}`),
-          name: clean,
-          isActive: true,
+          name: String(created?.name || clean),
+          isActive: created?.isActive !== false,
         },
-      ];
-      const nextRows: PriceMappingRow[] = [
-        {
-          id: `rate-${Date.now()}-${clean}`,
-          categoryName: defaultCat,
-          garmentName: defaultGarment,
-          serviceName: clean,
-          basePrice: 0,
-          isActive: true,
-        },
-        ...rows,
       ];
 
       setStoreServices(nextServices);
-      setRows(nextRows);
       setNewServiceName('');
-
-      await persistRatesSnapshot(
-        nextRows,
-        new Set(nextServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
-      );
       showToast(`Added service "${clean}"`);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to add service.');
     } finally {
       setAddingService(false);
     }
@@ -374,28 +431,34 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     setStoreServices(nextServices);
     setRows(nextRows);
 
-    await persistRatesSnapshot(
-      nextRows,
-      new Set(nextServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
-    );
-    showToast(`${nextActive ? 'Enabled' : 'Disabled'} "${target.name}"`);
+    try {
+      await persistRatesSnapshot(
+        nextRows,
+        new Set(nextServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
+      );
+      showToast(`${nextActive ? 'Enabled' : 'Disabled'} "${target.name}"`);
+    } catch (err: any) {
+      alert(err?.message || `Failed to update "${target.name}".`);
+    }
   };
 
   const handleSaveStoreServices = async () => {
     setSavingServices(true);
     try {
       await persistRatesSnapshot(rows, activeServiceNames);
-      showToast('Store service availability saved.');
+      showToast('Store services saved to database.');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save store services.');
     } finally {
       setSavingServices(false);
     }
   };
 
   const handlePriceChange = (id: string, val: string) => {
-  const cleaned = val.replace(/^0+(?=\d)/, '');
-  const numeric = cleaned === '' ? 0 : Math.max(0, Number(cleaned) || 0);
-  setRows((prev) => prev.map((r) => (r.id === id ? { ...r, basePrice: numeric } : r)));
-};
+    const cleaned = val.replace(/^0+(?=\d)/, '');
+    const numeric = cleaned === '' ? 0 : Math.max(0, Number(cleaned) || 0);
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, basePrice: numeric } : r)));
+  };
 
   const handleToggleRow = (id: string) => {
     setRows((prev) =>
@@ -408,6 +471,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       selectedCategory !== 'All' ? selectedCategory : categoryChoices[0] || '';
     setModalCategory(defaultCat);
     setModalGarmentName('');
+    setGarmentMenuOpen(false);
     setModalActiveInPos(true);
     setModalServiceRows(
       storeServices.map((svc, index) => ({
@@ -426,8 +490,9 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   };
 
   const updateModalServicePrice = (serviceName: string, price: string) => {
+    const cleaned = price.replace(/^0+(?=\d)/, '');
     setModalServiceRows((prev) =>
-      prev.map((m) => (m.serviceName === serviceName ? { ...m, price } : m)),
+      prev.map((m) => (m.serviceName === serviceName ? { ...m, price: cleaned } : m)),
     );
   };
 
@@ -476,15 +541,18 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       return next;
     });
 
+    setGarmentMenuOpen(false);
     setModalOpen(false);
-    showToast(`Added ${chosen.length} service rate(s) for ${cleanGarment}`);
+    showToast(`Staged ${chosen.length} rate(s) for ${cleanGarment} — click Save Rates to persist.`);
   };
 
   const handleSaveRates = async () => {
     setSavingRates(true);
     try {
-      await persistRatesSnapshot(rows, activeServiceNames);
-      showToast('Garment rates saved.');
+      const res = await persistRatesSnapshot(rows, activeServiceNames);
+      showToast(`Saved ${res?.updated ?? rows.length} rate change(s) to database.`);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save garment rates.');
     } finally {
       setSavingRates(false);
     }
@@ -493,20 +561,31 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const handleSaveBillingRules = async () => {
     setSavingRules(true);
     try {
+      const payload = {
+        expressFee: Math.max(0, Number(expressFee) || 0),
+        gstEnabled,
+        gstRate: Math.max(0, Number(gstRate) || 0),
+        gstInclusive,
+      };
       const updatedTenant = await apiFetch('/api/v1/store/settings', {
         method: 'PATCH',
-        body: JSON.stringify({
-          expressFee: Math.max(0, Number(expressFee) || 0),
-          gstEnabled,
-          gstRate: Math.max(0, Number(gstRate) || 0),
-          gstInclusive,
-        }),
-      }).catch(() => null);
+        body: JSON.stringify(payload),
+      });
 
-      if (updatedTenant && onTenantUpdated) {
-        onTenantUpdated(updatedTenant);
+      if (updatedTenant) {
+        setExpressFee(String(updatedTenant.expressFee ?? payload.expressFee));
+        setGstEnabled(Boolean(updatedTenant.gstEnabled ?? payload.gstEnabled));
+        setGstRate(String(updatedTenant.gstRate ?? payload.gstRate));
+        setGstInclusive(
+          updatedTenant.gstInclusive !== undefined
+            ? Boolean(updatedTenant.gstInclusive)
+            : payload.gstInclusive,
+        );
+        onTenantUpdated?.(updatedTenant);
       }
       showToast('Billing rules saved.');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save billing rules.');
     } finally {
       setSavingRules(false);
     }
@@ -514,7 +593,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
   const handleResetPrices = () => {
     setRows((prev) => prev.map((r) => ({ ...r, basePrice: 0 })));
-    showToast('All rates reset to ₹0.');
+    showToast('All rates reset to ₹0 (click Save Rates to persist).');
   };
 
   return (
@@ -539,7 +618,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
         <div className="flex items-center gap-2.5">
           <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
@@ -764,17 +843,17 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
                     <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
                       <div className="relative w-24">
-                        <span className="text-xs font-bold text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2">
+                        <span className="text-xs font-bold text-slate-500 left-2.5 top-1/2 -translate-y-1/2 absolute">
                           ₹
                         </span>
                         <input
-  type="number"
-  min={0}
-  placeholder="0"
-  value={row.basePrice === 0 ? '' : row.basePrice}
-  onChange={(e) => handlePriceChange(row.id, e.target.value)}
-  className="w-full pl-6 pr-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-/>
+                          type="number"
+                          min={0}
+                          placeholder="0"
+                          value={row.basePrice === 0 ? '' : row.basePrice}
+                          onChange={(e) => handlePriceChange(row.id, e.target.value)}
+                          className="w-full pl-6 pr-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                        />
                       </div>
 
                       <button
@@ -811,8 +890,9 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             <input
               type="number"
               min={0}
-              value={expressFee}
-              onChange={(e) => setExpressFee(e.target.value)}
+              placeholder="0"
+              value={expressFee === '0' ? '' : expressFee}
+              onChange={(e) => setExpressFee(e.target.value.replace(/^0+(?=\d)/, ''))}
               className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
             />
           </div>
@@ -902,7 +982,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       {/* Add Garment Rates Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl max-w-xl w-full max-h-[90vh] overflow-hidden shadow-2xl flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-3xl max-w-xl w-full max-h-[90vh] overflow-visible shadow-2xl flex flex-col">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
@@ -914,7 +994,10 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setGarmentMenuOpen(false);
+                  setModalOpen(false);
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
@@ -937,7 +1020,10 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                       <button
                         key={cat}
                         type="button"
-                        onClick={() => setModalCategory(cat)}
+                        onClick={() => {
+                          setModalCategory(cat);
+                          setModalGarmentName('');
+                        }}
                         className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
                           active
                             ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
@@ -951,24 +1037,78 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              <div ref={garmentPickerRef} className="relative space-y-1.5">
                 <label className="block text-xs font-bold text-slate-800">
                   2. Garment Name
                 </label>
-                <input
-                  type="text"
-                  list="pos-garment-suggestions"
-                  required
-                  value={modalGarmentName}
-                  onChange={(e) => setModalGarmentName(e.target.value)}
-                  placeholder="Enter or pick garment name"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-                />
-                <datalist id="pos-garment-suggestions">
-                  {garmentSuggestions.map((g) => (
-                    <option key={g} value={g} />
-                  ))}
-                </datalist>
+                <div className="relative flex items-center">
+                  {modalGarmentName.trim() && (
+                    <div className="left-2.5 absolute pointer-events-none">
+                      <GarmentIcon
+                        garmentName={modalGarmentName}
+                        categoryName={modalCategory}
+                        size="sm"
+                      />
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    required
+                    value={modalGarmentName}
+                    onFocus={() => setGarmentMenuOpen(true)}
+                    onChange={(e) => {
+                      setModalGarmentName(e.target.value);
+                      setGarmentMenuOpen(true);
+                    }}
+                    placeholder="Enter or pick garment name"
+                    className={`w-full ${
+                      modalGarmentName.trim() ? 'pl-14' : 'pl-3.5'
+                    } pr-10 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setGarmentMenuOpen((v) => !v)}
+                    aria-label="Toggle garment suggestions"
+                    className="p-2 text-slate-400 hover:text-slate-700 absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform ${
+                        garmentMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {garmentMenuOpen && filteredGarmentOptions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-30 max-h-56 overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-100">
+                    {filteredGarmentOptions.map((gName) => {
+                      const isPicked =
+                        modalGarmentName.trim().toLowerCase() === gName.toLowerCase();
+                      return (
+                        <button
+                          key={gName}
+                          type="button"
+                          onClick={() => {
+                            setModalGarmentName(gName);
+                            setGarmentMenuOpen(false);
+                          }}
+                          className={`w-full px-3.5 py-2.5 flex items-center gap-3 text-left text-xs font-semibold transition ${
+                            isPicked
+                              ? 'bg-indigo-50/80 text-[#4338CA]'
+                              : 'text-slate-800 hover:bg-slate-50'
+                          }`}
+                        >
+                          <GarmentIcon
+                            garmentName={gName}
+                            categoryName={modalCategory}
+                            size="sm"
+                          />
+                          <span className="truncate">{gName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -1003,14 +1143,15 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                         </label>
 
                         <div className="relative w-24 shrink-0">
-                          <span className="text-xs font-bold text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2">
+                          <span className="text-xs font-bold text-slate-400 left-2.5 top-1/2 -translate-y-1/2 absolute">
                             ₹
                           </span>
                           <input
                             type="number"
                             min={0}
+                            placeholder="0"
                             disabled={!svc.checked}
-                            value={svc.price}
+                            value={svc.price === '0' ? '' : svc.price}
                             onChange={(e) =>
                               updateModalServicePrice(svc.serviceName, e.target.value)
                             }
@@ -1037,10 +1178,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             </form>
 
             {/* Bottom-Right Modal Actions */}
-            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2.5 shrink-0">
+            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2.5 shrink-0 rounded-b-3xl">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setGarmentMenuOpen(false);
+                  setModalOpen(false);
+                }}
                 className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
               >
                 Cancel

@@ -17,6 +17,15 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { StoreService, BulkRateInput } from './store.service';
 
+function toSlug(raw: string): string {
+  const base = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || `svc-${Date.now()}`;
+}
+
 @Controller(['store', 'api/v1/store'])
 export class StoreController {
   constructor(
@@ -176,10 +185,19 @@ export class StoreController {
       orderBy: { createdAt: 'asc' },
     });
 
+    const visibleServiceIds = new Set(
+      storeRates.filter((r) => r.isVisibleInPos).map((r) => r.serviceId),
+    );
+
+    const activePosServices =
+      storeRates.length > 0
+        ? services.filter((s) => visibleServiceIds.has(s.id))
+        : services;
+
     return {
       categories,
       garmentTypes,
-      services,
+      services: activePosServices,
       rates: storeRates.map((r) => ({
         id: r.id,
         tenantId: r.tenantId,
@@ -229,26 +247,32 @@ export class StoreController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const itemName = (body.itemName || body.name || '').trim();
-    const serviceType = (body.serviceType || body.category || 'Dry Clean').trim();
-    const category = (body.category || "Men's Wear").trim();
-    const rawPrice =
-      body.basePrice === undefined || body.basePrice === null ? 0 : Number(body.basePrice);
-    if (!itemName) throw new BadRequestException('Garment / service item name is required.');
-    if (Number.isNaN(rawPrice) || rawPrice < 0) {
-      throw new BadRequestException('Enter a valid price in ₹.');
+    const serviceName = (body.name || body.serviceType || body.itemName || '').trim();
+    if (!serviceName) {
+      throw new BadRequestException('Service name is required.');
     }
-    const created = await this.prisma.service.create({
-      data: {
-        tenantId: claims.tenantId,
-        itemName,
-        serviceType,
-        category,
-        basePrice: rawPrice,
-        isActive: body.isActive !== false,
-      },
+
+    const existingGarmentService = await this.prisma.garmentService.findFirst({
+      where: { name: { equals: serviceName, mode: 'insensitive' } },
     });
-    return this.mapServiceDto(created);
+
+    const garmentService =
+      existingGarmentService ||
+      (await this.prisma.garmentService.create({
+        data: {
+          name: serviceName,
+          slug: toSlug(serviceName),
+          sortOrder: (await this.prisma.garmentService.count()) + 1,
+          isActive: body.isActive !== false,
+        },
+      }));
+
+    return {
+      ...garmentService,
+      name: garmentService.name,
+      serviceType: garmentService.name,
+      basePrice: Number(body.basePrice ?? 0),
+    };
   }
 
   @Patch('services/:id')

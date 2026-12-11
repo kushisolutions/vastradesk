@@ -169,12 +169,25 @@ export class OrdersController {
       throw new BadRequestException('Select at least one garment item.');
     }
 
-    const [tenant, services, existingOrderCount] = await Promise.all([
+    const requestedIds = rawItems.map((i) => i.serviceId).filter(Boolean);
+
+    const [tenant, legacyServices, storeRates, existingOrderCount] = await Promise.all([
       this.prisma.tenant.findUnique({ where: { id: tenantId } }),
       this.prisma.service.findMany({
         where: {
           tenantId,
-          id: { in: rawItems.map((i) => i.serviceId) },
+          id: { in: requestedIds },
+        },
+      }),
+      this.prisma.storeServiceRate.findMany({
+        where: {
+          tenantId,
+          id: { in: requestedIds },
+        },
+        include: {
+          category: true,
+          garmentType: true,
+          service: true,
         },
       }),
       this.prisma.order.count({ where: { tenantId } }),
@@ -183,7 +196,8 @@ export class OrdersController {
     if (!tenant) throw new NotFoundException('Store not found.');
 
     const orderNumber = `${tenant.storeCode}-${String(existingOrderCount + 1).padStart(4, '0')}`;
-    const serviceMap = new Map(services.map((s) => [s.id, s]));
+    const legacyServiceMap = new Map(legacyServices.map((s) => [s.id, s]));
+    const storeRateMap = new Map(storeRates.map((r) => [r.id, r]));
 
     const orderItemsData: Array<{
       tenantId: string;
@@ -198,20 +212,55 @@ export class OrdersController {
     let itemsSubtotal = 0;
     let hasExpressItem = false;
 
-    rawItems.forEach((item, idx) => {
-      const svc = serviceMap.get(item.serviceId);
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const item = rawItems[idx];
+      let svc = legacyServiceMap.get(item.serviceId);
+      const rateRow = !svc ? storeRateMap.get(item.serviceId) : undefined;
+
+      if (!svc && rateRow) {
+        const garmentName = rateRow.garmentType?.name || 'Garment';
+        const serviceName = rateRow.service?.name || 'Dry Clean';
+        const categoryName = rateRow.category?.name || 'General';
+        const ratePrice = Number(rateRow.basePrice ?? 0);
+
+        svc =
+          (await this.prisma.service.findFirst({
+            where: {
+              tenantId,
+              itemName: garmentName,
+              serviceType: serviceName,
+            },
+          })) ||
+          (await this.prisma.service.create({
+            data: {
+              tenantId,
+              itemName: garmentName,
+              serviceType: serviceName,
+              category: categoryName,
+              basePrice: ratePrice,
+              isActive: true,
+            },
+          }));
+        legacyServiceMap.set(rateRow.id, svc);
+      }
+
       if (!svc) {
         throw new BadRequestException('One or more selected services no longer exist.');
       }
+
       const qty = Math.max(1, Math.round(Number(item.quantity || 1)));
       if ((item.itemNotes || '').toLowerCase().includes('express')) {
         hasExpressItem = true;
       }
 
+      const fallbackPrice = rateRow
+        ? Number(rateRow.basePrice ?? 0)
+        : Number(svc.basePrice ?? 0);
+
       const unitPrice =
         item.unitPrice !== undefined && !Number.isNaN(Number(item.unitPrice))
           ? Math.max(0, Number(item.unitPrice))
-          : Number(svc.basePrice ?? 0);
+          : fallbackPrice;
 
       itemsSubtotal += unitPrice * qty;
       orderItemsData.push({
@@ -223,7 +272,7 @@ export class OrdersController {
         ...(item.itemNotes ? { itemNotes: item.itemNotes } : {}),
         ...(item.damagePhotoUrl ? { damagePhotoUrl: item.damagePhotoUrl } : {}),
       });
-    });
+    }
 
     const isExpress = Boolean(body.expressDelivery) || hasExpressItem;
     const configuredExpressFee = Number((tenant as any).expressFee ?? 40);
