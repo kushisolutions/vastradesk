@@ -9,6 +9,13 @@ export interface OrderWaEventPayload {
   orderId: string;
 }
 
+export interface SendOrderNotificationResult {
+  sent: boolean;
+  status: string;
+  providerMessageId?: string | null;
+  errorMessage?: string | null;
+}
+
 @Injectable()
 export class WhatsAppWorker implements OnModuleInit {
   private readonly logger = new Logger(WhatsAppWorker.name);
@@ -47,7 +54,7 @@ export class WhatsAppWorker implements OnModuleInit {
     tenantId: string,
     orderId: string,
     event: OrderWaEvent,
-  ): Promise<void> {
+  ): Promise<SendOrderNotificationResult> {
     const [tenant, order] = await Promise.all([
       this.prisma.tenant.findUnique({ where: { id: tenantId } }),
       this.prisma.order.findUnique({
@@ -56,12 +63,14 @@ export class WhatsAppWorker implements OnModuleInit {
       }),
     ]);
 
-    if (!tenant || !order || !order.customer) return;
+    if (!tenant || !order || !order.customer) {
+      return { sent: false, status: 'SKIPPED_MISSING_ENTITY' };
+    }
 
     const toPhone = this.normalizeIndianPhone(order.customer.phone);
     if (toPhone.length < 12) {
       this.logger.warn(`Skipping WhatsApp for invalid phone "${order.customer.phone}"`);
-      return;
+      return { sent: false, status: 'SKIPPED_INVALID_PHONE' };
     }
 
     // 1. Check store's monthly WhatsApp quota
@@ -91,7 +100,11 @@ export class WhatsAppWorker implements OnModuleInit {
           errorMessage: `Monthly quota (${tenant.waQuotaMonthly}) reached`,
         } as any,
       });
-      return;
+      return {
+        sent: false,
+        status: 'SKIPPED_QUOTA',
+        errorMessage: `Monthly quota (${tenant.waQuotaMonthly}) reached`,
+      };
     }
 
     // 2. Build Meta Utility template name & parameters
@@ -140,13 +153,16 @@ export class WhatsAppWorker implements OnModuleInit {
       ];
     }
 
+    const mockMode =
+      process.env.WHATSAPP_MOCK === 'true' || process.env.WHATSAPP_ENABLED === 'false';
     const phoneNumberId = process.env.META_PHONE_NUMBER_ID?.trim();
     const accessToken = process.env.META_ACCESS_TOKEN?.trim();
     const graphVersion = process.env.META_GRAPH_VERSION?.trim() || 'v26.0';
 
-    if (!phoneNumberId || !accessToken) {
+    if (mockMode || !phoneNumberId || !accessToken) {
+      const reasonStatus = mockMode ? 'SKIPPED_MOCK' : 'SKIPPED_NO_CREDENTIALS';
       this.logger.warn(
-        `[WA DRY-RUN] Missing META credentials -> ${toPhone} | ${templateName} | ${bodyParams.join(' | ')}`,
+        `[WA ${reasonStatus}] -> ${toPhone} | ${templateName} | ${bodyParams.join(' | ')}`,
       );
       await this.prisma.whatsAppLog.create({
         data: {
@@ -154,43 +170,45 @@ export class WhatsAppWorker implements OnModuleInit {
           orderId: order.id,
           customerPhone: toPhone,
           templateName,
-          status: 'SKIPPED_NO_CREDENTIALS',
+          status: reasonStatus,
         } as any,
       });
-      return;
+      return { sent: false, status: reasonStatus };
     }
 
     // 3. Call Meta WhatsApp Cloud API
     const endpoint = `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: toPhone,
-        type: 'template',
-        template: {
-          name: templateName,
-          language: { code: 'en_US' },
-          components: [
-            {
-              type: 'body',
-              parameters: bodyParams.map((text) => ({ type: 'text', text })),
-            },
-          ],
+    let response: Response;
+    let data: any;
+
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
         },
-      }),
-    });
-
-    const data: any = await response.json();
-
-    if (!response.ok) {
-      const errMsg = data?.error?.message || `Meta Cloud API HTTP ${response.status}`;
-      this.logger.error(`WhatsApp send failed for ${order.orderNumber}: ${errMsg}`);
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: toPhone,
+          type: 'template',
+          template: {
+            name: templateName,
+            language: { code: 'en_US' },
+            components: [
+              {
+                type: 'body',
+                parameters: bodyParams.map((text) => ({ type: 'text', text })),
+              },
+            ],
+          },
+        }),
+      });
+      data = await response.json().catch(() => ({}));
+    } catch (networkErr: any) {
+      const errMsg = networkErr?.message || 'Network error calling Meta Cloud API';
+      this.logger.error(`WhatsApp request error for ${order.orderNumber}: ${errMsg}`);
       await this.prisma.whatsAppLog.create({
         data: {
           tenantId,
@@ -201,7 +219,24 @@ export class WhatsAppWorker implements OnModuleInit {
           errorMessage: errMsg,
         } as any,
       });
-      return;
+      return { sent: false, status: 'FAILED', errorMessage: errMsg };
+    }
+
+    if (!response.ok) {
+      const errMsg = data?.error?.message || `Meta Cloud API HTTP ${response.status}`;
+      this.logger.error(`WhatsApp send failed for ${order.orderNumber}: ${errMsg}`);
+      this.logger.error(`Meta error details: ${JSON.stringify(data?.error)}`);
+      await this.prisma.whatsAppLog.create({
+        data: {
+          tenantId,
+          orderId: order.id,
+          customerPhone: toPhone,
+          templateName,
+          status: 'FAILED',
+          errorMessage: errMsg,
+        } as any,
+      });
+      return { sent: false, status: 'FAILED', errorMessage: errMsg };
     }
 
     const providerMessageId = data?.messages?.[0]?.id || null;
@@ -219,6 +254,7 @@ export class WhatsAppWorker implements OnModuleInit {
     this.logger.log(
       `WhatsApp [${templateName}] sent to ${toPhone} for ${order.orderNumber} (wamid: ${providerMessageId})`,
     );
+    return { sent: true, status: 'SENT', providerMessageId };
   }
 
   async handleWebhookStatusUpdate(payload: any): Promise<void> {

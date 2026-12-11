@@ -43,6 +43,7 @@ interface OrderLineItem {
     itemName?: string;
     serviceType?: string;
     category?: string;
+    basePrice?: number;
   } | null;
 }
 
@@ -94,8 +95,7 @@ function parseItemChip(item: OrderLineItem) {
     item.service?.itemName ||
     item.service?.name ||
     'Garment';
-  const labelService =
-    notes.split('·')[1]?.trim() || svcName || '';
+  const labelService = notes.split('·')[1]?.trim() || svcName || '';
   const qty = Number(item.quantity) || 1;
   const unitPrice = Number(item.unitPrice ?? item.service?.basePrice ?? 0);
   const lineTotal = qty * unitPrice;
@@ -194,16 +194,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   }, [orders, statusFilter, searchQuery]);
 
   const handleAssignRack = async (order: OrderRecord, nextRack: string) => {
+    if (!nextRack) return;
     setBusyOrderId(order.id);
     try {
-      const updated = await apiFetch(`/api/v1/orders/${order.id}`, {
+      const updated = await apiFetch(`/api/v1/orders/${order.id}/ready`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          rackLocation: nextRack || null,
-          ...(nextRack && normalizeStatus(order.status) === 'IN_PROCESS'
-            ? { status: 'READY_FOR_PICKUP' }
-            : {}),
-        }),
+        body: JSON.stringify({ rackLocation: nextRack }),
       });
       const rec = updated?.order || updated;
       setOrders((prev) =>
@@ -250,12 +246,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
     setCompletingPickup(true);
     try {
-      const updated = await apiFetch(`/api/v1/orders/${checkoutOrder.id}`, {
+      const updated = await apiFetch(`/api/v1/orders/${checkoutOrder.id}/deliver`, {
         method: 'PATCH',
         body: JSON.stringify({
-          status: 'DELIVERED',
-          paidAmount: paid + extraPaid,
+          amountPaidNow: extraPaid,
           paymentMode: collectMode,
+          deliverNow: true,
         }),
       });
       const rec = updated?.order || updated;
@@ -284,7 +280,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-5">
-      {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
@@ -328,7 +323,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         </div>
       </div>
 
-      {/* Status Filter Pills */}
       <div className="flex flex-wrap items-center gap-2">
         {filterTabs.map((tab) => {
           const active = statusFilter === tab.key;
@@ -349,7 +343,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         })}
       </div>
 
-      {/* Orders List */}
       {loading ? (
         <div className="space-y-4">
           {[1, 2].map((n) => (
@@ -380,7 +373,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 key={order.id}
                 className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4"
               >
-                {/* Top Stage Stepper */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 text-xs font-semibold">
                   <div className="flex items-center gap-2 text-emerald-700">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -409,8 +401,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       isDelivered
                         ? 'text-emerald-700 font-bold'
                         : isCancelled
-                        ? 'text-rose-600'
-                        : 'text-slate-400'
+                          ? 'text-rose-600'
+                          : 'text-slate-400'
                     }`}
                   >
                     {isCancelled ? (
@@ -422,9 +414,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   </div>
                 </div>
 
-                {/* Middle & Bottom Row */}
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                  {/* Order Info + Garment Chips */}
                   <div className="space-y-3 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-extrabold text-slate-900 tabular-nums">
@@ -479,7 +469,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       </span>
                     </div>
 
-                    {/* Garment Chips */}
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       {(order.items || []).map((item) => {
                         const chip = parseItemChip(item);
@@ -506,7 +495,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Right Financials & Rack / Delivery Actions */}
                   <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 shrink-0 tabular-nums">
                     <div className="text-left sm:text-right space-y-0.5">
                       <p className="text-lg font-extrabold text-slate-900">₹{totalAmount}</p>
@@ -564,7 +552,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         </div>
       )}
 
-      {/* Collect Payment & Deliver Modal */}
       {checkoutOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5">

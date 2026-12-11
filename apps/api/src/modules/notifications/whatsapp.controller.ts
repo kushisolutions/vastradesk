@@ -66,7 +66,17 @@ export class WhatsappController {
           ? 'ORDER_READY'
           : 'ORDER_CREATED';
 
-    await this.whatsappWorker.sendOrderNotification(claims.tenantId, order.id, event);
-    return { queued: true, event, orderNumber: order.orderNumber };
+    const result = await this.whatsappWorker.sendOrderNotification(
+      claims.tenantId,
+      order.id,
+      event,
+    );
+    return {
+      queued: result.sent,
+      status: result.status,
+      errorMessage: result.errorMessage || null,
+      event,
+      orderNumber: order.orderNumber,
+    };
   }
 }

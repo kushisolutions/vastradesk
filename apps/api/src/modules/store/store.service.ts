@@ -9,6 +9,11 @@ export interface BulkRateInput {
   isVisibleInPos?: boolean;
 }
 
+export interface ServiceStateInput {
+  name: string;
+  isActive: boolean;
+}
+
 function toSlug(raw: string): string {
   const base = raw
     .trim()
@@ -22,47 +27,77 @@ function toSlug(raw: string): string {
 export class StoreService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async bulkUpsertRates(tenantId: string, rates: BulkRateInput[]) {
-    if (!Array.isArray(rates) || rates.length === 0) {
-      return { updated: 0 };
+  async bulkUpsertRates(
+    tenantId: string,
+    rates: BulkRateInput[],
+    serviceStates: ServiceStateInput[] = [],
+  ) {
+    const rateList = Array.isArray(rates) ? rates : [];
+    const stateList = Array.isArray(serviceStates) ? serviceStates : [];
+
+    if (rateList.length === 0 && stateList.length === 0) {
+      return { updated: 0, total: 0 };
     }
 
-    // 1. Pre-load existing lookup tables once to avoid N+1 round-trips
-    const existingCategories = await this.prisma.garmentCategory.findMany();
+    const [
+      existingCategories,
+      existingGarments,
+      existingServices,
+      existingRates,
+      existingLegacyServices,
+    ] = await Promise.all([
+      this.prisma.garmentCategory.findMany(),
+      this.prisma.garmentType.findMany(),
+      this.prisma.garmentService.findMany(),
+      this.prisma.storeServiceRate.findMany({ where: { tenantId } }),
+      this.prisma.service.findMany({ where: { tenantId } }),
+    ]);
+
     const categoryByName = new Map(
       existingCategories.map((c) => [c.name.trim().toLowerCase(), c]),
     );
-
-    const existingGarments = await this.prisma.garmentType.findMany();
     const garmentByCatAndName = new Map(
       existingGarments.map((g) => [`${g.categoryId}::${g.name.trim().toLowerCase()}`, g]),
     );
-
-    const existingServices = await this.prisma.garmentService.findMany();
     const serviceByName = new Map(
       existingServices.map((s) => [s.name.trim().toLowerCase(), s]),
     );
-
-    const existingRates = await this.prisma.storeServiceRate.findMany({
-      where: { tenantId },
-    });
     const rateByTuple = new Map(
       existingRates.map((r) => [`${r.categoryId}::${r.garmentTypeId}::${r.serviceId}`, r]),
     );
+    const legacyServiceByKey = new Map(
+      existingLegacyServices.map((s) => [
+        `${String(s.category || '').trim().toLowerCase()}::${String(s.itemName || '')
+          .replace(/^\[ARCHIVED\]\s*/i, '')
+          .trim()
+          .toLowerCase()}::${String(s.serviceType || '').trim().toLowerCase()}`,
+        s,
+      ]),
+    );
+
+    // Explicit service-level active map if provided
+    const explicitServiceActive = new Map<string, boolean>();
+    for (const st of stateList) {
+      const cleanName = String(st.name || '').trim();
+      if (!cleanName) continue;
+      explicitServiceActive.set(cleanName.toLowerCase(), Boolean(st.isActive));
+    }
 
     let processed = 0;
 
-    // 2. Upsert sequentially without a 5s interactive transaction timeout
-    for (const item of rates) {
+    for (const item of rateList) {
       const catName = String(item.categoryName || '').trim();
       const garmentName = String(item.garmentTypeName || '').trim();
       const serviceName = String(item.serviceName || '').trim();
       if (!catName || !garmentName || !serviceName) continue;
 
       const basePrice = Math.max(0, Number(item.basePrice) || 0);
-      const isVisibleInPos = item.isVisibleInPos !== false;
+      const svcKey = serviceName.toLowerCase();
+      const serviceAllowed = explicitServiceActive.has(svcKey)
+        ? explicitServiceActive.get(svcKey)!
+        : true;
+      const isVisibleInPos = item.isVisibleInPos !== false && serviceAllowed;
 
-      // Ensure Category
       const catKey = catName.toLowerCase();
       let category = categoryByName.get(catKey);
       if (!category) {
@@ -77,7 +112,6 @@ export class StoreService {
         categoryByName.set(catKey, category);
       }
 
-      // Ensure GarmentType
       const garmentKey = `${category.id}::${garmentName.toLowerCase()}`;
       let garment = garmentByCatAndName.get(garmentKey);
       if (!garment) {
@@ -93,8 +127,6 @@ export class StoreService {
         garmentByCatAndName.set(garmentKey, garment);
       }
 
-      // Ensure GarmentService
-      const svcKey = serviceName.toLowerCase();
       let service = serviceByName.get(svcKey);
       if (!service) {
         service = await this.prisma.garmentService.create({
@@ -108,7 +140,6 @@ export class StoreService {
         serviceByName.set(svcKey, service);
       }
 
-      // Update or Create StoreServiceRate only if new or changed
       const rateKey = `${category.id}::${garment.id}::${service.id}`;
       const existingRate = rateByTuple.get(rateKey);
 
@@ -137,8 +168,47 @@ export class StoreService {
         rateByTuple.set(rateKey, created);
         processed++;
       }
+
+      // Sync legacy Service row so OrdersController.createOrder can resolve items cleanly
+      const legacyKey = `${catKey}::${garmentName.toLowerCase()}::${svcKey}`;
+      const existingLegacy = legacyServiceByKey.get(legacyKey);
+      if (existingLegacy) {
+        await this.prisma.service.update({
+          where: { id: existingLegacy.id },
+          data: {
+            itemName: garmentName,
+            serviceType: serviceName,
+            category: catName,
+            basePrice,
+            isActive: isVisibleInPos,
+          },
+        });
+      } else if (isVisibleInPos) {
+        const createdLegacy = await this.prisma.service.create({
+          data: {
+            tenantId,
+            itemName: garmentName,
+            serviceType: serviceName,
+            category: catName,
+            basePrice,
+            isActive: true,
+          },
+        });
+        legacyServiceByKey.set(legacyKey, createdLegacy);
+      }
     }
 
-    return { updated: processed, total: rates.length };
+    // If any service was explicitly disabled in stateList, hide its StoreServiceRate rows in POS
+    for (const [svcKey, isActive] of explicitServiceActive.entries()) {
+      if (isActive) continue;
+      const svc = serviceByName.get(svcKey);
+      if (!svc) continue;
+      await this.prisma.storeServiceRate.updateMany({
+        where: { tenantId, serviceId: svc.id, isVisibleInPos: true },
+        data: { isVisibleInPos: false },
+      });
+    }
+
+    return { updated: processed, total: rateList.length };
   }
 }
