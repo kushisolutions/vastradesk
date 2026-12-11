@@ -387,6 +387,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                   <UpiQrCode
                     upiId={upiId}
                     payeeName={storeName || 'VastraDesk Store'}
+                    orderNumber="STORE-PREVIEW"
                     compact
                   />
                 </div>
@@ -540,7 +541,10 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                          Login Mobile: <strong className="text-slate-700 dark:text-slate-300">{member.phone}</strong>
+                          Login Mobile:{' '}
+                          <strong className="text-slate-700 dark:text-slate-300">
+                            {member.phone}
+                          </strong>
                         </p>
                       </div>
 
