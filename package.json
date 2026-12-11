@@ -8,7 +8,7 @@
     "build": "pnpm -r build"
   },
   "devDependencies": {
-    "prisma": "^8.0.0-rc.42"
+    "prisma": "^7.10.1"
   },
   "dependencies": {
     "@prisma/client": "^7.10.1"

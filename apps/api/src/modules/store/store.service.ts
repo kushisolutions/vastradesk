@@ -28,6 +28,13 @@ export interface SaveConfigurationInput {
   billingRules?: BillingRulesInput;
 }
 
+interface StoreServiceSettingRecord {
+  id: string;
+  tenantId: string;
+  serviceId: string;
+  isEnabled: boolean;
+}
+
 function toSlug(raw: string): string {
   const base = raw
     .trim()
@@ -41,10 +48,20 @@ function toSlug(raw: string): string {
 export class StoreService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private get storeServiceSettingDelegate() {
+    return (this.prisma as unknown as {
+      storeServiceSetting: {
+        findMany: (args: any) => Promise<StoreServiceSettingRecord[]>;
+        upsert: (args: any) => Promise<StoreServiceSettingRecord>;
+      };
+    }).storeServiceSetting;
+  }
+
   async setGarmentServiceActive(
     serviceId: string | undefined,
     name: string,
     isActive: boolean,
+    tenantId?: string,
   ) {
     const cleanName = String(name || '').trim();
     const target =
@@ -63,9 +80,41 @@ export class StoreService {
       return null;
     }
 
+    const nextEnabled = Boolean(isActive);
+
+    if (tenantId) {
+      await this.storeServiceSettingDelegate.upsert({
+        where: {
+          tenantId_serviceId: {
+            tenantId,
+            serviceId: target.id,
+          },
+        },
+        update: { isEnabled: nextEnabled },
+        create: {
+          tenantId,
+          serviceId: target.id,
+          isEnabled: nextEnabled,
+        },
+      });
+
+      if (!nextEnabled) {
+        await this.prisma.storeServiceRate.updateMany({
+          where: { tenantId, serviceId: target.id, isVisibleInPos: true },
+          data: { isVisibleInPos: false },
+        });
+      }
+
+      return {
+        ...target,
+        name: cleanName || target.name,
+        isActive: nextEnabled,
+      };
+    }
+
     return this.prisma.garmentService.update({
       where: { id: target.id },
-      data: { isActive: Boolean(isActive) },
+      data: { isActive: nextEnabled },
     });
   }
 
@@ -124,42 +173,55 @@ export class StoreService {
       existingGarments,
       existingServices,
       existingRates,
-      existingLegacyServices,
+      existingSettings,
     ] = await Promise.all([
       this.prisma.garmentCategory.findMany(),
       this.prisma.garmentType.findMany(),
       this.prisma.garmentService.findMany(),
       this.prisma.storeServiceRate.findMany({ where: { tenantId } }),
-      this.prisma.service.findMany({ where: { tenantId } }),
+      this.storeServiceSettingDelegate.findMany({ where: { tenantId } }),
     ]);
 
-    const categoryByName = new Map(
+    type CategoryRow = (typeof existingCategories)[number];
+    type GarmentRow = (typeof existingGarments)[number];
+    type ServiceRow = (typeof existingServices)[number];
+    type RateRow = (typeof existingRates)[number];
+
+    const categoryByName = new Map<string, CategoryRow>(
       existingCategories.map((c) => [c.name.trim().toLowerCase(), c]),
     );
-    const garmentByCatAndName = new Map(
+    const garmentByCatAndName = new Map<string, GarmentRow>(
       existingGarments.map((g) => [`${g.categoryId}::${g.name.trim().toLowerCase()}`, g]),
     );
-    const serviceByName = new Map(
+    const serviceByName = new Map<string, ServiceRow>(
       existingServices.map((s) => [s.name.trim().toLowerCase(), s]),
     );
-    const rateByTuple = new Map(
+    const serviceById = new Map<string, ServiceRow>(
+      existingServices.map((s) => [s.id, s]),
+    );
+    const rateByTuple = new Map<string, RateRow>(
       existingRates.map((r) => [`${r.categoryId}::${r.garmentTypeId}::${r.serviceId}`, r]),
     );
-    const legacyServiceByKey = new Map(
-      existingLegacyServices.map((s) => [
-        `${String(s.category || '').trim().toLowerCase()}::${String(s.itemName || '')
-          .replace(/^\[ARCHIVED\]\s*/i, '')
-          .trim()
-          .toLowerCase()}::${String(s.serviceType || '').trim().toLowerCase()}`,
-        s,
-      ]),
+    const settingsByServiceId = new Map<string, StoreServiceSettingRecord>(
+      existingSettings.map((st) => [st.serviceId, st]),
     );
 
     const explicitServiceActive = new Map<string, boolean>();
+    const serviceIdByKey = new Map<string, string>();
     for (const st of stateList) {
       const cleanName = String(st.name || '').trim();
-      if (!cleanName) continue;
-      explicitServiceActive.set(cleanName.toLowerCase(), Boolean(st.isActive));
+      const key = cleanName.toLowerCase();
+      if (cleanName) {
+        explicitServiceActive.set(key, Boolean(st.isActive));
+      }
+      if (st.id) {
+        const matchedById = serviceById.get(String(st.id));
+        if (matchedById) {
+          const matchedKey = matchedById.name.trim().toLowerCase();
+          explicitServiceActive.set(matchedKey, Boolean(st.isActive));
+          serviceIdByKey.set(matchedKey, matchedById.id);
+        }
+      }
     }
 
     let processed = 0;
@@ -208,18 +270,16 @@ export class StoreService {
 
       let service = serviceByName.get(svcKey);
       if (!service) {
-        const initialActive = explicitServiceActive.has(svcKey)
-          ? explicitServiceActive.get(svcKey)!
-          : true;
         service = await this.prisma.garmentService.create({
           data: {
             name: serviceName,
             slug: toSlug(serviceName),
             sortOrder: serviceByName.size + 1,
-            isActive: initialActive,
+            isActive: true,
           },
         });
         serviceByName.set(svcKey, service);
+        serviceById.set(service.id, service);
       }
 
       const rateKey = `${category.id}::${garment.id}::${service.id}`;
@@ -250,49 +310,35 @@ export class StoreService {
         rateByTuple.set(rateKey, created);
         processed++;
       }
-
-      const legacyKey = `${catKey}::${garmentName.toLowerCase()}::${svcKey}`;
-      const existingLegacy = legacyServiceByKey.get(legacyKey);
-      if (existingLegacy) {
-        await this.prisma.service.update({
-          where: { id: existingLegacy.id },
-          data: {
-            itemName: garmentName,
-            serviceType: serviceName,
-            category: catName,
-            basePrice,
-            isActive: isVisibleInPos,
-          },
-        });
-      } else if (isVisibleInPos) {
-        const createdLegacy = await this.prisma.service.create({
-          data: {
-            tenantId,
-            itemName: garmentName,
-            serviceType: serviceName,
-            category: catName,
-            basePrice,
-            isActive: true,
-          },
-        });
-        legacyServiceByKey.set(legacyKey, createdLegacy);
-      }
     }
 
-    for (const [svcKey, isActive] of explicitServiceActive.entries()) {
-      const svc = serviceByName.get(svcKey);
-      if (!svc) continue;
-      if (Boolean(svc.isActive) !== Boolean(isActive)) {
-        const updatedSvc = await this.prisma.garmentService.update({
-          where: { id: svc.id },
-          data: { isActive: Boolean(isActive) },
+    for (const [svcKey, isEnabled] of explicitServiceActive.entries()) {
+      const svcId = serviceIdByKey.get(svcKey) || serviceByName.get(svcKey)?.id;
+      if (!svcId) continue;
+
+      const existingSetting = settingsByServiceId.get(svcId);
+      if (!existingSetting || Boolean(existingSetting.isEnabled) !== Boolean(isEnabled)) {
+        const savedSetting = await this.storeServiceSettingDelegate.upsert({
+          where: {
+            tenantId_serviceId: {
+              tenantId,
+              serviceId: svcId,
+            },
+          },
+          update: { isEnabled: Boolean(isEnabled) },
+          create: {
+            tenantId,
+            serviceId: svcId,
+            isEnabled: Boolean(isEnabled),
+          },
         });
-        serviceByName.set(svcKey, updatedSvc);
+        settingsByServiceId.set(svcId, savedSetting);
         processed++;
       }
-      if (!isActive) {
+
+      if (!Boolean(isEnabled)) {
         await this.prisma.storeServiceRate.updateMany({
-          where: { tenantId, serviceId: svc.id, isVisibleInPos: true },
+          where: { tenantId, serviceId: svcId, isVisibleInPos: true },
           data: { isVisibleInPos: false },
         });
       }
