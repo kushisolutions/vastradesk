@@ -184,7 +184,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                   catMap.get(String(gt?.categoryId)) ||
                   String(gt?.category?.name || '').trim(),
               }))
-              .filter((gt) => Boolean(gt.name))
+              .filter((gt: CatalogGarmentTypeItem) => Boolean(gt.name))
           : [];
 
         const apiServices: Array<{ id: string; name: string; isActive: boolean }> =
@@ -195,7 +195,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                   name: String(s?.name || '').trim(),
                   isActive: s?.isActive !== false,
                 }))
-                .filter((s) => Boolean(s.name))
+                .filter((s: { id: string; name: string; isActive: boolean }) => Boolean(s.name))
             : [];
 
         const apiRates: PriceMappingRow[] = Array.isArray(res.rates)
@@ -215,14 +215,18 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         const derivedCats = Array.from(
           new Set([
             ...apiCats,
-            ...apiGarmentTypes.map((gt) => gt.categoryName).filter(Boolean),
-            ...apiRates.map((r) => r.categoryName).filter(Boolean),
+            ...apiGarmentTypes
+              .map((gt: CatalogGarmentTypeItem) => gt.categoryName)
+              .filter((catName: string) => Boolean(catName)),
+            ...apiRates
+              .map((r: PriceMappingRow) => r.categoryName)
+              .filter((catName: string) => Boolean(catName)),
           ]),
         );
 
         // Map Store Services directly from service.isActive state
         const derivedServicesMap = new Map<string, StoreServiceItem>();
-        apiServices.forEach((s) => {
+        apiServices.forEach((s: { id: string; name: string; isActive: boolean }) => {
           derivedServicesMap.set(s.name.toLowerCase(), {
             id: s.id,
             name: s.name,
@@ -230,7 +234,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           });
         });
 
-        apiRates.forEach((r) => {
+        apiRates.forEach((r: PriceMappingRow) => {
           if (!r.serviceName) return;
           const key = r.serviceName.toLowerCase();
           if (!derivedServicesMap.has(key)) {
