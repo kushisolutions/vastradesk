@@ -15,7 +15,12 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
-import { StoreService, BulkRateInput } from './store.service';
+import {
+  StoreService,
+  BulkRateInput,
+  ServiceStateInput,
+  BillingRulesInput,
+} from './store.service';
 
 function toSlug(raw: string): string {
   const base = raw
@@ -148,17 +153,135 @@ export class StoreController {
     return this.updateStoreProfile(req, authHeader, body);
   }
 
+  @Post('configuration')
+  async saveConfiguration(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Body()
+    body: {
+      serviceStates?: ServiceStateInput[];
+      rates?: BulkRateInput[];
+      billingRules?: BillingRulesInput;
+    },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Store Owners can update store configuration.');
+    }
+
+    const result = await this.storeService.saveConfiguration(claims.tenantId, {
+      serviceStates: body?.serviceStates || [],
+      rates: body?.rates || [],
+      billingRules: body?.billingRules,
+    });
+
+    return {
+      ...result,
+      billingRules: result.tenant ? this.serializeStoreProfile(result.tenant) : undefined,
+    };
+  }
+
   @Post('rates/bulk')
   async bulkUpsertRates(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
-    @Body() body: { rates?: BulkRateInput[] },
+    @Body() body: { rates?: BulkRateInput[]; serviceStates?: ServiceStateInput[] },
   ) {
     const claims = verifyRequestSession(req, authHeader);
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Only Store Owners can update store rate cards.');
     }
-    return this.storeService.bulkUpsertRates(claims.tenantId, body?.rates || []);
+    return this.storeService.bulkUpsertRates(
+      claims.tenantId,
+      body?.rates || [],
+      body?.serviceStates || [],
+    );
+  }
+
+  @Get('services-catalog')
+  async getServicesCatalog(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+  ) {
+    verifyRequestSession(req, authHeader);
+    return this.prisma.garmentService.findMany({
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        sortOrder: true,
+        isActive: true,
+      },
+      orderBy: { sortOrder: 'asc' },
+    });
+  }
+
+  @Get('rates')
+  async getStoreRatesSection(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const storeRates = await this.prisma.storeServiceRate.findMany({
+      where: { tenantId: claims.tenantId },
+      select: {
+        id: true,
+        tenantId: true,
+        categoryId: true,
+        garmentTypeId: true,
+        serviceId: true,
+        basePrice: true,
+        isVisibleInPos: true,
+        category: { select: { name: true } },
+        garmentType: { select: { name: true, defaultTurnaroundDays: true } },
+        service: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    return storeRates.map((r) => ({
+      id: r.id,
+      tenantId: r.tenantId,
+      categoryId: r.categoryId,
+      categoryName: r.category?.name || '',
+      garmentTypeId: r.garmentTypeId,
+      garmentTypeName: r.garmentType?.name || '',
+      defaultTurnaroundDays: r.garmentType?.defaultTurnaroundDays ?? 2,
+      serviceId: r.serviceId,
+      serviceName: r.service?.name || '',
+      basePrice: Number(r.basePrice ?? 0),
+      isVisibleInPos: Boolean(r.isVisibleInPos),
+    }));
+  }
+
+  @Get('catalog-meta')
+  async getCatalogMeta(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+  ) {
+    verifyRequestSession(req, authHeader);
+    const [categories, garmentTypes] = await Promise.all([
+      this.prisma.garmentCategory.findMany({
+        where: { isActive: true },
+        select: { id: true, name: true, slug: true, sortOrder: true, isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      this.prisma.garmentType.findMany({
+        where: { isActive: true },
+        select: {
+          id: true,
+          categoryId: true,
+          name: true,
+          slug: true,
+          sortOrder: true,
+          defaultTurnaroundDays: true,
+          isActive: true,
+        },
+        orderBy: { sortOrder: 'asc' },
+      }),
+    ]);
+
+    return { categories, garmentTypes };
   }
 
   @Get('catalog-hierarchy')
@@ -167,37 +290,51 @@ export class StoreController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const categories = await this.prisma.garmentCategory.findMany({
-      where: { isActive: true },
-      orderBy: { sortOrder: 'asc' },
-    });
-    const garmentTypes = await this.prisma.garmentType.findMany({
-      where: { isActive: true },
-      orderBy: { sortOrder: 'asc' },
-    });
-    const services = await this.prisma.garmentService.findMany({
-      where: { isActive: true },
-      orderBy: { sortOrder: 'asc' },
-    });
-    const storeRates = await this.prisma.storeServiceRate.findMany({
-      where: { tenantId: claims.tenantId },
-      include: { category: true, garmentType: true, service: true },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    const visibleServiceIds = new Set(
-      storeRates.filter((r) => r.isVisibleInPos).map((r) => r.serviceId),
-    );
-
-    const activePosServices =
-      storeRates.length > 0
-        ? services.filter((s) => visibleServiceIds.has(s.id))
-        : services;
+    const [categories, garmentTypes, services, storeRates] = await Promise.all([
+      this.prisma.garmentCategory.findMany({
+        where: { isActive: true },
+        select: { id: true, name: true, slug: true, sortOrder: true, isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      this.prisma.garmentType.findMany({
+        where: { isActive: true },
+        select: {
+          id: true,
+          categoryId: true,
+          name: true,
+          slug: true,
+          sortOrder: true,
+          defaultTurnaroundDays: true,
+          isActive: true,
+        },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      this.prisma.garmentService.findMany({
+        select: { id: true, name: true, slug: true, sortOrder: true, isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      this.prisma.storeServiceRate.findMany({
+        where: { tenantId: claims.tenantId },
+        select: {
+          id: true,
+          tenantId: true,
+          categoryId: true,
+          garmentTypeId: true,
+          serviceId: true,
+          basePrice: true,
+          isVisibleInPos: true,
+          category: { select: { name: true } },
+          garmentType: { select: { name: true, defaultTurnaroundDays: true } },
+          service: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
 
     return {
       categories,
       garmentTypes,
-      services: activePosServices,
+      services,
       rates: storeRates.map((r) => ({
         id: r.id,
         tenantId: r.tenantId,
@@ -275,6 +412,25 @@ export class StoreController {
     };
   }
 
+  @Patch('services/toggle')
+  async toggleServiceState(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Body() body: { id?: string; name?: string; isActive?: boolean },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Store Owners can update store services.');
+    }
+    const updated = await this.storeService.setGarmentServiceActive(
+      body?.id,
+      body?.name || '',
+      Boolean(body?.isActive),
+    );
+    if (!updated) throw new NotFoundException('Garment service not found.');
+    return updated;
+  }
+
   @Patch('services/:id')
   async updateService(
     @Req() req: any,
@@ -291,6 +447,24 @@ export class StoreController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+
+    const garmentSvc = await this.prisma.garmentService.findUnique({ where: { id } });
+    if (garmentSvc) {
+      if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+        throw new ForbiddenException('Only Store Owners can update store services.');
+      }
+      const patch: any = {};
+      const nextName = (body.name || body.itemName || body.serviceType || '').trim();
+      if (nextName) {
+        patch.name = nextName;
+        patch.slug = toSlug(nextName);
+      }
+      if (body.isActive !== undefined) {
+        patch.isActive = Boolean(body.isActive);
+      }
+      return this.prisma.garmentService.update({ where: { id }, data: patch });
+    }
+
     const existing = await this.prisma.service.findFirst({
       where: { id, tenantId: claims.tenantId },
     });

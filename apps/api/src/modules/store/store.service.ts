@@ -10,8 +10,22 @@ export interface BulkRateInput {
 }
 
 export interface ServiceStateInput {
+  id?: string;
   name: string;
   isActive: boolean;
+}
+
+export interface BillingRulesInput {
+  expressFee?: number;
+  gstEnabled?: boolean;
+  gstRate?: number;
+  gstInclusive?: boolean;
+}
+
+export interface SaveConfigurationInput {
+  serviceStates?: ServiceStateInput[];
+  rates?: BulkRateInput[];
+  billingRules?: BillingRulesInput;
 }
 
 function toSlug(raw: string): string {
@@ -26,6 +40,72 @@ function toSlug(raw: string): string {
 @Injectable()
 export class StoreService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async setGarmentServiceActive(
+    serviceId: string | undefined,
+    name: string,
+    isActive: boolean,
+  ) {
+    const cleanName = String(name || '').trim();
+    const target =
+      (serviceId
+        ? await this.prisma.garmentService
+            .findUnique({ where: { id: serviceId } })
+            .catch(() => null)
+        : null) ||
+      (cleanName
+        ? await this.prisma.garmentService.findFirst({
+            where: { name: { equals: cleanName, mode: 'insensitive' } },
+          })
+        : null);
+
+    if (!target) {
+      return null;
+    }
+
+    return this.prisma.garmentService.update({
+      where: { id: target.id },
+      data: { isActive: Boolean(isActive) },
+    });
+  }
+
+  async saveConfiguration(tenantId: string, input: SaveConfigurationInput) {
+    const rateResult = await this.bulkUpsertRates(
+      tenantId,
+      input?.rates || [],
+      input?.serviceStates || [],
+    );
+
+    let updatedTenant: any = null;
+    if (input?.billingRules) {
+      const rules = input.billingRules;
+      const patch: Record<string, any> = {};
+      if (rules.expressFee !== undefined && !Number.isNaN(Number(rules.expressFee))) {
+        patch.expressFee = Math.max(0, Number(rules.expressFee));
+      }
+      if (rules.gstEnabled !== undefined) {
+        patch.gstEnabled = Boolean(rules.gstEnabled);
+      }
+      if (rules.gstRate !== undefined && !Number.isNaN(Number(rules.gstRate))) {
+        patch.gstRate = Math.min(28, Math.max(0, Number(rules.gstRate)));
+      }
+      if (rules.gstInclusive !== undefined) {
+        patch.gstInclusive = Boolean(rules.gstInclusive);
+      }
+
+      if (Object.keys(patch).length > 0) {
+        updatedTenant = await this.prisma.tenant.update({
+          where: { id: tenantId },
+          data: patch,
+        });
+      }
+    }
+
+    return {
+      ...rateResult,
+      tenant: updatedTenant,
+    };
+  }
 
   async bulkUpsertRates(
     tenantId: string,
@@ -75,7 +155,6 @@ export class StoreService {
       ]),
     );
 
-    // Explicit service-level active map if provided
     const explicitServiceActive = new Map<string, boolean>();
     for (const st of stateList) {
       const cleanName = String(st.name || '').trim();
@@ -129,12 +208,15 @@ export class StoreService {
 
       let service = serviceByName.get(svcKey);
       if (!service) {
+        const initialActive = explicitServiceActive.has(svcKey)
+          ? explicitServiceActive.get(svcKey)!
+          : true;
         service = await this.prisma.garmentService.create({
           data: {
             name: serviceName,
             slug: toSlug(serviceName),
             sortOrder: serviceByName.size + 1,
-            isActive: true,
+            isActive: initialActive,
           },
         });
         serviceByName.set(svcKey, service);
@@ -169,7 +251,6 @@ export class StoreService {
         processed++;
       }
 
-      // Sync legacy Service row so OrdersController.createOrder can resolve items cleanly
       const legacyKey = `${catKey}::${garmentName.toLowerCase()}::${svcKey}`;
       const existingLegacy = legacyServiceByKey.get(legacyKey);
       if (existingLegacy) {
@@ -198,15 +279,23 @@ export class StoreService {
       }
     }
 
-    // If any service was explicitly disabled in stateList, hide its StoreServiceRate rows in POS
     for (const [svcKey, isActive] of explicitServiceActive.entries()) {
-      if (isActive) continue;
       const svc = serviceByName.get(svcKey);
       if (!svc) continue;
-      await this.prisma.storeServiceRate.updateMany({
-        where: { tenantId, serviceId: svc.id, isVisibleInPos: true },
-        data: { isVisibleInPos: false },
-      });
+      if (Boolean(svc.isActive) !== Boolean(isActive)) {
+        const updatedSvc = await this.prisma.garmentService.update({
+          where: { id: svc.id },
+          data: { isActive: Boolean(isActive) },
+        });
+        serviceByName.set(svcKey, updatedSvc);
+        processed++;
+      }
+      if (!isActive) {
+        await this.prisma.storeServiceRate.updateMany({
+          where: { tenantId, serviceId: svc.id, isVisibleInPos: true },
+          data: { isVisibleInPos: false },
+        });
+      }
     }
 
     return { updated: processed, total: rateList.length };

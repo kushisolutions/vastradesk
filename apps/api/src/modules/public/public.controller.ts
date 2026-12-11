@@ -31,6 +31,8 @@ export class PublicController {
         publicToken: order.publicToken,
         status: order.status,
         rackLocation: order.rackLocation,
+        expressFee: Number((order as any).expressFee || 0),
+        gstAmount: Number((order as any).gstAmount || 0),
         totalAmount: Number(order.totalAmount),
         paidAmount: Number(order.paidAmount),
         paymentStatus: order.paymentStatus,

@@ -6,6 +6,7 @@ import {
   Phone,
   Loader2,
   Printer,
+  Zap,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { OrderStepper } from '../components/OrderStepper';
@@ -63,9 +64,30 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
   }
 
   const { order, customer, tenant, items } = data;
+  const safeItems = Array.isArray(items) ? items : [];
+  const itemsSubtotal = safeItems.reduce((sum: number, item: any) => {
+    const qty = Number(item.quantity || 1);
+    const unit = Number(item.unitPrice || 0);
+    const lineVal =
+      Number(item.lineTotal || 0) > 0 ? Number(item.lineTotal) : qty * unit;
+    return sum + (Number.isNaN(lineVal) ? 0 : lineVal);
+  }, 0);
+
   const dueAmount = Math.max(0, Number(order.totalAmount || 0) - Number(order.paidAmount || 0));
-  const expressFee = Number(order.expressFee || 0);
+  const rawExpressFee = Number(order.expressFee || 0);
   const gstAmount = Number(order.gstAmount || 0);
+  const computedGap = Math.max(
+    0,
+    Number((Number(order.totalAmount || 0) - itemsSubtotal - gstAmount).toFixed(2)),
+  );
+  const expressFee =
+    rawExpressFee > 0
+      ? rawExpressFee
+      : Boolean(order.expressDelivery)
+        ? computedGap
+        : 0;
+  const isExpressOrder = Boolean(order.expressDelivery) || expressFee > 0;
+
   const photos: Array<{ url: string; note?: string }> = Array.isArray(order.garmentPhotos)
     ? order.garmentPhotos
     : [];
@@ -123,10 +145,18 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
               </div>
             </div>
 
-            <div className="text-right tabular-nums">
-              <p className="text-base font-semibold text-indigo-600 dark:text-indigo-400">
-                {order.orderNumber}
-              </p>
+            <div className="text-right tabular-nums space-y-1">
+              <div className="flex items-center justify-end gap-1.5">
+                {isExpressOrder && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
+                    <Zap className="w-3 h-3" />
+                    Express Delivery
+                  </span>
+                )}
+                <p className="text-base font-semibold text-indigo-600 dark:text-indigo-400">
+                  {order.orderNumber}
+                </p>
+              </div>
               <p className="text-xs text-slate-500">
                 Expected Date of Delivery:{' '}
                 <strong className="font-medium text-slate-700 dark:text-slate-300">
@@ -146,12 +176,16 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
             </p>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {items.map((item: any) => {
+              {safeItems.map((item: any) => {
                 const garmentName = (
                   item.service?.itemName ||
                   item.service?.name ||
                   'Garment'
                 ).replace(/^\[ARCHIVED\]\s*/, '');
+                const lineAmount =
+                  Number(item.lineTotal || 0) > 0
+                    ? Number(item.lineTotal)
+                    : Number(item.quantity || 1) * Number(item.unitPrice || 0);
                 return (
                   <div key={item.id} className="py-3 flex items-center justify-between gap-3">
                     <div>
@@ -163,7 +197,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                       </p>
                     </div>
                     <p className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
-                      ₹{item.lineTotal}
+                      ₹{lineAmount}
                     </p>
                   </div>
                 );
@@ -194,9 +228,9 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
           )}
 
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 space-y-2 text-sm tabular-nums">
-            {expressFee > 0 && (
+            {isExpressOrder && (
               <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                <span>Express Service Fee</span>
+                <span>Express Delivery Fee</span>
                 <span className="font-medium text-amber-600">+₹{expressFee}</span>
               </div>
             )}

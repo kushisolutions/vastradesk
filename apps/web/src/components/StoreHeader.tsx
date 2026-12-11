@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Receipt,
+  ReceiptText,
   ClipboardList,
   Tag,
   BarChart3,
@@ -21,6 +21,8 @@ interface StoreHeaderProps {
   activeRoute: PortalRoute;
   onNavigate: (route: PortalRoute) => void;
   onProfileAction?: (action: ProfileMenuAction) => void;
+  storeName?: string;
+  storeId?: string;
   staffName?: string;
   storeCode?: string;
   isOnline?: boolean;
@@ -34,7 +36,7 @@ const NAV_TABS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'pos', label: 'Counter Billing', icon: Receipt },
+  { id: 'pos', label: 'Counter Billing', icon: ReceiptText },
   { id: 'orders', label: 'Orders & Racks', icon: ClipboardList },
   { id: 'pricing', label: 'Services & Pricing', icon: Tag },
   { id: 'reports', label: 'Reports & Insights', icon: BarChart3 },
@@ -44,7 +46,8 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
   activeRoute,
   onNavigate,
   onProfileAction,
-  staffName,
+  storeName,
+  storeId,
   storeCode,
   isOnline = true,
   userName = 'Account',
@@ -86,45 +89,51 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
     .slice(0, 2)
     .toUpperCase();
 
-  const statusMeta = [isOnline ? 'Online' : 'Offline', staffName, storeCode]
-    .filter(Boolean)
-    .join(' · ');
+  const resolvedStoreName = (storeName || storeCode || 'Store').trim();
+  const resolvedStoreId = (storeId || storeCode || '').trim();
 
   return (
     <header className="sticky top-0 z-40 w-full bg-white border-b border-slate-200/80 text-slate-900">
       <div className="w-full px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        {/* Left: VastraDesk Brand + Status Pill */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Left: Store Name, Store ID Pill (with left status dot) & powered by VastraDesk */}
+        <div className="flex items-center gap-3 shrink-0 min-w-0">
           {faviconFailed ? (
-            <div className="w-9 h-9 rounded-xl bg-[#4F46E5] text-white flex items-center justify-center shadow-xs">
+            <div className="w-9 h-9 rounded-xl bg-[#4F46E5] text-white flex items-center justify-center shadow-xs shrink-0">
               <Shirt className="w-4 h-4" />
             </div>
           ) : (
             <img
               src="/favicon.svg"
-              alt="VastraDesk"
+              alt={resolvedStoreName}
               onError={() => setFaviconFailed(true)}
               className="w-9 h-9 rounded-xl object-contain shrink-0"
             />
           )}
-          <div className="leading-tight">
-            <span className="text-[15px] font-extrabold text-slate-900 tracking-tight block">
-              VastraDesk
-            </span>
-            <span className="text-[11px] text-slate-400 font-medium block">
-              by Kushvi Technologies
+
+          <div className="flex flex-col justify-center space-y-1 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[15px] font-extrabold text-slate-900 tracking-tight leading-none truncate">
+                {resolvedStoreName}
+              </span>
+              {resolvedStoreId && (
+                <span
+                  title={isOnline ? 'Store Online' : 'Store Offline'}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-700 text-[10px] font-bold tracking-wide leading-none shrink-0 tabular-nums"
+                >
+                  <span
+                    aria-label={isOnline ? 'Store Online' : 'Store Offline'}
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      isOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span>{resolvedStoreId}</span>
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-400 font-medium leading-none">
+              powered by VastraDesk
             </span>
           </div>
-          {statusMeta && (
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 text-[11px] font-semibold whitespace-nowrap ml-1">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  isOnline ? 'bg-emerald-500' : 'bg-slate-400'
-                }`}
-              />
-              {statusMeta}
-            </span>
-          )}
         </div>
 
         {/* Right: Horizontal Navigation + Interactive Profile Dropdown */}
@@ -192,7 +201,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
                   <p className="text-xs font-extrabold text-slate-900 truncate">{userName}</p>
                   <p className="text-[11px] text-slate-500 truncate">
                     {isStoreOwner ? 'Store Owner' : 'Counter Staff'}
-                    {storeCode ? ` · ${storeCode}` : ''}
+                    {resolvedStoreId ? ` · ${resolvedStoreId}` : ''}
                   </p>
                 </div>
 
