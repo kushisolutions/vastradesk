@@ -10,13 +10,62 @@ export interface CreateOrderDto {
   idempotencyKey?: string;
   advancePaid?: number;
   advanceMode?: 'CASH' | 'UPI';
+  expressDelivery?: boolean;
+  expressFee?: number;
   items: {
     serviceId: string;
     quantity: number;
+    unitPrice?: number;
     damagePhotoUrl?: string;
     itemNotes?: string;
   }[];
 }
+
+const ORDER_WITH_RELATIONS_SELECT = {
+  id: true,
+  tenantId: true,
+  customerId: true,
+  orderNumber: true,
+  publicToken: true,
+  status: true,
+  rackLocation: true,
+  expressFee: true,
+  gstAmount: true,
+  totalAmount: true,
+  paidAmount: true,
+  paymentStatus: true,
+  paymentMode: true,
+  expectedDeliveryAt: true,
+  deliveredAt: true,
+  createdAt: true,
+  customer: {
+    select: {
+      id: true,
+      name: true,
+      phone: true,
+    },
+  },
+  items: {
+    select: {
+      id: true,
+      serviceId: true,
+      quantity: true,
+      unitPrice: true,
+      tagCode: true,
+      damagePhotoUrl: true,
+      itemNotes: true,
+      service: {
+        select: {
+          id: true,
+          itemName: true,
+          serviceType: true,
+          category: true,
+          basePrice: true,
+        },
+      },
+    },
+  },
+} as const;
 
 @Injectable()
 export class OrdersService {
@@ -40,7 +89,7 @@ export class OrdersService {
             }
           : {}),
       },
-      include: { customer: true, items: { include: { service: true } } },
+      select: ORDER_WITH_RELATIONS_SELECT,
       orderBy: { createdAt: 'desc' },
       take: 150,
     });
@@ -55,6 +104,11 @@ export class OrdersService {
           { name: { contains: phoneQuery, mode: 'insensitive' } },
         ],
       },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+      },
       take: 10,
     });
   }
@@ -63,19 +117,38 @@ export class OrdersService {
     if (dto.idempotencyKey) {
       const existing = await this.prisma.order.findUnique({
         where: { idempotencyKey: dto.idempotencyKey },
-        include: { items: { include: { service: true } }, customer: true },
+        select: ORDER_WITH_RELATIONS_SELECT,
       });
       if (existing) return existing;
     }
 
-    const serviceIds = dto.items.map((i) => i.serviceId);
-    const services = await this.prisma.service.findMany({
-      where: { tenantId, id: { in: serviceIds }, isActive: true },
-    });
-    const priceMap = new Map(services.map((s) => [s.id, Number(s.basePrice)]));
+    const serviceIds = Array.from(
+      new Set((dto.items || []).map((i) => i.serviceId).filter(Boolean)),
+    );
 
-    if (priceMap.size !== new Set(serviceIds).size) {
-      throw new BadRequestException('One or more selected services are invalid.');
+    const [legacyServices, storeRates] = await Promise.all([
+      this.prisma.service.findMany({
+        where: { tenantId, id: { in: serviceIds }, isActive: true },
+      }),
+      this.prisma.storeServiceRate.findMany({
+        where: { tenantId, id: { in: serviceIds } },
+        select: {
+          id: true,
+          basePrice: true,
+          category: { select: { name: true } },
+          garmentType: { select: { name: true } },
+          service: { select: { name: true } },
+        },
+      }),
+    ]);
+
+    const legacyMap = new Map(legacyServices.map((s) => [s.id, s]));
+    const rateMap = new Map(storeRates.map((r) => [r.id, r]));
+
+    for (const id of serviceIds) {
+      if (!legacyMap.has(id) && !rateMap.has(id)) {
+        throw new BadRequestException('One or more selected services are invalid.');
+      }
     }
 
     const { order, storeName } = await this.prisma.$transaction(async (tx) => {
@@ -94,15 +167,50 @@ export class OrdersService {
       const orderNumber = `${tenant.storeCode}-${String(tenant.lastOrderSeq).padStart(4, '0')}`;
       const publicToken = randomBytes(12).toString('hex');
 
+      const resolvedServiceIds = new Map<string, { id: string; price: number }>();
+      for (const reqId of serviceIds) {
+        const leg = legacyMap.get(reqId);
+        if (leg) {
+          resolvedServiceIds.set(reqId, { id: leg.id, price: Number(leg.basePrice) });
+          continue;
+        }
+        const rateRow = rateMap.get(reqId)!;
+        const garmentName = rateRow.garmentType?.name || 'Garment';
+        const serviceName = rateRow.service?.name || 'Dry Clean';
+        const categoryName = rateRow.category?.name || 'General';
+        const ratePrice = Number(rateRow.basePrice ?? 0);
+
+        let svc = await tx.service.findFirst({
+          where: { tenantId, itemName: garmentName, serviceType: serviceName },
+        });
+        if (!svc) {
+          svc = await tx.service.create({
+            data: {
+              tenantId,
+              itemName: garmentName,
+              serviceType: serviceName,
+              category: categoryName,
+              basePrice: ratePrice,
+              isActive: true,
+            },
+          });
+        }
+        resolvedServiceIds.set(reqId, { id: svc.id, price: ratePrice });
+      }
+
       const totalPieces = dto.items.reduce((sum, i) => sum + i.quantity, 0);
       let pieceIndex = 0;
 
       const orderItemsData = dto.items.map((item) => {
-        const unitPrice = priceMap.get(item.serviceId)!;
+        const resolved = resolvedServiceIds.get(item.serviceId)!;
+        const unitPrice =
+          item.unitPrice !== undefined && !Number.isNaN(Number(item.unitPrice))
+            ? Math.max(0, Number(item.unitPrice))
+            : resolved.price;
         pieceIndex += item.quantity;
         return {
           tenantId,
-          serviceId: item.serviceId,
+          serviceId: resolved.id,
           quantity: item.quantity,
           unitPrice,
           tagCode: `${pieceIndex}/${totalPieces}`,
@@ -130,7 +238,7 @@ export class OrdersService {
           expectedDeliveryAt: new Date(dto.expectedDeliveryAt),
           items: { create: orderItemsData },
         },
-        include: { items: { include: { service: true } }, customer: true },
+        select: ORDER_WITH_RELATIONS_SELECT,
       });
 
       return { order: created, storeName: tenant.name };
@@ -154,7 +262,10 @@ export class OrdersService {
     const order = await this.prisma.order.update({
       where: { id: orderId, tenantId },
       data: { status: 'READY', rackLocation },
-      include: { customer: true, tenant: true, items: { include: { service: true } } },
+      select: {
+        ...ORDER_WITH_RELATIONS_SELECT,
+        tenant: { select: { name: true } },
+      },
     });
 
     const dueAmount = Math.max(0, Number(order.totalAmount) - Number(order.paidAmount));
@@ -180,7 +291,10 @@ export class OrdersService {
     amountPaidNow: number,
     deliverNow = true,
   ) {
-    const existing = await this.prisma.order.findFirst({ where: { id: orderId, tenantId } });
+    const existing = await this.prisma.order.findFirst({
+      where: { id: orderId, tenantId },
+      select: { id: true, totalAmount: true, paidAmount: true, status: true, deliveredAt: true },
+    });
     if (!existing) throw new BadRequestException('Order not found');
 
     const newPaid = Math.min(
@@ -199,7 +313,10 @@ export class OrdersService {
         paymentStatus,
         paymentMode,
       },
-      include: { customer: true, tenant: true, items: { include: { service: true } } },
+      select: {
+        ...ORDER_WITH_RELATIONS_SELECT,
+        tenant: { select: { name: true } },
+      },
     });
 
     if (deliverNow) {
@@ -222,7 +339,7 @@ export class OrdersService {
     return this.prisma.order.update({
       where: { id: orderId, tenantId },
       data: { status: 'CANCELLED' },
-      include: { customer: true, items: { include: { service: true } } },
+      select: ORDER_WITH_RELATIONS_SELECT,
     });
   }
 }

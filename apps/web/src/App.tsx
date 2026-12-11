@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   StoreHeader,
   PortalRoute,
@@ -45,6 +45,37 @@ const DEFAULT_TENANT: TenantSettings = {
   gstInclusive: true,
 };
 
+const VALID_STATUS_FILTERS: OrderStatusFilter[] = [
+  'ALL_ACTIVE',
+  'IN_PROCESS',
+  'READY_FOR_PICKUP',
+  'DELIVERED',
+  'CANCELLED',
+];
+
+function pathToPortalRoute(pathname: string): PortalRoute {
+  const clean = (pathname || '/').replace(/\/+$/, '') || '/';
+  if (clean === '/orders') return 'orders';
+  if (clean === '/pricing') return 'pricing';
+  if (clean === '/reports') return 'reports';
+  return 'pos';
+}
+
+function portalRouteToPath(route: PortalRoute): string {
+  if (route === 'orders') return '/orders';
+  if (route === 'pricing') return '/pricing';
+  if (route === 'reports') return '/reports';
+  return '/';
+}
+
+function searchToStatusFilter(search: string): OrderStatusFilter | null {
+  if (!search) return null;
+  const raw = new URLSearchParams(search).get('status')?.toUpperCase() as
+    | OrderStatusFilter
+    | undefined;
+  return raw && VALID_STATUS_FILTERS.includes(raw) ? raw : null;
+}
+
 export function App() {
   const { dark, toggleTheme } = useTheme();
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
@@ -53,24 +84,63 @@ export function App() {
   const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [tenant, setTenant] = useState<TenantSettings>(DEFAULT_TENANT);
 
-  const [activeRoute, setActiveRoute] = useState<PortalRoute>('pos');
-  const [ordersFilter, setOrdersFilter] = useState<OrderStatusFilter>('ALL_ACTIVE');
+  const [activeRoute, setActiveRoute] = useState<PortalRoute>(() =>
+    pathToPortalRoute(window.location.pathname),
+  );
+  const [ordersFilter, setOrdersFilter] = useState<OrderStatusFilter>(
+    () => searchToStatusFilter(window.location.search) || 'ALL_ACTIVE',
+  );
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('profile');
 
-  const navigatePath = (nextPath: string) => {
-    const [targetPathname, targetHash] = nextPath.split('#');
-    const normalizedPath = targetPathname || '/';
-    const fullUrl = targetHash ? `${normalizedPath}#${targetHash}` : normalizedPath;
+  const navigatePath = useCallback((nextPath: string) => {
+    const [pathAndQuery, targetHash] = nextPath.split('#');
+    const [rawPathname, rawSearch] = (pathAndQuery || '/').split('?');
+    const normalizedPath = rawPathname || '/';
+    const queryString = rawSearch ? `?${rawSearch}` : '';
+    const fullUrl = `${normalizedPath}${queryString}${targetHash ? `#${targetHash}` : ''}`;
 
-    if (window.location.pathname + window.location.hash !== fullUrl) {
+    const currentFull =
+      window.location.pathname + window.location.search + window.location.hash;
+    if (currentFull !== fullUrl) {
       window.history.pushState({}, '', fullUrl);
     }
+
     setPathname(normalizedPath);
-  };
+    setActiveRoute(pathToPortalRoute(normalizedPath));
+
+    const parsedFilter = searchToStatusFilter(queryString);
+    if (parsedFilter) {
+      setOrdersFilter(parsedFilter);
+    }
+  }, []);
+
+  const navigatePortalRoute = useCallback(
+    (route: PortalRoute, nextOrderFilter?: OrderStatusFilter) => {
+      if (nextOrderFilter) {
+        setOrdersFilter(nextOrderFilter);
+      }
+      setActiveRoute(route);
+      const basePath = portalRouteToPath(route);
+      const query =
+        route === 'orders' && nextOrderFilter && nextOrderFilter !== 'ALL_ACTIVE'
+          ? `?status=${nextOrderFilter}`
+          : '';
+      navigatePath(`${basePath}${query}`);
+    },
+    [navigatePath],
+  );
 
   useEffect(() => {
-    const onPopState = () => setPathname(window.location.pathname);
+    const onPopState = () => {
+      const nextPathname = window.location.pathname;
+      setPathname(nextPathname);
+      setActiveRoute(pathToPortalRoute(nextPathname));
+      const parsedFilter = searchToStatusFilter(window.location.search);
+      if (parsedFilter) {
+        setOrdersFilter(parsedFilter);
+      }
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -129,7 +199,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [navigatePath]);
 
   const handleProfileMenuAction = async (action: ProfileMenuAction) => {
     if (action === 'logout') {
@@ -205,7 +275,7 @@ export function App() {
             });
             if (res?.user) setCurrentUser(res.user);
             if (res?.tenant) setTenant((prev) => ({ ...prev, ...res.tenant }));
-            setActiveRoute('pos');
+            navigatePortalRoute('pos');
           }}
           onLogout={() => handleProfileMenuAction('logout')}
         />
@@ -222,25 +292,24 @@ export function App() {
       <ToastContainer />
 
       <StoreHeader
-        activeRoute={activeRoute}
-        onNavigate={setActiveRoute}
-        onProfileAction={handleProfileMenuAction}
-        staffName={currentUser.name}
-        storeCode={tenant.storeCode}
-        isOnline={true}
-        userName={currentUser.name}
-        isStoreOwner={isStoreOwner}
-      />
+  activeRoute={activeRoute}
+  onNavigate={(route) => navigatePortalRoute(route)}
+  onProfileAction={handleProfileMenuAction}
+  storeName={tenant.name}
+  storeId={tenant.storeCode || tenant.id}
+  staffName={currentUser.name}
+  storeCode={tenant.storeCode}
+  isOnline={true}
+  userName={currentUser.name}
+  isStoreOwner={isStoreOwner}
+/>
 
       <main>
         {activeRoute === 'pos' && (
           <PosPage
             tenant={tenant}
             isActive={activeRoute === 'pos'}
-            onOrderCreatedRedirect={() => {
-              setOrdersFilter('ALL_ACTIVE');
-              setActiveRoute('orders');
-            }}
+            onOrderCreatedRedirect={() => navigatePortalRoute('orders', 'ALL_ACTIVE')}
           />
         )}
 
@@ -262,10 +331,7 @@ export function App() {
         {activeRoute === 'reports' && (
           <ReportsPage
             tenant={tenant}
-            onJumpToOrders={(filter) => {
-              setOrdersFilter(filter);
-              setActiveRoute('orders');
-            }}
+            onJumpToOrders={(filter) => navigatePortalRoute('orders', filter)}
           />
         )}
       </main>

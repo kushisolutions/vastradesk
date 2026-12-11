@@ -59,6 +59,7 @@ interface GarmentSeed {
   garmentName: string;
   categoryName: string;
   defaultTurnaroundDays: number;
+  imageUrl?: string;
 }
 
 interface GarmentOption extends GarmentSeed {
@@ -76,6 +77,111 @@ interface CartLineItem {
   quantity: number;
   note?: string;
   photoUrl?: string;
+}
+
+const GARMENT_IMAGE_CACHE_NAME = 'vastradesk-garment-images-v1';
+const cachedGarmentImageUrls = new Map<string, string>();
+const inFlightGarmentImageLoads = new Map<string, Promise<string>>();
+
+async function getCachedGarmentImage(rawUrl?: string): Promise<string> {
+  const cleanUrl = String(rawUrl || '').trim();
+  if (!cleanUrl) return '';
+
+  const memHit = cachedGarmentImageUrls.get(cleanUrl);
+  if (memHit) return memHit;
+
+  const inflight = inFlightGarmentImageLoads.get(cleanUrl);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const cache = await window.caches.open(GARMENT_IMAGE_CACHE_NAME);
+        const existing = await cache.match(cleanUrl);
+        if (existing) {
+          const blob = await existing.blob();
+          const objectUrl = URL.createObjectURL(blob);
+          cachedGarmentImageUrls.set(cleanUrl, objectUrl);
+          return objectUrl;
+        }
+
+        const resp = await fetch(cleanUrl, { cache: 'force-cache' });
+        if (resp.ok) {
+          await cache.put(cleanUrl, resp.clone());
+          const blob = await resp.blob();
+          const objectUrl = URL.createObjectURL(blob);
+          cachedGarmentImageUrls.set(cleanUrl, objectUrl);
+          return objectUrl;
+        }
+      }
+    } catch {
+      // Fallback to original URL if browser CacheStorage or CORS blob read is restricted
+    }
+
+    cachedGarmentImageUrls.set(cleanUrl, cleanUrl);
+    return cleanUrl;
+  })().finally(() => {
+    inFlightGarmentImageLoads.delete(cleanUrl);
+  });
+
+  inFlightGarmentImageLoads.set(cleanUrl, task);
+  return task;
+}
+
+const CachedGarmentTileVisual: React.FC<{
+  garmentName: string;
+  categoryName: string;
+  imageUrl?: string;
+}> = ({ garmentName, categoryName, imageUrl }) => {
+  const cleanUrl = String(imageUrl || '').trim();
+  const [resolvedSrc, setResolvedSrc] = useState<string>(
+    () => (cleanUrl && cachedGarmentImageUrls.get(cleanUrl)) || cleanUrl,
+  );
+
+  useEffect(() => {
+    if (!cleanUrl) return;
+    const hit = cachedGarmentImageUrls.get(cleanUrl);
+    if (hit) {
+      setResolvedSrc(hit);
+      return;
+    }
+    let cancelled = false;
+    void getCachedGarmentImage(cleanUrl).then((src) => {
+      if (!cancelled && src) setResolvedSrc(src);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cleanUrl]);
+
+  if (resolvedSrc) {
+    return (
+      <img
+        src={resolvedSrc}
+        alt={garmentName}
+        loading="eager"
+        decoding="async"
+        className="w-full h-full object-contain p-2 select-none"
+        onError={() => setResolvedSrc('')}
+      />
+    );
+  }
+
+  return (
+    <GarmentIcon
+      garmentName={garmentName}
+      categoryName={categoryName}
+      size="xl"
+      className="w-full h-full border-0 bg-transparent rounded-2xl"
+    />
+  );
+};
+
+function isServiceActiveFlag(raw: any): boolean {
+  if (typeof raw?.isActive === 'boolean') return raw.isActive;
+  if (typeof raw?.active === 'boolean') return raw.active;
+  if (typeof raw?.isActive === 'string') return raw.isActive.trim().toLowerCase() === 'true';
+  return false;
 }
 
 function getServiceIcon(serviceName: string) {
@@ -116,7 +222,7 @@ function addDaysIsoDate(days: number): string {
 
 export const PosPage: React.FC<PosPageProps> = ({
   tenant,
-  isActive: _isActive,
+  isActive = true,
   onOrderCreated,
   onOrderCreatedRedirect,
 }) => {
@@ -129,19 +235,14 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [garmentSearch, setGarmentSearch] = useState('');
   const [serviceSearch, setServiceSearch] = useState('');
 
-  // Garment selection & staged quantity (starts unselected with qty 0)
   const [selectedGarmentKey, setSelectedGarmentKey] = useState<string | null>(null);
   const [garmentStageQty, setGarmentStageQty] = useState<Record<string, number>>({});
-
-  // Bill line items (added only once Garment + Service are selected)
   const [cart, setCart] = useState<CartLineItem[]>([]);
 
-  // Note / Photo proof drawer
   const [showNoteDrawer, setShowNoteDrawer] = useState(false);
   const [itemNoteDraft, setItemNoteDraft] = useState('');
   const [itemPhotoDraft, setItemPhotoDraft] = useState('');
 
-  // Customer & Billing fields
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerSuggestions, setCustomerSuggestions] = useState<
@@ -153,7 +254,6 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [advancePaidRaw, setAdvancePaidRaw] = useState<string>('');
   const [advanceMode, setAdvanceMode] = useState<'CASH' | 'UPI'>('CASH');
 
-  // Checkout state
   const [submitting, setSubmitting] = useState(false);
   const [lastCreatedOrder, setLastCreatedOrder] = useState<any | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -163,164 +263,161 @@ export const PosPage: React.FC<PosPageProps> = ({
     setTimeout(() => setToastMsg(null), 3200);
   }, []);
 
-  // Lazy / async background load after Counter Billing page mounts
-  useEffect(() => {
-    let isMounted = true;
-    setBackgroundSyncing(true);
+  const applyCatalogSections = useCallback(
+    (
+      servicesRaw: any,
+      ratesRaw: any,
+      metaRaw: any,
+      isCancelled: () => boolean,
+    ) => {
+      if (isCancelled()) return;
 
-    const fetchCatalogLazy = async () => {
-      try {
-        const res = await apiFetch('/api/v1/store/catalog-hierarchy');
-        if (!isMounted || !res) return;
+      const rawServiceArr = Array.isArray(servicesRaw)
+        ? servicesRaw
+        : servicesRaw?.services || [];
+      const rawRateArr = Array.isArray(ratesRaw) ? ratesRaw : ratesRaw?.rates || [];
+      const rawCatArr = Array.isArray(metaRaw?.categories) ? metaRaw.categories : [];
+      const rawGarmentTypeArr = Array.isArray(metaRaw?.garmentTypes)
+        ? metaRaw.garmentTypes
+        : [];
 
-        const catIdToName = new Map<string, string>(
-          (Array.isArray(res.categories) ? res.categories : []).map((c: any) => [
-            String(c?.id || ''),
-            String(c?.name || '').trim(),
-          ]),
-        );
+      const catIdToName = new Map<string, string>(
+        rawCatArr.map((c: any) => [String(c?.id || ''), String(c?.name || '').trim()]),
+      );
 
-        const allRates: CatalogRateEntry[] = Array.isArray(res?.rates)
-          ? res.rates
-              .map((r: any) => ({
-                id: String(r.id),
-                categoryId: String(r.categoryId || ''),
-                categoryName: String(
-                  r.categoryName || catIdToName.get(String(r.categoryId || '')) || 'General',
-                ).trim(),
-                garmentTypeId: String(r.garmentTypeId || ''),
-                garmentTypeName: String(r.garmentTypeName || '').trim(),
-                defaultTurnaroundDays: Number(r.defaultTurnaroundDays ?? 2),
-                serviceId: String(r.serviceId || ''),
-                serviceName: String(r.serviceName || '').trim(),
-                basePrice: Math.max(0, Number(r.basePrice ?? 0)),
-                isVisibleInPos: r.isVisibleInPos !== false && r.isActive !== false,
-              }))
-              .filter((r: CatalogRateEntry) => Boolean(r.garmentTypeName && r.serviceName))
-          : [];
+      const activeServiceKeys = new Set<string>();
+      const svcList: EnabledStoreService[] = [];
+      const seenSvc = new Set<string>();
 
-        const visibleRates = allRates.filter((r) => r.isVisibleInPos);
-
-        // Determine explicitly disabled service names from catalog hierarchy
-        const disabledServiceKeys = new Set<string>();
-        const explicitlyEnabledServiceKeys = new Set<string>();
-
-        if (Array.isArray(res?.services)) {
-          for (const svc of res.services) {
-            const sName = String(svc?.name || svc?.serviceType || '').trim();
-            if (!sName) continue;
-            const key = sName.toLowerCase();
-            if (svc?.isActive === false) {
-              disabledServiceKeys.add(key);
-            } else {
-              explicitlyEnabledServiceKeys.add(key);
-            }
-          }
-        }
-
-        // If a service has at least one visible rate in POS and wasn't explicitly disabled, allow it
-        for (const r of visibleRates) {
-          const key = r.serviceName.toLowerCase();
-          if (!disabledServiceKeys.has(key)) {
-            explicitlyEnabledServiceKeys.add(key);
-          }
-        }
-
-        const svcList: EnabledStoreService[] = [];
-        const seenSvc = new Set<string>();
-
-        if (Array.isArray(res?.services)) {
-          for (const svc of res.services) {
-            if (svc?.isActive === false) continue;
-            const sName = String(svc?.name || svc?.serviceType || '').trim();
-            if (!sName) continue;
-            const key = sName.toLowerCase();
-            if (!seenSvc.has(key)) {
-              seenSvc.add(key);
-              svcList.push({
-                id: String(svc?.id || `svc-${svcList.length}`),
-                name: sName,
-              });
-            }
-          }
-        }
-
-        for (const r of visibleRates) {
-          const key = r.serviceName.toLowerCase();
-          if (disabledServiceKeys.has(key)) continue;
+      for (const svc of rawServiceArr) {
+        const sName = String(svc?.name || svc?.serviceType || '').trim();
+        if (!sName) continue;
+        if (isServiceActiveFlag(svc)) {
+          const key = sName.toLowerCase();
+          activeServiceKeys.add(key);
           if (!seenSvc.has(key)) {
             seenSvc.add(key);
             svcList.push({
-              id: r.serviceId || `rate-svc-${svcList.length}`,
-              name: r.serviceName,
+              id: String(svc?.id || `svc-${svcList.length}`),
+              name: sName,
             });
           }
         }
-
-        // Show all garment categories and garment types by default
-        const garmentSeedMap = new Map<string, GarmentSeed>();
-        if (Array.isArray(res?.garmentTypes)) {
-          for (const gt of res.garmentTypes) {
-            if (gt?.isActive === false) continue;
-            const gName = String(gt?.name || '').trim();
-            if (!gName) continue;
-            const cName =
-              catIdToName.get(String(gt?.categoryId || '')) ||
-              String(gt?.category?.name || 'General').trim();
-            const key = `${cName.toLowerCase()}::${gName.toLowerCase()}`;
-            if (!garmentSeedMap.has(key)) {
-              garmentSeedMap.set(key, {
-                key,
-                garmentName: gName,
-                categoryName: cName,
-                defaultTurnaroundDays: Number(gt?.defaultTurnaroundDays ?? 2),
-              });
-            }
-          }
-        }
-
-        for (const r of allRates) {
-          const key = `${r.categoryName.toLowerCase()}::${r.garmentTypeName.toLowerCase()}`;
-          if (!garmentSeedMap.has(key)) {
-            garmentSeedMap.set(key, {
-              key,
-              garmentName: r.garmentTypeName,
-              categoryName: r.categoryName,
-              defaultTurnaroundDays: r.defaultTurnaroundDays || 2,
-            });
-          }
-        }
-
-        const apiCatNames: string[] = Array.isArray(res?.categories)
-          ? res.categories
-              .filter((c: any) => c?.isActive !== false)
-              .map((c: any) => String(c?.name || '').trim())
-              .filter(Boolean)
-          : [];
-        const derivedCatNames = Array.from(garmentSeedMap.values()).map((g) => g.categoryName);
-        const uniqueCats = Array.from(new Set([...apiCatNames, ...derivedCatNames]));
-
-        setRates(visibleRates.filter((r) => !disabledServiceKeys.has(r.serviceName.toLowerCase())));
-        setEnabledServices(svcList);
-        setCatalogGarmentsSeed(Array.from(garmentSeedMap.values()));
-        setCategories(['Popular', ...uniqueCats]);
-      } catch {
-        if (!isMounted) return;
-        setRates([]);
-        setEnabledServices([]);
-        setCatalogGarmentsSeed([]);
-        setCategories(['Popular']);
-      } finally {
-        if (isMounted) setBackgroundSyncing(false);
       }
-    };
 
-    void fetchCatalogLazy();
+      const allRates: CatalogRateEntry[] = rawRateArr
+        .map((r: any) => ({
+          id: String(r.id),
+          categoryId: String(r.categoryId || ''),
+          categoryName: String(
+            r.categoryName || catIdToName.get(String(r.categoryId || '')) || 'General',
+          ).trim(),
+          garmentTypeId: String(r.garmentTypeId || ''),
+          garmentTypeName: String(r.garmentTypeName || r.garmentName || '').trim(),
+          defaultTurnaroundDays: Number(r.defaultTurnaroundDays ?? 2),
+          serviceId: String(r.serviceId || ''),
+          serviceName: String(r.serviceName || '').trim(),
+          basePrice: Math.max(0, Number(r.basePrice ?? 0)),
+          isVisibleInPos: r.isVisibleInPos !== false && r.isActive !== false,
+        }))
+        .filter((r: CatalogRateEntry) => Boolean(r.garmentTypeName && r.serviceName));
 
+      const visibleActiveRates = allRates.filter(
+        (r) => r.isVisibleInPos && activeServiceKeys.has(r.serviceName.toLowerCase()),
+      );
+
+      const garmentSeedMap = new Map<string, GarmentSeed>();
+      for (const gt of rawGarmentTypeArr) {
+        if (gt?.isActive === false) continue;
+        const gName = String(gt?.name || '').trim();
+        if (!gName) continue;
+        const cName =
+          catIdToName.get(String(gt?.categoryId || '')) ||
+          String(gt?.category?.name || 'General').trim();
+        const key = `${cName.toLowerCase()}::${gName.toLowerCase()}`;
+        const imgUrl = String(gt?.imageUrl || gt?.iconUrl || '').trim();
+        if (!garmentSeedMap.has(key)) {
+          garmentSeedMap.set(key, {
+            key,
+            garmentName: gName,
+            categoryName: cName,
+            defaultTurnaroundDays: Number(gt?.defaultTurnaroundDays ?? 2),
+            ...(imgUrl ? { imageUrl: imgUrl } : {}),
+          });
+        }
+      }
+
+      for (const r of allRates) {
+        const key = `${r.categoryName.toLowerCase()}::${r.garmentTypeName.toLowerCase()}`;
+        if (!garmentSeedMap.has(key)) {
+          garmentSeedMap.set(key, {
+            key,
+            garmentName: r.garmentTypeName,
+            categoryName: r.categoryName,
+            defaultTurnaroundDays: r.defaultTurnaroundDays || 2,
+          });
+        }
+      }
+
+      const apiCatNames: string[] = rawCatArr
+        .filter((c: any) => c?.isActive !== false)
+        .map((c: any) => String(c?.name || '').trim())
+        .filter(Boolean);
+      const derivedCatNames = Array.from(garmentSeedMap.values()).map((g) => g.categoryName);
+      const uniqueCats = Array.from(new Set([...apiCatNames, ...derivedCatNames]));
+
+      setRates(visibleActiveRates);
+      setEnabledServices(svcList);
+      setCatalogGarmentsSeed(Array.from(garmentSeedMap.values()));
+      setCategories(['Popular', ...uniqueCats]);
+
+      // Warm browser/memory image cache once for garment images
+      for (const seed of garmentSeedMap.values()) {
+        if (seed.imageUrl) {
+          void getCachedGarmentImage(seed.imageUrl);
+        }
+      }
+    },
+    [],
+  );
+
+  const syncCatalog = useCallback(
+    async (isCancelled: () => boolean) => {
+      setBackgroundSyncing(true);
+      try {
+        const [servicesRaw, ratesRaw, metaRaw] = await Promise.all([
+          apiFetch('/api/v1/store/services-catalog'),
+          apiFetch('/api/v1/store/rates'),
+          apiFetch('/api/v1/store/catalog-meta'),
+        ]);
+        applyCatalogSections(servicesRaw, ratesRaw, metaRaw, isCancelled);
+      } catch {
+        try {
+          const fallback = await apiFetch('/api/v1/store/catalog-hierarchy');
+          if (!fallback) return;
+          applyCatalogSections(fallback.services, fallback.rates, fallback, isCancelled);
+        } catch {
+          if (isCancelled()) return;
+          setRates([]);
+          setEnabledServices([]);
+          setCatalogGarmentsSeed([]);
+          setCategories(['Popular']);
+        }
+      } finally {
+        if (!isCancelled()) setBackgroundSyncing(false);
+      }
+    },
+    [applyCatalogSections],
+  );
+
+  useEffect(() => {
+    if (!isActive) return;
+    let cancelled = false;
+    void syncCatalog(() => cancelled);
     return () => {
-      isMounted = false;
+      cancelled = true;
     };
-  }, []);
+  }, [isActive, syncCatalog]);
 
   const rateLookup = useMemo(() => {
     const map = new Map<string, CatalogRateEntry>();
@@ -361,19 +458,25 @@ export const PosPage: React.FC<PosPageProps> = ({
     });
   }, [garmentOptions, selectedCategory, garmentSearch]);
 
-  const selectedGarment = useMemo(
-    () => garmentOptions.find((g) => g.key === selectedGarmentKey) || null,
-    [garmentOptions, selectedGarmentKey],
-  );
+  const selectedGarment = useMemo(() => {
+    if (!selectedGarmentKey) return null;
+    if ((garmentStageQty[selectedGarmentKey] || 0) <= 0) return null;
+    return garmentOptions.find((g) => g.key === selectedGarmentKey) || null;
+  }, [garmentOptions, selectedGarmentKey, garmentStageQty]);
 
-  // Only services enabled in Services & Pricing appear here
   const filteredEnabledServices = useMemo(() => {
     const q = serviceSearch.trim().toLowerCase();
     if (!q) return enabledServices;
     return enabledServices.filter((s) => s.name.toLowerCase().includes(q));
   }, [enabledServices, serviceSearch]);
 
-  // Customer auto-lookup on mobile input
+  const unmappedServicesForSelected = useMemo(() => {
+    if (!selectedGarment || backgroundSyncing) return [];
+    return filteredEnabledServices.filter(
+      (svc) => !rateLookup.get(`${selectedGarment.key}::${svc.name.toLowerCase()}`),
+    );
+  }, [selectedGarment, backgroundSyncing, filteredEnabledServices, rateLookup]);
+
   useEffect(() => {
     const digits = customerPhone.replace(/\D/g, '');
     if (digits.length < 4) {
@@ -416,7 +519,6 @@ export const PosPage: React.FC<PosPageProps> = ({
     });
   };
 
-  // Tapping a garment tile selects it and ONLY increments (+1)
   const handleTileTapIncrement = (garment: GarmentOption) => {
     const currentQty = garmentStageQty[garment.key] || 0;
     const nextQty = currentQty + 1;
@@ -425,7 +527,6 @@ export const PosPage: React.FC<PosPageProps> = ({
     syncCartQuantityForGarment(garment.key, nextQty);
   };
 
-  // Plus button selects garment and increments (+1)
   const handlePlusQty = (garment: GarmentOption) => {
     const currentQty = garmentStageQty[garment.key] || 0;
     const nextQty = currentQty + 1;
@@ -434,16 +535,21 @@ export const PosPage: React.FC<PosPageProps> = ({
     syncCartQuantityForGarment(garment.key, nextQty);
   };
 
-  // Minus button decrements down to 0
   const handleMinusQty = (garment: GarmentOption) => {
     const currentQty = garmentStageQty[garment.key] || 0;
     const nextQty = Math.max(0, currentQty - 1);
-    setSelectedGarmentKey(garment.key);
     setGarmentStageQty((prev) => ({ ...prev, [garment.key]: nextQty }));
     syncCartQuantityForGarment(garment.key, nextQty);
+
+    if (nextQty === 0) {
+      if (selectedGarmentKey === garment.key) {
+        setSelectedGarmentKey(null);
+      }
+    } else {
+      setSelectedGarmentKey(garment.key);
+    }
   };
 
-  // Toggle enabled service for selected garment -> adds/removes item in bill
   const handleToggleService = (svc: EnabledStoreService) => {
     if (!selectedGarment) {
       showToast('Please select a garment first.');
@@ -455,7 +561,7 @@ export const PosPage: React.FC<PosPageProps> = ({
     );
 
     if (!mappedRate) {
-      showToast(`${svc.name} is not mapped for ${selectedGarment.garmentName}.`);
+      showToast(`Price not available for ${selectedGarment.garmentName} (${svc.name}).`);
       return;
     }
 
@@ -503,6 +609,9 @@ export const PosPage: React.FC<PosPageProps> = ({
           ...qPrev,
           [item.garmentKey]: updatedQty,
         }));
+        if (updatedQty === 0 && selectedGarmentKey === item.garmentKey) {
+          setSelectedGarmentKey(null);
+        }
         if (updatedQty > 0) {
           next.push({ ...item, quantity: updatedQty });
         }
@@ -512,7 +621,19 @@ export const PosPage: React.FC<PosPageProps> = ({
   };
 
   const handleRemoveCartItem = (lineKey: string) => {
-    setCart((prev) => prev.filter((item) => item.lineKey !== lineKey));
+    const target = cart.find((item) => item.lineKey === lineKey);
+    const remaining = cart.filter((item) => item.lineKey !== lineKey);
+    setCart(remaining);
+
+    if (target) {
+      const stillHasGarment = remaining.some((r) => r.garmentKey === target.garmentKey);
+      if (!stillHasGarment) {
+        setGarmentStageQty((prev) => ({ ...prev, [target.garmentKey]: 0 }));
+        if (selectedGarmentKey === target.garmentKey) {
+          setSelectedGarmentKey(null);
+        }
+      }
+    }
   };
 
   const applyNoteToLastItem = () => {
@@ -681,7 +802,6 @@ export const PosPage: React.FC<PosPageProps> = ({
         </div>
       )}
 
-      {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
@@ -713,24 +833,31 @@ export const PosPage: React.FC<PosPageProps> = ({
         )}
       </div>
 
-      {/* Main Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Garments (Top) + Enabled Services (Bottom) */}
         <div className="lg:col-span-8 space-y-6">
-          {/* Garments Section */}
           <section aria-label="Garments" className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-extrabold text-slate-900">Garments</h2>
-              <span className="text-xs text-slate-500">
-                Selected:{' '}
-                <strong className="text-slate-900">
-                  {selectedGarment ? selectedGarment.garmentName : 'None'}
-                </strong>
-              </span>
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <span>
+                  Selected:{' '}
+                  <strong className="text-slate-900">
+                    {selectedGarment ? selectedGarment.garmentName : 'None'}
+                  </strong>
+                </span>
+                {selectedGarment && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGarmentKey(null)}
+                    className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 shadow-2xs space-y-4">
-              {/* Search & Filter Reset */}
               <div className="flex items-center gap-2.5">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-slate-400 left-3.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
@@ -758,6 +885,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                   onClick={() => {
                     setGarmentSearch('');
                     setSelectedCategory('Popular');
+                    setSelectedGarmentKey(null);
                   }}
                   title="Reset garment filters"
                   aria-label="Reset garment filters"
@@ -767,7 +895,6 @@ export const PosPage: React.FC<PosPageProps> = ({
                 </button>
               </div>
 
-              {/* All Garment Categories */}
               <div className="flex flex-wrap items-center gap-2">
                 {categories.map((cat) => {
                   const active = selectedCategory === cat;
@@ -788,7 +915,6 @@ export const PosPage: React.FC<PosPageProps> = ({
                 })}
               </div>
 
-              {/* All Garment Types */}
               {filteredGarments.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
                   {backgroundSyncing
@@ -798,8 +924,8 @@ export const PosPage: React.FC<PosPageProps> = ({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                   {filteredGarments.map((g) => {
-                    const isSelected = selectedGarmentKey === g.key;
                     const qty = garmentStageQty[g.key] || 0;
+                    const isSelected = selectedGarmentKey === g.key && qty > 0;
 
                     return (
                       <div
@@ -822,11 +948,10 @@ export const PosPage: React.FC<PosPageProps> = ({
                         }`}
                       >
                         <div className="w-full h-32 rounded-2xl bg-[#F4F6FA] flex items-center justify-center overflow-hidden">
-                          <GarmentIcon
+                          <CachedGarmentTileVisual
                             garmentName={g.garmentName}
                             categoryName={g.categoryName}
-                            size="xl"
-                            className="w-full h-full border-0 bg-transparent rounded-2xl"
+                            imageUrl={g.imageUrl}
                           />
                         </div>
 
@@ -878,7 +1003,6 @@ export const PosPage: React.FC<PosPageProps> = ({
             </div>
           </section>
 
-          {/* Services Section (Strictly enabled services only; mapped rate shown when garment selected) */}
           <section aria-label="Services" className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-extrabold text-slate-900">Services</h2>
@@ -906,6 +1030,17 @@ export const PosPage: React.FC<PosPageProps> = ({
                 />
               </div>
 
+              {selectedGarment && unmappedServicesForSelected.length > 0 && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900"
+                >
+                  Price not available for <strong>{selectedGarment.garmentName}</strong> on{' '}
+                  {unmappedServicesForSelected.map((s) => s.name).join(', ')}. Configure a rate in{' '}
+                  <strong>Services &amp; Pricing</strong> to bill this service.
+                </div>
+              )}
+
               {filteredEnabledServices.length === 0 ? (
                 <p className="text-xs text-slate-400 py-2">
                   {backgroundSyncing
@@ -924,7 +1059,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                       ? `${selectedGarment.key}::${svc.name.toLowerCase()}`
                       : '';
                     const isSelectedInBill = Boolean(
-                      lineKey && cart.some((c) => c.lineKey === lineKey),
+                      selectedGarment && lineKey && cart.some((c) => c.lineKey === lineKey),
                     );
 
                     return (
@@ -932,10 +1067,15 @@ export const PosPage: React.FC<PosPageProps> = ({
                         key={svc.id}
                         type="button"
                         disabled={isUnmappedForSelected}
+                        title={
+                          isUnmappedForSelected
+                            ? `Price not available for ${selectedGarment?.garmentName} (${svc.name})`
+                            : undefined
+                        }
                         onClick={() => handleToggleService(svc)}
                         className={`px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition tabular-nums ${
                           isUnmappedForSelected
-                            ? 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
+                            ? 'bg-slate-50 text-slate-400 border-slate-200/80 cursor-not-allowed'
                             : isSelectedInBill
                               ? 'bg-[#EEF2FF] text-[#4338CA] border-[#4F46E5] ring-1 ring-[#4F46E5]/30'
                               : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
@@ -951,7 +1091,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                           }`}
                         />
                         <span>{svc.name}</span>
-                        {mappedRate && (
+                        {selectedGarment && mappedRate && (
                           <span
                             className={`px-1.5 py-0.5 rounded-md text-[11px] ${
                               isSelectedInBill
@@ -971,7 +1111,6 @@ export const PosPage: React.FC<PosPageProps> = ({
           </section>
         </div>
 
-        {/* Right Column: Customer Bill */}
         <div className="lg:col-span-4 space-y-3 lg:sticky lg:top-20">
           <h2 className="text-base font-extrabold text-slate-900">Customer Bill</h2>
 
@@ -979,7 +1118,6 @@ export const PosPage: React.FC<PosPageProps> = ({
             onSubmit={handleCheckout}
             className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs space-y-4"
           >
-            {/* Mobile & Customer Name */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 relative">
               <div className="space-y-1">
                 <label className="block text-[11px] font-bold text-slate-800">
@@ -1040,14 +1178,17 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </div>
 
-            {/* Added Items */}
             <div className="space-y-2 pt-1 border-t border-slate-100">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-slate-700">Added Items</span>
                 {cart.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setCart([])}
+                    onClick={() => {
+                      setCart([]);
+                      setGarmentStageQty({});
+                      setSelectedGarmentKey(null);
+                    }}
                     className="text-[11px] font-semibold text-rose-600 hover:underline"
                   >
                     Clear All
@@ -1115,7 +1256,6 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </div>
 
-            {/* + Add Note / Photo Proof */}
             <div className="space-y-2">
               <button
                 type="button"
@@ -1161,7 +1301,6 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </div>
 
-            {/* Delivery Date */}
             <div className="space-y-1.5">
               <label className="block text-[11px] font-bold text-slate-800">
                 Delivery Date
@@ -1203,7 +1342,6 @@ export const PosPage: React.FC<PosPageProps> = ({
               </div>
             </div>
 
-            {/* Express Priority Toggle */}
             <div className="rounded-2xl border border-slate-200/90 bg-[#F8FAFC] px-3.5 py-2.5 flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
                 <Zap className="w-3.5 h-3.5 text-amber-500" />
@@ -1226,7 +1364,6 @@ export const PosPage: React.FC<PosPageProps> = ({
               </button>
             </div>
 
-            {/* Advance Paid */}
             <div className="space-y-1.5">
               <label className="block text-[11px] font-bold text-slate-800">
                 Advance Paid
@@ -1278,7 +1415,6 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </div>
 
-            {/* Totals Summary Box */}
             <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 space-y-2 text-xs tabular-nums">
               <div className="flex items-center justify-between text-slate-600">
                 <span>Total Garments</span>
@@ -1314,7 +1450,6 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </div>
 
-            {/* Submit Button */}
             <button
               type="submit"
               disabled={submitting || cart.length === 0}

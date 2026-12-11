@@ -107,7 +107,10 @@ export class WhatsAppWorker implements OnModuleInit {
       };
     }
 
-    // 2. Build Meta Utility template name & parameters
+    // 2. Build Meta Utility template name & parameters (or hello_world when enabled)
+    const useHelloWorld =
+      String(process.env.META_USE_HELLO_WORLD_TEMPLATE || '').trim().toLowerCase() === 'true';
+
     const publicBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in').replace(/\/$/, '');
     const trackUrl = `${publicBase}/track/${order.publicToken}`;
     const dueAmount = Math.max(0, Number(order.totalAmount) - Number(order.paidAmount));
@@ -119,9 +122,14 @@ export class WhatsAppWorker implements OnModuleInit {
     });
 
     let templateName = 'vastradesk_order_created';
+    let languageCode = process.env.META_TEMPLATE_LANG?.trim() || 'en_US';
     let bodyParams: string[] = [];
 
-    if (event === 'ORDER_CREATED') {
+    if (useHelloWorld) {
+      templateName = 'hello_world';
+      languageCode = 'en_US';
+      bodyParams = [];
+    } else if (event === 'ORDER_CREATED') {
       templateName = 'vastradesk_order_created';
       bodyParams = [
         order.customer.name,
@@ -178,6 +186,20 @@ export class WhatsAppWorker implements OnModuleInit {
 
     // 3. Call Meta WhatsApp Cloud API
     const endpoint = `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`;
+    const templatePayload: Record<string, any> = {
+      name: templateName,
+      language: { code: languageCode },
+    };
+
+    if (!useHelloWorld && bodyParams.length > 0) {
+      templatePayload.components = [
+        {
+          type: 'body',
+          parameters: bodyParams.map((text) => ({ type: 'text', text })),
+        },
+      ];
+    }
+
     let response: Response;
     let data: any;
 
@@ -193,16 +215,7 @@ export class WhatsAppWorker implements OnModuleInit {
           recipient_type: 'individual',
           to: toPhone,
           type: 'template',
-          template: {
-            name: templateName,
-            language: { code: 'en_US' },
-            components: [
-              {
-                type: 'body',
-                parameters: bodyParams.map((text) => ({ type: 'text', text })),
-              },
-            ],
-          },
+          template: templatePayload,
         }),
       });
       data = await response.json().catch(() => ({}));

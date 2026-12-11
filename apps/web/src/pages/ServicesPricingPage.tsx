@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
   Save,
   RotateCcw,
+  Undo2,
   X,
   CheckCircle2,
   Loader2,
@@ -50,8 +51,25 @@ interface CatalogGarmentTypeItem {
 
 interface ModalServiceRow {
   serviceName: string;
+  serviceActive: boolean;
   checked: boolean;
   price: string;
+}
+
+interface BillingRulesSnapshot {
+  expressFee: number;
+  gstEnabled: boolean;
+  gstRate: number;
+  gstInclusive: boolean;
+}
+
+type ServiceFilterTab = 'ALL' | 'ON' | 'OFF';
+
+function normalizeServiceActive(raw: any): boolean {
+  if (typeof raw?.isActive === 'boolean') return raw.isActive;
+  if (typeof raw?.active === 'boolean') return raw.active;
+  if (typeof raw?.isActive === 'string') return raw.isActive.trim().toLowerCase() === 'true';
+  return false;
 }
 
 function getServiceIcon(serviceName: string) {
@@ -88,18 +106,22 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const [categories, setCategories] = useState<string[]>(['All']);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [serviceFilterTab, setServiceFilterTab] = useState<ServiceFilterTab>('ALL');
   const [showOnlyActiveRows, setShowOnlyActiveRows] = useState(true);
 
   const [storeServices, setStoreServices] = useState<StoreServiceItem[]>([]);
+  const [savedServicesSnapshot, setSavedServicesSnapshot] = useState<StoreServiceItem[]>([]);
+
   const [catalogGarmentTypes, setCatalogGarmentTypes] = useState<CatalogGarmentTypeItem[]>([]);
+  const [metaLoaded, setMetaLoaded] = useState(false);
   const [newServiceName, setNewServiceName] = useState('');
   const [addingService, setAddingService] = useState(false);
-  const [savingServices, setSavingServices] = useState(false);
 
   const [rows, setRows] = useState<PriceMappingRow[]>([]);
+  const [savedRowsSnapshot, setSavedRowsSnapshot] = useState<PriceMappingRow[]>([]);
+
   const [loading, setLoading] = useState(true);
-  const [savingRates, setSavingRates] = useState(false);
-  const [savingRules, setSavingRules] = useState(false);
+  const [savingAll, setSavingAll] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Billing Rules
@@ -115,6 +137,12 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const [gstInclusive, setGstInclusive] = useState<boolean>(() =>
     tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
   );
+  const [savedRulesSnapshot, setSavedRulesSnapshot] = useState<BillingRulesSnapshot>(() => ({
+    expressFee: Math.max(0, Number(tenant?.expressFee ?? 0)),
+    gstEnabled: Boolean(tenant?.gstEnabled),
+    gstRate: Math.max(0, Number(tenant?.gstRate ?? 18)),
+    gstInclusive: tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
+  }));
 
   // Add Garment Rates Modal State
   const [modalOpen, setModalOpen] = useState(false);
@@ -125,19 +153,25 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const [modalServiceRows, setModalServiceRows] = useState<ModalServiceRow[]>([]);
   const garmentPickerRef = useRef<HTMLDivElement | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
-  };
+  }, []);
 
   useEffect(() => {
     if (tenant) {
-      setExpressFee(String(tenant?.expressFee ?? 0));
-      setGstEnabled(Boolean(tenant?.gstEnabled));
-      setGstRate(String(tenant?.gstRate ?? 18));
-      setGstInclusive(
-        tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
-      );
+      const nextRules: BillingRulesSnapshot = {
+        expressFee: Math.max(0, Number(tenant?.expressFee ?? 0)),
+        gstEnabled: Boolean(tenant?.gstEnabled),
+        gstRate: Math.max(0, Number(tenant?.gstRate ?? 18)),
+        gstInclusive:
+          tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
+      };
+      setExpressFee(String(nextRules.expressFee));
+      setGstEnabled(nextRules.gstEnabled);
+      setGstRate(String(nextRules.gstRate));
+      setGstInclusive(nextRules.gstInclusive);
+      setSavedRulesSnapshot(nextRules);
     }
   }, [tenant]);
 
@@ -152,124 +186,275 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [garmentMenuOpen]);
 
+  const applyCatalogMeta = useCallback(
+    (metaRes: any, currentRates: PriceMappingRow[]) => {
+      const apiCats: string[] = Array.isArray(metaRes?.categories)
+        ? metaRes.categories
+            .filter((c: any) => c?.isActive !== false)
+            .map((c: any) => String(c?.name || '').trim())
+            .filter(Boolean)
+        : [];
+
+      const catMap = new Map<string, string>(
+        (Array.isArray(metaRes?.categories) ? metaRes.categories : []).map((c: any) => [
+          String(c.id),
+          String(c.name || '').trim(),
+        ]),
+      );
+
+      const apiGarmentTypes: CatalogGarmentTypeItem[] = Array.isArray(metaRes?.garmentTypes)
+        ? metaRes.garmentTypes
+            .filter((gt: any) => gt?.isActive !== false)
+            .map((gt: any) => ({
+              id: String(gt?.id || ''),
+              name: String(gt?.name || '').trim(),
+              categoryName:
+                catMap.get(String(gt?.categoryId)) ||
+                String(gt?.category?.name || '').trim(),
+            }))
+            .filter((gt: CatalogGarmentTypeItem) => Boolean(gt.name))
+        : [];
+
+      const derivedCats = Array.from(
+        new Set([
+          ...apiCats,
+          ...apiGarmentTypes.map((gt) => gt.categoryName).filter(Boolean),
+          ...currentRates.map((r) => r.categoryName).filter(Boolean),
+        ]),
+      );
+
+      setCategories(['All', ...derivedCats]);
+      setCatalogGarmentTypes(apiGarmentTypes);
+      setMetaLoaded(true);
+
+      if (derivedCats.length > 0) {
+        setModalCategory((prev) => prev || derivedCats[0]);
+      }
+    },
+    [],
+  );
+
+  const ensureCatalogMeta = useCallback(async () => {
+    if (metaLoaded) return;
+    try {
+      const metaRes = await apiFetch('/api/v1/store/catalog-meta');
+      applyCatalogMeta(metaRes, rows);
+    } catch {
+      // Fallback if catalog-meta isn't present on an older server build
+      const fallback = await apiFetch('/api/v1/store/catalog-hierarchy').catch(() => null);
+      if (fallback) applyCatalogMeta(fallback, rows);
+    }
+  }, [metaLoaded, applyCatalogMeta, rows]);
+
+  // Parallel section fetch: services-catalog + rates first, then catalog-meta in background
   useEffect(() => {
     let active = true;
     setLoading(true);
 
-    apiFetch('/api/v1/store/catalog-hierarchy')
-      .then((res) => {
-        if (!active || !res) return;
+    const loadSectionsParallel = async () => {
+      try {
+        const [servicesRaw, ratesRaw] = await Promise.all([
+          apiFetch('/api/v1/store/services-catalog'),
+          apiFetch('/api/v1/store/rates'),
+        ]);
+        if (!active) return;
 
-        const apiCats: string[] = Array.isArray(res.categories)
-          ? res.categories
-              .filter((c: any) => c?.isActive !== false)
-              .map((c: any) => String(c?.name || '').trim())
-              .filter(Boolean)
-          : [];
+        const rawServiceArr = Array.isArray(servicesRaw)
+          ? servicesRaw
+          : servicesRaw?.services || [];
+        const rawRateArr = Array.isArray(ratesRaw) ? ratesRaw : ratesRaw?.rates || [];
 
-        const catMap = new Map<string, string>(
-          (Array.isArray(res.categories) ? res.categories : []).map((c: any) => [
-            String(c.id),
-            String(c.name || '').trim(),
-          ]),
-        );
+        const apiServices: StoreServiceItem[] = rawServiceArr
+          .map((s: any, idx: number) => ({
+            id: String(s?.id || `svc-${idx}`),
+            name: String(s?.name || '').trim(),
+            isActive: normalizeServiceActive(s),
+          }))
+          .filter((s: StoreServiceItem) => Boolean(s.name));
 
-        const apiGarmentTypes: CatalogGarmentTypeItem[] = Array.isArray(res.garmentTypes)
-          ? res.garmentTypes
-              .filter((gt: any) => gt?.isActive !== false)
-              .map((gt: any) => ({
-                id: String(gt?.id || ''),
-                name: String(gt?.name || '').trim(),
-                categoryName:
-                  catMap.get(String(gt?.categoryId)) ||
-                  String(gt?.category?.name || '').trim(),
-              }))
-              .filter((gt: CatalogGarmentTypeItem) => Boolean(gt.name))
-          : [];
+        const apiRates: PriceMappingRow[] = rawRateArr.map((r: any, i: number) => ({
+          id: String(r?.id || `rate-${i}`),
+          categoryName: String(r?.categoryName || '').trim(),
+          garmentName: String(r?.garmentTypeName || r?.garmentName || '').trim(),
+          serviceName: String(r?.serviceName || '').trim(),
+          basePrice: Number(r?.basePrice) || 0,
+          isActive:
+            r?.isVisibleInPos !== undefined
+              ? Boolean(r.isVisibleInPos)
+              : Boolean(r?.isActive ?? true),
+        }));
 
-        const apiServices: Array<{ id: string; name: string; isActive: boolean }> =
-          Array.isArray(res.services)
-            ? res.services
-                .map((s: any, idx: number) => ({
-                  id: String(s?.id || `svc-${idx}`),
-                  name: String(s?.name || '').trim(),
-                  isActive: s?.isActive !== false,
-                }))
-                .filter((s: { id: string; name: string; isActive: boolean }) => Boolean(s.name))
-            : [];
-
-        const apiRates: PriceMappingRow[] = Array.isArray(res.rates)
-          ? res.rates.map((r: any, i: number) => ({
-              id: String(r?.id || `rate-${i}`),
-              categoryName: String(r?.categoryName || '').trim(),
-              garmentName: String(r?.garmentTypeName || r?.garmentName || '').trim(),
-              serviceName: String(r?.serviceName || '').trim(),
-              basePrice: Number(r?.basePrice) || 0,
-              isActive:
-                r?.isVisibleInPos !== undefined
-                  ? Boolean(r.isVisibleInPos)
-                  : r?.isActive !== false,
-            }))
-          : [];
-
-        const derivedCats = Array.from(
-          new Set([
-            ...apiCats,
-            ...apiGarmentTypes
-              .map((gt: CatalogGarmentTypeItem) => gt.categoryName)
-              .filter((catName: string) => Boolean(catName)),
-            ...apiRates
-              .map((r: PriceMappingRow) => r.categoryName)
-              .filter((catName: string) => Boolean(catName)),
-          ]),
-        );
-
-        // Map Store Services directly from service.isActive state
         const derivedServicesMap = new Map<string, StoreServiceItem>();
-        apiServices.forEach((s: { id: string; name: string; isActive: boolean }) => {
-          derivedServicesMap.set(s.name.toLowerCase(), {
-            id: s.id,
-            name: s.name,
-            isActive: Boolean(s.isActive),
-          });
+        apiServices.forEach((s) => {
+          derivedServicesMap.set(s.name.toLowerCase(), s);
         });
-
-        apiRates.forEach((r: PriceMappingRow) => {
+        apiRates.forEach((r) => {
           if (!r.serviceName) return;
           const key = r.serviceName.toLowerCase();
           if (!derivedServicesMap.has(key)) {
             derivedServicesMap.set(key, {
               id: `derived-${derivedServicesMap.size}`,
               name: r.serviceName,
-              isActive: Boolean(r.isActive),
+              isActive: true,
             });
           }
         });
 
-        setCategories(['All', ...derivedCats]);
-        setCatalogGarmentTypes(apiGarmentTypes);
-        setStoreServices(Array.from(derivedServicesMap.values()));
+        const mergedServices = Array.from(derivedServicesMap.values());
+        const rateCats = Array.from(
+          new Set(apiRates.map((r) => r.categoryName).filter(Boolean)),
+        );
+
+        setStoreServices(mergedServices);
+        setSavedServicesSnapshot(mergedServices);
         setRows(apiRates);
-        if (derivedCats.length > 0) {
-          setModalCategory((prev) => prev || derivedCats[0]);
+        setSavedRowsSnapshot(apiRates);
+        setCategories(['All', ...rateCats]);
+        if (rateCats.length > 0) {
+          setModalCategory((prev) => prev || rateCats[0]);
         }
-      })
-      .catch((err: any) => {
-        if (!active) return;
-        setCategories(['All']);
-        setCatalogGarmentTypes([]);
-        setStoreServices([]);
-        setRows([]);
-        alert(err?.message || 'Failed to load catalog hierarchy.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+        setLoading(false);
+
+        // Fetch categories + garmentTypes metadata in parallel/background without blocking first paint
+        const metaRes = await apiFetch('/api/v1/store/catalog-meta').catch(() => null);
+        if (active && metaRes) {
+          applyCatalogMeta(metaRes, apiRates);
+        }
+      } catch {
+        // Fallback to single catalog-hierarchy endpoint if split routes return 404
+        try {
+          const res = await apiFetch('/api/v1/store/catalog-hierarchy');
+          if (!active || !res) return;
+
+          const apiServices: StoreServiceItem[] = Array.isArray(res.services)
+            ? res.services
+                .map((s: any, idx: number) => ({
+                  id: String(s?.id || `svc-${idx}`),
+                  name: String(s?.name || '').trim(),
+                  isActive: normalizeServiceActive(s),
+                }))
+                .filter((s: StoreServiceItem) => Boolean(s.name))
+            : [];
+
+          const apiRates: PriceMappingRow[] = Array.isArray(res.rates)
+            ? res.rates.map((r: any, i: number) => ({
+                id: String(r?.id || `rate-${i}`),
+                categoryName: String(r?.categoryName || '').trim(),
+                garmentName: String(r?.garmentTypeName || r?.garmentName || '').trim(),
+                serviceName: String(r?.serviceName || '').trim(),
+                basePrice: Number(r?.basePrice) || 0,
+                isActive:
+                  r?.isVisibleInPos !== undefined
+                    ? Boolean(r.isVisibleInPos)
+                    : Boolean(r?.isActive ?? true),
+              }))
+            : [];
+
+          setStoreServices(apiServices);
+          setSavedServicesSnapshot(apiServices);
+          setRows(apiRates);
+          setSavedRowsSnapshot(apiRates);
+          applyCatalogMeta(res, apiRates);
+        } catch (err: any) {
+          if (!active) return;
+          alert(err?.message || 'Failed to load catalog.');
+        } finally {
+          if (active) setLoading(false);
+        }
+      }
+    };
+
+    void loadSectionsParallel();
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyCatalogMeta]);
+
+  const currentRules: BillingRulesSnapshot = useMemo(
+    () => ({
+      expressFee: Math.max(0, Number(expressFee) || 0),
+      gstEnabled,
+      gstRate: Math.max(0, Number(gstRate) || 0),
+      gstInclusive,
+    }),
+    [expressFee, gstEnabled, gstRate, gstInclusive],
+  );
+
+  const dirtySummary = useMemo(() => {
+    const savedSvcMap = new Map(
+      savedServicesSnapshot.map((s) => [s.name.toLowerCase(), s.isActive]),
+    );
+    let serviceChanges = 0;
+    for (const s of storeServices) {
+      if (savedSvcMap.get(s.name.toLowerCase()) !== s.isActive) {
+        serviceChanges++;
+      }
+    }
+
+    const savedRowMap = new Map(
+      savedRowsSnapshot.map((r) => [
+        `${r.categoryName.toLowerCase()}::${r.garmentName.toLowerCase()}::${r.serviceName.toLowerCase()}`,
+        r,
+      ]),
+    );
+    let rateChanges = 0;
+    for (const r of rows) {
+      const key = `${r.categoryName.toLowerCase()}::${r.garmentName.toLowerCase()}::${r.serviceName.toLowerCase()}`;
+      const prev = savedRowMap.get(key);
+      if (
+        !prev ||
+        prev.basePrice !== r.basePrice ||
+        prev.isActive !== r.isActive
+      ) {
+        rateChanges++;
+      }
+    }
+    if (rows.length !== savedRowsSnapshot.length) {
+      rateChanges = Math.max(rateChanges, Math.abs(rows.length - savedRowsSnapshot.length));
+    }
+
+    const rulesChanged =
+      currentRules.expressFee !== savedRulesSnapshot.expressFee ||
+      currentRules.gstEnabled !== savedRulesSnapshot.gstEnabled ||
+      currentRules.gstRate !== savedRulesSnapshot.gstRate ||
+      currentRules.gstInclusive !== savedRulesSnapshot.gstInclusive;
+
+    const totalChanges = serviceChanges + rateChanges + (rulesChanged ? 1 : 0);
+    const parts: string[] = [];
+    if (serviceChanges > 0) parts.push(`${serviceChanges} service${serviceChanges > 1 ? 's' : ''}`);
+    if (rateChanges > 0) parts.push(`${rateChanges} rate${rateChanges > 1 ? 's' : ''}`);
+    if (rulesChanged) parts.push('billing rules');
+
+    return {
+      isDirty: totalChanges > 0,
+      totalChanges,
+      label: parts.join(', ') || 'Unsaved changes',
+    };
+  }, [
+    storeServices,
+    savedServicesSnapshot,
+    rows,
+    savedRowsSnapshot,
+    currentRules,
+    savedRulesSnapshot,
+  ]);
+
+  const enabledCount = useMemo(
+    () => storeServices.filter((s) => s.isActive).length,
+    [storeServices],
+  );
+
+  const disabledCount = useMemo(
+    () => storeServices.filter((s) => !s.isActive).length,
+    [storeServices],
+  );
+
+  const visibleStoreServices = useMemo(() => {
+    if (serviceFilterTab === 'ON') return storeServices.filter((s) => s.isActive);
+    if (serviceFilterTab === 'OFF') return storeServices.filter((s) => !s.isActive);
+    return storeServices;
+  }, [storeServices, serviceFilterTab]);
 
   const categoryChoices = useMemo(
     () => categories.filter((c) => c !== 'All'),
@@ -340,52 +525,20 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     });
   }, [rows, selectedCategory, searchQuery, showOnlyActiveRows, activeServiceNames]);
 
-  const persistRatesSnapshot = async (
-    nextRows: PriceMappingRow[],
-    nextActiveServices: Set<string>,
-  ) => {
-    return apiFetch('/api/v1/store/rates/bulk', {
-      method: 'POST',
-      body: JSON.stringify({
-        rates: nextRows.map((r) => ({
-          categoryName: r.categoryName,
-          garmentTypeName: r.garmentName,
-          serviceName: r.serviceName,
-          basePrice: r.basePrice,
-          isVisibleInPos:
-            r.isActive && nextActiveServices.has(r.serviceName.toLowerCase()),
-        })),
-      }),
-    });
-  };
-
   const handleAddStoreService = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newServiceName.trim();
     if (!clean) return;
 
-    const exists = storeServices.some(
+    const existing = storeServices.find(
       (s) => s.name.toLowerCase() === clean.toLowerCase(),
     );
-    if (exists) {
-      const nextServices = storeServices.map((s) =>
-        s.name.toLowerCase() === clean.toLowerCase() ? { ...s, isActive: true } : s,
+    if (existing) {
+      setStoreServices((prev) =>
+        prev.map((s) => (s.id === existing.id ? { ...s, isActive: true } : s)),
       );
-      const nextRows = rows.map((r) =>
-        r.serviceName.toLowerCase() === clean.toLowerCase() ? { ...r, isActive: true } : r,
-      );
-      setStoreServices(nextServices);
-      setRows(nextRows);
       setNewServiceName('');
-      try {
-        await persistRatesSnapshot(
-          nextRows,
-          new Set(nextServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
-        );
-        showToast(`Enabled "${clean}"`);
-      } catch (err: any) {
-        alert(err?.message || `Failed to enable "${clean}".`);
-      }
+      showToast(`Turned ON "${existing.name}" — click Save Changes to apply.`);
       return;
     }
 
@@ -399,16 +552,14 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         }),
       });
 
-      const nextServices: StoreServiceItem[] = [
-        ...storeServices,
-        {
-          id: String(created?.id || `svc-${Date.now()}`),
-          name: String(created?.name || clean),
-          isActive: created?.isActive !== false,
-        },
-      ];
+      const createdItem: StoreServiceItem = {
+        id: String(created?.id || `svc-${Date.now()}`),
+        name: String(created?.name || clean),
+        isActive: normalizeServiceActive(created) || created?.isActive !== false,
+      };
 
-      setStoreServices(nextServices);
+      setStoreServices((prev) => [...prev, createdItem]);
+      setSavedServicesSnapshot((prev) => [...prev, createdItem]);
       setNewServiceName('');
       showToast(`Added service "${clean}"`);
     } catch (err: any) {
@@ -418,44 +569,10 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     }
   };
 
-  const handleToggleStoreService = async (id: string) => {
-    const target = storeServices.find((s) => s.id === id);
-    if (!target) return;
-    const nextActive = !target.isActive;
-
-    const nextServices = storeServices.map((s) =>
-      s.id === id ? { ...s, isActive: nextActive } : s,
+  const handleToggleStoreService = (id: string) => {
+    setStoreServices((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, isActive: !s.isActive } : s)),
     );
-    const nextRows = rows.map((r) =>
-      r.serviceName.toLowerCase() === target.name.toLowerCase()
-        ? { ...r, isActive: nextActive }
-        : r,
-    );
-
-    setStoreServices(nextServices);
-    setRows(nextRows);
-
-    try {
-      await persistRatesSnapshot(
-        nextRows,
-        new Set(nextServices.filter((s) => s.isActive).map((s) => s.name.toLowerCase())),
-      );
-      showToast(`${nextActive ? 'Enabled' : 'Disabled'} "${target.name}"`);
-    } catch (err: any) {
-      alert(err?.message || `Failed to update "${target.name}".`);
-    }
-  };
-
-  const handleSaveStoreServices = async () => {
-    setSavingServices(true);
-    try {
-      await persistRatesSnapshot(rows, activeServiceNames);
-      showToast('Store services saved to database.');
-    } catch (err: any) {
-      alert(err?.message || 'Failed to save store services.');
-    } finally {
-      setSavingServices(false);
-    }
   };
 
   const handlePriceChange = (id: string, val: string) => {
@@ -471,6 +588,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   };
 
   const openAddGarmentModal = () => {
+    void ensureCatalogMeta();
     const defaultCat =
       selectedCategory !== 'All' ? selectedCategory : categoryChoices[0] || '';
     setModalCategory(defaultCat);
@@ -480,6 +598,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     setModalServiceRows(
       storeServices.map((svc, index) => ({
         serviceName: svc.name,
+        serviceActive: svc.isActive,
         checked: svc.isActive && index < 2,
         price: '0',
       })),
@@ -547,61 +666,83 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
     setGarmentMenuOpen(false);
     setModalOpen(false);
-    showToast(`Staged ${chosen.length} rate(s) for ${cleanGarment} — click Save Rates to persist.`);
-  };
-
-  const handleSaveRates = async () => {
-    setSavingRates(true);
-    try {
-      const res = await persistRatesSnapshot(rows, activeServiceNames);
-      showToast(`Saved ${res?.updated ?? rows.length} rate change(s) to database.`);
-    } catch (err: any) {
-      alert(err?.message || 'Failed to save garment rates.');
-    } finally {
-      setSavingRates(false);
-    }
-  };
-
-  const handleSaveBillingRules = async () => {
-    setSavingRules(true);
-    try {
-      const payload = {
-        expressFee: Math.max(0, Number(expressFee) || 0),
-        gstEnabled,
-        gstRate: Math.max(0, Number(gstRate) || 0),
-        gstInclusive,
-      };
-      const updatedTenant = await apiFetch('/api/v1/store/settings', {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-
-      if (updatedTenant) {
-        setExpressFee(String(updatedTenant.expressFee ?? payload.expressFee));
-        setGstEnabled(Boolean(updatedTenant.gstEnabled ?? payload.gstEnabled));
-        setGstRate(String(updatedTenant.gstRate ?? payload.gstRate));
-        setGstInclusive(
-          updatedTenant.gstInclusive !== undefined
-            ? Boolean(updatedTenant.gstInclusive)
-            : payload.gstInclusive,
-        );
-        onTenantUpdated?.(updatedTenant);
-      }
-      showToast('Billing rules saved.');
-    } catch (err: any) {
-      alert(err?.message || 'Failed to save billing rules.');
-    } finally {
-      setSavingRules(false);
-    }
+    showToast(`Added ${chosen.length} rate(s) for ${cleanGarment} — click Save Changes to apply.`);
   };
 
   const handleResetPrices = () => {
     setRows((prev) => prev.map((r) => ({ ...r, basePrice: 0 })));
-    showToast('All rates reset to ₹0 (click Save Rates to persist).');
+  };
+
+  const handleDiscardChanges = () => {
+    setStoreServices(savedServicesSnapshot);
+    setRows(savedRowsSnapshot);
+    setExpressFee(String(savedRulesSnapshot.expressFee));
+    setGstEnabled(savedRulesSnapshot.gstEnabled);
+    setGstRate(String(savedRulesSnapshot.gstRate));
+    setGstInclusive(savedRulesSnapshot.gstInclusive);
+    showToast('Discarded unsaved changes.');
+  };
+
+  const handleSaveAllChanges = async () => {
+    if (savingAll) return;
+    setSavingAll(true);
+
+    const payload = {
+      serviceStates: storeServices.map((s) => ({
+        id: s.id,
+        name: s.name,
+        isActive: s.isActive,
+      })),
+      rates: rows.map((r) => ({
+        categoryName: r.categoryName,
+        garmentTypeName: r.garmentName,
+        serviceName: r.serviceName,
+        basePrice: r.basePrice,
+        isVisibleInPos:
+          r.isActive && activeServiceNames.has(r.serviceName.toLowerCase()),
+      })),
+      billingRules: currentRules,
+    };
+
+    try {
+      try {
+        const res = await apiFetch('/api/v1/store/configuration', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        if (res?.billingRules) {
+          onTenantUpdated?.(res.billingRules);
+        }
+      } catch {
+        await apiFetch('/api/v1/store/rates/bulk', {
+          method: 'POST',
+          body: JSON.stringify({
+            rates: payload.rates,
+            serviceStates: payload.serviceStates,
+          }),
+        });
+        const updatedTenant = await apiFetch('/api/v1/store/settings', {
+          method: 'PATCH',
+          body: JSON.stringify(payload.billingRules),
+        });
+        if (updatedTenant) {
+          onTenantUpdated?.(updatedTenant);
+        }
+      }
+
+      setSavedServicesSnapshot(storeServices);
+      setSavedRowsSnapshot(rows);
+      setSavedRulesSnapshot(currentRules);
+      showToast('All changes saved.');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to save changes.');
+    } finally {
+      setSavingAll(false);
+    }
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-5">
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 pb-24 space-y-5">
       {toastMsg && (
         <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -616,12 +757,12 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             Services &amp; Pricing
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Configure store services, garment rates, and billing rules for Counter Billing
+            Manage offered services, garment rates, and billing rules in one place
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <div className="relative w-full sm:w-64">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative w-full sm:w-60">
             <Search className="w-4 h-4 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
             <input
               type="text"
@@ -631,82 +772,112 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
             />
           </div>
+
           <button
             type="button"
             onClick={openAddGarmentModal}
-            className="px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0 transition"
+            className="px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-[#4338CA] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
           >
             <Plus className="w-4 h-4" />
             <span>Add Garment Rates</span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleSaveAllChanges}
+            disabled={savingAll || !dirtySummary.isDirty}
+            className="px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0 transition disabled:opacity-45"
+          >
+            {savingAll ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4" />
+            )}
+            <span>{savingAll ? 'Saving...' : 'Save Changes'}</span>
+          </button>
         </div>
       </div>
 
-      {/* Store Services (Add + Enable / Disable) */}
+      {/* Store Services Section */}
       <section className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-extrabold text-slate-900">Store Services</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Add new services or toggle services your store currently offers
-            </p>
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-extrabold text-slate-900">Store Services</h2>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold tabular-nums">
+                {enabledCount} Turned On
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold tabular-nums">
+                {disabledCount} Turned Off
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'ALL', label: `All (${storeServices.length})` },
+                  { id: 'ON', label: `Turned On (${enabledCount})` },
+                  { id: 'OFF', label: `Turned Off (${disabledCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setServiceFilterTab(tab.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                    serviceFilterTab === tab.id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+              <span className="text-xs text-slate-500 ml-1">
+                Turned-on services appear in Counter Billing; turned-off stay hidden.
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <form onSubmit={handleAddStoreService} className="flex items-center gap-2">
-              <input
-                type="text"
-                value={newServiceName}
-                onChange={(e) => setNewServiceName(e.target.value)}
-                placeholder="New service name..."
-                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 w-44 sm:w-52 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-              />
-              <button
-                type="submit"
-                disabled={addingService || !newServiceName.trim()}
-                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
-              >
-                {addingService ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5" />
-                )}
-                <span>Add Service</span>
-              </button>
-            </form>
-
+          <form onSubmit={handleAddStoreService} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newServiceName}
+              onChange={(e) => setNewServiceName(e.target.value)}
+              placeholder="New service name..."
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 w-44 sm:w-52 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+            />
             <button
-              type="button"
-              onClick={handleSaveStoreServices}
-              disabled={savingServices}
-              className="px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 shrink-0"
+              type="submit"
+              disabled={addingService || !newServiceName.trim()}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
             >
-              {savingServices ? (
+              {addingService ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Save className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" />
               )}
-              <span>Save Services</span>
+              <span>Add Service</span>
             </button>
-          </div>
+          </form>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          {storeServices.map((svc) => {
+          {visibleStoreServices.map((svc) => {
             const ServiceIcon = getServiceIcon(svc.name);
             return (
               <div
                 key={svc.id}
                 className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-2.5 transition ${
                   svc.isActive
-                    ? 'bg-indigo-50/60 border-indigo-200 text-slate-900'
-                    : 'bg-slate-50 border-slate-200 text-slate-400'
+                    ? 'bg-emerald-50/50 border-emerald-200 text-slate-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-500'
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5">
                   <ServiceIcon
                     className={`w-3.5 h-3.5 shrink-0 ${
-                      svc.isActive ? 'text-[#4F46E5]' : 'text-slate-400'
+                      svc.isActive ? 'text-emerald-600' : 'text-slate-400'
                     }`}
                   />
                   <span>{svc.name}</span>
@@ -719,7 +890,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                   className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
                     svc.isActive ? 'bg-emerald-500' : 'bg-slate-300'
                   }`}
-                  title={svc.isActive ? 'Disable service' : 'Enable service'}
+                  title={svc.isActive ? 'Turn off service' : 'Turn on service'}
                 >
                   <span
                     className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition ${
@@ -756,7 +927,6 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
       {/* Main Split Content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Card: Garment & Service Price Map */}
         <div className="lg:col-span-8 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -788,19 +958,6 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                 <RotateCcw className="w-3 h-3" />
                 <span>Reset ₹0</span>
               </button>
-              <button
-                type="button"
-                onClick={handleSaveRates}
-                disabled={savingRates}
-                className="px-3.5 py-1.5 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
-              >
-                {savingRates ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>Save Rates</span>
-              </button>
             </div>
           </div>
 
@@ -812,7 +969,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             </div>
           ) : filteredRows.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 py-8 px-4 text-center text-xs text-slate-400">
-              No active garment rate mappings in this view. Enable a service above, switch to
+              No active garment rate mappings in this view. Turn on a service above, switch to
               &ldquo;All Rows&rdquo;, or click &ldquo;Add Garment Rates&rdquo;.
             </div>
           ) : (
@@ -840,7 +997,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                         </p>
                         <p className="text-[11px] text-slate-500 truncate">
                           {row.categoryName} → {row.serviceName}
-                          {!serviceEnabled ? ' (Service Disabled)' : ''}
+                          {!serviceEnabled ? ' (Service Turned Off)' : ''}
                         </p>
                       </div>
                     </div>
@@ -885,7 +1042,10 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
         {/* Right Card: Billing Rules */}
         <div className="lg:col-span-4 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-5 lg:sticky lg:top-20">
-          <h2 className="text-sm font-extrabold text-slate-900">Billing Rules</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-extrabold text-slate-900">Billing Rules</h2>
+            <span className="text-[11px] text-slate-400">Saved with Save Changes</span>
+          </div>
 
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">
@@ -961,27 +1121,42 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               </div>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Floating Unsaved Changes Bar */}
+      {dirtySummary.isDirty && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700/80 flex items-center gap-3 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
+            <span className="w-2 h-2 rounded-full bg-amber-400" />
+            <span>Unsaved: {dirtySummary.label}</span>
+          </span>
 
           <button
             type="button"
-            onClick={handleSaveBillingRules}
-            disabled={savingRules}
-            className="w-full py-3 px-4 rounded-2xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-xs transition disabled:opacity-60"
+            onClick={handleDiscardChanges}
+            disabled={savingAll}
+            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold inline-flex items-center gap-1 disabled:opacity-50"
           >
-            {savingRules ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Saving Rules...</span>
-              </>
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>Discard</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSaveAllChanges}
+            disabled={savingAll}
+            className="px-3.5 py-1.5 rounded-xl bg-[#4F46E5] hover:bg-indigo-600 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {savingAll ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <>
-                <Save className="w-4 h-4" />
-                <span>Save Billing Rules</span>
-              </>
+              <Save className="w-3.5 h-3.5" />
             )}
+            <span>{savingAll ? 'Saving...' : 'Save Changes'}</span>
           </button>
         </div>
-      </div>
+      )}
 
       {/* Add Garment Rates Modal */}
       {modalOpen && (
@@ -1144,6 +1319,11 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                           <span className="text-xs font-semibold text-slate-800 truncate">
                             {svc.serviceName}
                           </span>
+                          {!svc.serviceActive && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
+                              Turned Off
+                            </span>
+                          )}
                         </label>
 
                         <div className="relative w-24 shrink-0">
@@ -1198,7 +1378,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                 form="add-garment-rates-form"
                 className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold shadow-xs"
               >
-                Save Rates
+                Add Rates
               </button>
             </div>
           </div>

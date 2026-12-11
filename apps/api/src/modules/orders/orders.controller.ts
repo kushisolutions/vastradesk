@@ -26,6 +26,62 @@ function normalizeIndianMobile(raw: string): string {
   return digits;
 }
 
+const ORDER_LIST_SELECT = {
+  id: true,
+  tenantId: true,
+  customerId: true,
+  orderNumber: true,
+  publicToken: true,
+  status: true,
+  rackLocation: true,
+  expressFee: true,
+  gstAmount: true,
+  totalAmount: true,
+  paidAmount: true,
+  paymentStatus: true,
+  paymentMode: true,
+  expectedDeliveryAt: true,
+  deliveredAt: true,
+  createdAt: true,
+  customer: {
+    select: {
+      id: true,
+      name: true,
+      phone: true,
+    },
+  },
+  items: {
+    select: {
+      id: true,
+      serviceId: true,
+      quantity: true,
+      unitPrice: true,
+      tagCode: true,
+      itemNotes: true,
+      damagePhotoUrl: true,
+      service: {
+        select: {
+          id: true,
+          itemName: true,
+          serviceType: true,
+          category: true,
+        },
+      },
+    },
+  },
+} as const;
+
+function mapStatusQueryToPrisma(status?: string): any {
+  const normalized = String(status || '').trim().toUpperCase();
+  if (!normalized || normalized === 'ALL' || normalized === 'ALL_ACTIVE') {
+    return undefined;
+  }
+  if (normalized === 'READY_FOR_PICKUP' || normalized === 'READY_ON_RACK') {
+    return 'READY';
+  }
+  return normalized;
+}
+
 @Controller(['orders', 'api/v1/orders'])
 export class OrdersController {
   constructor(
@@ -54,35 +110,110 @@ export class OrdersController {
     @Headers('authorization') authHeader?: string,
     @Query('q') q?: string,
     @Query('status') status?: string,
+    @Query('period') period?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
     const search = (q || '').trim();
+    const take = Math.min(200, Math.max(1, Number(limit) || 50));
+    const skip = Math.max(0, Number(offset) || 0);
 
-    return this.prisma.order.findMany({
-      where: {
-        tenantId: claims.tenantId,
-        ...(status && status !== 'ALL' ? { status: status as any } : {}),
-        ...(search
-          ? {
-              OR: [
-                { orderNumber: { contains: search, mode: 'insensitive' } },
-                { rackLocation: { contains: search, mode: 'insensitive' } },
-                { customer: { name: { contains: search, mode: 'insensitive' } } },
-                { customer: { phone: { contains: search } } },
-              ],
-            }
-          : {}),
-      },
-      include: {
-        customer: true,
-        items: {
-          include: {
-            service: true,
-          },
+    const now = new Date();
+    let createdAtFilter: { gte?: Date; lte?: Date } | undefined;
+
+    const normalizedPeriod = String(period || 'ALL').toUpperCase();
+    if (normalizedPeriod === 'WEEKLY') {
+      createdAtFilter = { gte: new Date(now.getTime() - 7 * 86400000) };
+    } else if (normalizedPeriod === 'MONTHLY') {
+      createdAtFilter = { gte: new Date(now.getFullYear(), now.getMonth(), 1) };
+    } else if (normalizedPeriod === 'YEARLY') {
+      createdAtFilter = { gte: new Date(now.getFullYear(), 0, 1) };
+    } else if (normalizedPeriod === 'CUSTOM' && (from || to)) {
+      createdAtFilter = {
+        ...(from ? { gte: new Date(`${from}T00:00:00.000`) } : {}),
+        ...(to ? { lte: new Date(`${to}T23:59:59.999`) } : {}),
+      };
+    }
+
+    const baseWhere: any = {
+      tenantId: claims.tenantId,
+      ...(createdAtFilter ? { createdAt: createdAtFilter } : {}),
+      ...(search
+        ? {
+            OR: [
+              { orderNumber: { contains: search, mode: 'insensitive' } },
+              { rackLocation: { contains: search, mode: 'insensitive' } },
+              { customer: { name: { contains: search, mode: 'insensitive' } } },
+              { customer: { phone: { contains: search } } },
+            ],
+          }
+        : {}),
+    };
+
+    const prismaStatus = mapStatusQueryToPrisma(status);
+
+    const [rows, grouped] = await Promise.all([
+      this.prisma.order.findMany({
+        where: {
+          ...baseWhere,
+          ...(prismaStatus ? { status: prismaStatus } : {}),
+          ...(status === 'ALL_ACTIVE'
+            ? { status: { notIn: ['DELIVERED', 'CANCELLED'] } as any }
+            : {}),
         },
+        select: ORDER_LIST_SELECT,
+        orderBy: { createdAt: 'desc' },
+        take: take + 1,
+        skip,
+      }),
+      this.prisma.order.groupBy({
+        by: ['status'],
+        where: baseWhere,
+        _count: { _all: true },
+      }),
+    ]);
+
+    let allActiveCount = 0;
+    let inProcessCount = 0;
+    let readyCount = 0;
+    let deliveredCount = 0;
+    let cancelledCount = 0;
+
+    for (const g of grouped) {
+      const st = String(g.status || '').toUpperCase();
+      const cnt = Number(g._count?._all || 0);
+      if (st === 'DELIVERED') {
+        deliveredCount += cnt;
+      } else if (st === 'CANCELLED') {
+        cancelledCount += cnt;
+      } else {
+        allActiveCount += cnt;
+        if (st === 'READY') {
+          readyCount += cnt;
+        } else {
+          inProcessCount += cnt;
+        }
+      }
+    }
+
+    const hasMore = rows.length > take;
+    const items = hasMore ? rows.slice(0, take) : rows;
+
+    return {
+      items,
+      hasMore,
+      nextOffset: skip + items.length,
+      counts: {
+        ALL_ACTIVE: allActiveCount,
+        IN_PROCESS: inProcessCount,
+        READY_FOR_PICKUP: readyCount,
+        DELIVERED: deliveredCount,
+        CANCELLED: cancelledCount,
       },
-      orderBy: { createdAt: 'desc' },
-    });
+    };
   }
 
   @Get('customers/search')
@@ -106,6 +237,11 @@ export class OrdersController {
           { name: { contains: query, mode: 'insensitive' } },
         ],
       },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+      },
       orderBy: { createdAt: 'desc' },
       take: 10,
     });
@@ -120,10 +256,7 @@ export class OrdersController {
     const claims = verifyRequestSession(req, authHeader);
     const order = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
-      include: {
-        customer: true,
-        items: { include: { service: true } },
-      },
+      select: ORDER_LIST_SELECT,
     });
     if (!order) throw new NotFoundException('Order not found.');
     return order;
@@ -169,29 +302,37 @@ export class OrdersController {
       throw new BadRequestException('Select at least one garment item.');
     }
 
-    const requestedIds = rawItems.map((i) => i.serviceId).filter(Boolean);
+    const requestedIds = Array.from(
+      new Set(rawItems.map((i) => i.serviceId).filter(Boolean)),
+    );
 
-    const [tenant, legacyServices, storeRates, existingOrderCount] = await Promise.all([
-      this.prisma.tenant.findUnique({ where: { id: tenantId } }),
-      this.prisma.service.findMany({
-        where: {
-          tenantId,
-          id: { in: requestedIds },
-        },
-      }),
-      this.prisma.storeServiceRate.findMany({
-        where: {
-          tenantId,
-          id: { in: requestedIds },
-        },
-        include: {
-          category: true,
-          garmentType: true,
-          service: true,
-        },
-      }),
-      this.prisma.order.count({ where: { tenantId } }),
-    ]);
+    const [tenant, legacyServices, storeRates, existingOrderCount, existingCustomer] =
+      await Promise.all([
+        this.prisma.tenant.findUnique({ where: { id: tenantId } }),
+        this.prisma.service.findMany({
+          where: {
+            tenantId,
+            id: { in: requestedIds },
+          },
+        }),
+        this.prisma.storeServiceRate.findMany({
+          where: {
+            tenantId,
+            id: { in: requestedIds },
+          },
+          select: {
+            id: true,
+            basePrice: true,
+            category: { select: { name: true } },
+            garmentType: { select: { name: true } },
+            service: { select: { name: true } },
+          },
+        }),
+        this.prisma.order.count({ where: { tenantId } }),
+        this.prisma.customer.findFirst({
+          where: { tenantId, phone },
+        }),
+      ]);
 
     if (!tenant) throw new NotFoundException('Store not found.');
 
@@ -311,10 +452,7 @@ export class OrdersController {
           }))
       : [];
 
-    let customer = await this.prisma.customer.findFirst({
-      where: { tenantId, phone },
-    });
-
+    let customer = existingCustomer;
     if (customer) {
       if (customer.name !== customerName) {
         customer = await this.prisma.customer.update({
@@ -359,14 +497,7 @@ export class OrdersController {
           create: orderItemsData,
         },
       } as any,
-      include: {
-        customer: true,
-        items: {
-          include: {
-            service: true,
-          },
-        },
-      },
+      select: ORDER_LIST_SELECT,
     });
 
     this.dispatchOrderWhatsApp(tenantId, created.id, 'ORDER_CREATED').catch(() => {});
@@ -384,6 +515,7 @@ export class OrdersController {
     const claims = verifyRequestSession(req, authHeader);
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
+      select: { id: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
 
@@ -395,10 +527,7 @@ export class OrdersController {
         status: 'READY',
         rackLocation,
       } as any,
-      include: {
-        customer: true,
-        items: { include: { service: true } },
-      },
+      select: ORDER_LIST_SELECT,
     });
 
     this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_READY').catch(() => {});
@@ -421,6 +550,7 @@ export class OrdersController {
     const claims = verifyRequestSession(req, authHeader);
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
+      select: { id: true, totalAmount: true, paidAmount: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
 
@@ -445,10 +575,7 @@ export class OrdersController {
             }
           : {}),
       } as any,
-      include: {
-        customer: true,
-        items: { include: { service: true } },
-      },
+      select: ORDER_LIST_SELECT,
     });
 
     if (shouldDeliver) {
@@ -467,12 +594,14 @@ export class OrdersController {
     const claims = verifyRequestSession(req, authHeader);
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
+      select: { id: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
 
     return this.prisma.order.update({
       where: { id: existing.id },
       data: { status: 'CANCELLED' } as any,
+      select: { id: true, status: true },
     });
   }
 
@@ -485,6 +614,7 @@ export class OrdersController {
     const claims = verifyRequestSession(req, authHeader);
     const order = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
+      select: { id: true, status: true, orderNumber: true },
     });
     if (!order) throw new NotFoundException('Order not found.');
 

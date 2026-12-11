@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   RefreshCw,
@@ -17,6 +17,7 @@ import {
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
 import { UpiQrCode } from '../components/UpiQrCode';
+import { toast, confirmDialog } from '../components/Toast';
 
 export type OrderStatusFilter =
   | 'ALL_ACTIVE'
@@ -24,6 +25,8 @@ export type OrderStatusFilter =
   | 'READY_FOR_PICKUP'
   | 'DELIVERED'
   | 'CANCELLED';
+
+export type OrderDatePeriod = 'ALL' | 'WEEKLY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 
 interface OrdersPageProps {
   tenant?: any;
@@ -52,6 +55,7 @@ interface OrderRecord {
   orderNumber: string;
   status: string;
   rackLocation?: string | null;
+  expressFee?: number;
   totalAmount: number;
   paidAmount: number;
   advanceMode?: string | null;
@@ -68,11 +72,32 @@ interface OrderRecord {
   items?: OrderLineItem[];
 }
 
+const PAGE_SIZE = 50;
 const RACK_OPTIONS = ['A-1', 'A-2', 'B-1', 'B-2', 'C-1', 'C-2', 'H-1', 'H-2'];
+
+const EMPTY_COUNTS: Record<OrderStatusFilter, number> = {
+  ALL_ACTIVE: 0,
+  IN_PROCESS: 0,
+  READY_FOR_PICKUP: 0,
+  DELIVERED: 0,
+  CANCELLED: 0,
+};
+
+function toIsoInputDate(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 function normalizeStatus(raw?: string): string {
   const s = String(raw || '').toUpperCase();
-  if (s === 'READY' || s === 'READY_ON_RACK') return 'READY_FOR_PICKUP';
+  if (s === 'READY' || s === 'READY_FOR_PICKUP' || s === 'READY_ON_RACK') {
+    return 'READY_FOR_PICKUP';
+  }
+  if (s === 'RECEIVED' || s === 'IN_PROCESS' || s === 'PROCESSING' || s === 'WASHING') {
+    return 'IN_PROCESS';
+  }
   return s || 'IN_PROCESS';
 }
 
@@ -117,10 +142,22 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   onNavigate,
 }) => {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [counts, setCounts] = useState<Record<OrderStatusFilter, number>>(EMPTY_COUNTS);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+
   const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>(initialStatusFilter);
+  const [datePeriod, setDatePeriod] = useState<OrderDatePeriod>('ALL');
+  const [customFrom, setCustomFrom] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 7);
+    return toIsoInputDate(d);
+  });
+  const [customTo, setCustomTo] = useState<string>(() => toIsoInputDate(new Date()));
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
 
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [checkoutOrder, setCheckoutOrder] = useState<OrderRecord | null>(null);
@@ -128,70 +165,143 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [collectMode, setCollectMode] = useState<'CASH' | 'UPI'>('UPI');
   const [completingPickup, setCompletingPickup] = useState(false);
 
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     setStatusFilter(initialStatusFilter);
   }, [initialStatusFilter]);
 
-  const fetchOrders = useCallback(async (isManualRefresh = false) => {
-    if (isManualRefresh) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const res = await apiFetch('/api/v1/orders').catch(() => []);
-      const list = Array.isArray(res) ? res : res?.orders || res?.data || [];
-      setOrders(Array.isArray(list) ? list : []);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const buildOrdersUrl = useCallback(
+    (offsetValue: number) => {
+      const params = new URLSearchParams();
+      params.set('limit', String(PAGE_SIZE));
+      params.set('offset', String(offsetValue));
+      if (statusFilter && statusFilter !== 'ALL_ACTIVE') {
+        params.set('status', statusFilter);
+      }
+      if (datePeriod !== 'ALL') {
+        params.set('period', datePeriod);
+      }
+      if (datePeriod === 'CUSTOM') {
+        if (customFrom) params.set('from', customFrom);
+        if (customTo) params.set('to', customTo);
+      }
+      if (debouncedSearch) {
+        params.set('q', debouncedSearch);
+      }
+      return `/api/v1/orders?${params.toString()}`;
+    },
+    [statusFilter, datePeriod, customFrom, customTo, debouncedSearch],
+  );
+
+  const fetchOrdersPage = useCallback(
+    async ({
+      offset = 0,
+      append = false,
+      manual = false,
+    }: {
+      offset?: number;
+      append?: boolean;
+      manual?: boolean;
+    } = {}) => {
+      if (append) {
+        setLoadingMore(true);
+      } else if (manual) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
+      try {
+        const res = await apiFetch(buildOrdersUrl(offset)).catch(() => null);
+        const list: OrderRecord[] = Array.isArray(res)
+          ? res
+          : Array.isArray(res?.items)
+            ? res.items
+            : Array.isArray(res?.orders)
+              ? res.orders
+              : [];
+        const serverHasMore =
+          typeof res?.hasMore === 'boolean' ? res.hasMore : list.length === PAGE_SIZE;
+
+        setOrders((prev) => {
+          if (!append) return list;
+          const seen = new Set(prev.map((o) => o.id));
+          const merged = [...prev];
+          for (const row of list) {
+            if (!seen.has(row.id)) {
+              seen.add(row.id);
+              merged.push(row);
+            }
+          }
+          return merged;
+        });
+
+        if (res?.counts && typeof res.counts === 'object') {
+          setCounts({
+            ALL_ACTIVE: Number(res.counts.ALL_ACTIVE ?? 0),
+            IN_PROCESS: Number(res.counts.IN_PROCESS ?? 0),
+            READY_FOR_PICKUP: Number(res.counts.READY_FOR_PICKUP ?? 0),
+            DELIVERED: Number(res.counts.DELIVERED ?? 0),
+            CANCELLED: Number(res.counts.CANCELLED ?? 0),
+          });
+        }
+        setHasMore(serverHasMore);
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+        setRefreshing(false);
+      }
+    },
+    [buildOrdersUrl],
+  );
 
   useEffect(() => {
-    fetchOrders(false);
-  }, [fetchOrders]);
+    void fetchOrdersPage({ offset: 0, append: false });
+  }, [fetchOrdersPage]);
 
-  const counts = useMemo(() => {
-    let inProcess = 0;
-    let ready = 0;
-    let delivered = 0;
-    let cancelled = 0;
+  const handleLoadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore) return;
+    void fetchOrdersPage({ offset: orders.length, append: true });
+  }, [loading, loadingMore, hasMore, orders.length, fetchOrdersPage]);
 
-    for (const o of orders) {
-      const st = normalizeStatus(o.status);
-      if (st === 'DELIVERED') delivered++;
-      else if (st === 'CANCELLED') cancelled++;
-      else if (st === 'READY_FOR_PICKUP') ready++;
-      else inProcess++;
-    }
+  useEffect(() => {
+    const node = loadMoreRef.current;
+    if (!node || !hasMore || loading) return;
 
-    return {
-      allActive: inProcess + ready,
-      inProcess,
-      ready,
-      delivered,
-      cancelled,
-    };
-  }, [orders]);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !loadingMore) {
+          handleLoadMore();
+        }
+      },
+      { rootMargin: '220px' },
+    );
 
-  const filteredOrders = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore, loading, loadingMore, handleLoadMore]);
+
+  const visibleOrders = useMemo(() => {
     return orders.filter((o) => {
       const st = normalizeStatus(o.status);
-      if (statusFilter === 'ALL_ACTIVE' && (st === 'DELIVERED' || st === 'CANCELLED')) {
-        return false;
+      if (statusFilter === 'ALL_ACTIVE') {
+        return st !== 'DELIVERED' && st !== 'CANCELLED';
       }
-      if (statusFilter === 'IN_PROCESS' && st !== 'IN_PROCESS') return false;
-      if (statusFilter === 'READY_FOR_PICKUP' && st !== 'READY_FOR_PICKUP') return false;
-      if (statusFilter === 'DELIVERED' && st !== 'DELIVERED') return false;
-      if (statusFilter === 'CANCELLED' && st !== 'CANCELLED') return false;
-
-      if (!q) return true;
-      const numMatch = String(o.orderNumber || '').toLowerCase().includes(q);
-      const nameMatch = String(o.customer?.name || '').toLowerCase().includes(q);
-      const phoneMatch = String(o.customer?.phone || '').toLowerCase().includes(q);
-      const rackMatch = String(o.rackLocation || '').toLowerCase().includes(q);
-      return numMatch || nameMatch || phoneMatch || rackMatch;
+      if (statusFilter === 'IN_PROCESS') return st === 'IN_PROCESS';
+      if (statusFilter === 'READY_FOR_PICKUP') return st === 'READY_FOR_PICKUP';
+      if (statusFilter === 'DELIVERED') return st === 'DELIVERED';
+      if (statusFilter === 'CANCELLED') return st === 'CANCELLED';
+      return true;
     });
-  }, [orders, statusFilter, searchQuery]);
+  }, [orders, statusFilter]);
 
   const handleAssignRack = async (order: OrderRecord, nextRack: string) => {
     if (!nextRack) return;
@@ -205,8 +315,43 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       setOrders((prev) =>
         prev.map((row) => (row.id === order.id ? { ...row, ...rec } : row)),
       );
+      void fetchOrdersPage({ offset: 0, append: false });
+      toast.success(`Rack ${nextRack} assigned`, `Order ${order.orderNumber} is ready for pickup.`);
     } catch (err: any) {
-      alert(err?.message || 'Could not update rack assignment.');
+      toast.error('Rack assignment failed', err?.message || 'Could not update rack assignment.');
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const handleCancelOrder = async (order: OrderRecord) => {
+    const confirmed = await confirmDialog({
+      title: `Cancel Order · ${order.orderNumber}`,
+      message: `Are you sure you want to cancel order ${order.orderNumber} for ${
+        order.customer?.name || 'Customer'
+      }? It will move to the Cancelled filter.`,
+      metaLabel: 'Order Total',
+      metaValue: `₹${Number(order.totalAmount || 0)}`,
+      confirmText: 'Cancel Order',
+      cancelText: 'Keep Order',
+      destructive: true,
+    });
+    if (!confirmed) return;
+
+    setBusyOrderId(order.id);
+    try {
+      await apiFetch(`/api/v1/orders/${order.id}/cancel`, {
+        method: 'PATCH',
+      });
+      setOrders((prev) =>
+        prev.map((row) =>
+          row.id === order.id ? { ...row, status: 'CANCELLED' } : row,
+        ),
+      );
+      void fetchOrdersPage({ offset: 0, append: false });
+      toast.success(`Order ${order.orderNumber} cancelled`, 'Moved to Cancelled filter.');
+    } catch (err: any) {
+      toast.error('Cancellation failed', err?.message || 'Could not cancel order.');
     } finally {
       setBusyOrderId(null);
     }
@@ -218,9 +363,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       await apiFetch(`/api/v1/orders/${order.id}/resend-whatsapp`, {
         method: 'POST',
       });
-      alert(`WhatsApp update sent for ${order.orderNumber}.`);
+      toast.success('WhatsApp update sent', `Notification queued for ${order.orderNumber}.`);
     } catch (err: any) {
-      alert(err?.message || 'Could not send WhatsApp update.');
+      toast.error('WhatsApp update failed', err?.message || 'Could not send WhatsApp update.');
     } finally {
       setBusyOrderId(null);
     }
@@ -259,35 +404,42 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         prev.map((row) => (row.id === checkoutOrder.id ? { ...row, ...rec } : row)),
       );
       setCheckoutOrder(null);
+      void fetchOrdersPage({ offset: 0, append: false });
+      toast.success(
+        `Order ${checkoutOrder.orderNumber} delivered`,
+        extraPaid > 0 ? `Collected ₹${extraPaid} via ${collectMode}.` : 'Marked as delivered.',
+      );
     } catch (err: any) {
-      alert(err?.message || 'Could not complete delivery.');
+      toast.error('Delivery failed', err?.message || 'Could not complete delivery.');
     } finally {
       setCompletingPickup(false);
     }
   };
 
-  const filterTabs: Array<{
-    key: OrderStatusFilter;
-    label: string;
-    count: number;
-  }> = [
-    { key: 'ALL_ACTIVE', label: 'All Active', count: counts.allActive },
-    { key: 'IN_PROCESS', label: 'In Process', count: counts.inProcess },
-    { key: 'READY_FOR_PICKUP', label: 'Ready on Rack', count: counts.ready },
-    { key: 'DELIVERED', label: 'Delivered', count: counts.delivered },
-    { key: 'CANCELLED', label: 'Cancelled', count: counts.cancelled },
+  const statusTabs: Array<{ key: OrderStatusFilter; label: string }> = [
+    { key: 'ALL_ACTIVE', label: 'All Active' },
+    { key: 'IN_PROCESS', label: 'In Process' },
+    { key: 'READY_FOR_PICKUP', label: 'Ready on Rack' },
+    { key: 'DELIVERED', label: 'Delivered' },
+    { key: 'CANCELLED', label: 'Cancelled' },
+  ];
+
+  const periodTabs: Array<{ key: OrderDatePeriod; label: string }> = [
+    { key: 'ALL', label: 'All Time' },
+    { key: 'WEEKLY', label: 'Weekly' },
+    { key: 'MONTHLY', label: 'Monthly' },
+    { key: 'YEARLY', label: 'Yearly' },
+    { key: 'CUSTOM', label: 'Custom Range' },
   ];
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-5">
+      {/* Header & Search */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
             Orders &amp; Rack Tracking
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Track garment progress, assign rack locations, and collect pickup payments.
-          </p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -313,7 +465,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
           <button
             type="button"
-            onClick={() => fetchOrders(true)}
+            onClick={() => fetchOrdersPage({ offset: 0, append: false, manual: true })}
             disabled={refreshing}
             title="Refresh Orders"
             className="p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 shrink-0 transition"
@@ -323,46 +475,97 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        {filterTabs.map((tab) => {
-          const active = statusFilter === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setStatusFilter(tab.key)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition tabular-nums ${
-                active
-                  ? 'bg-[#161B2E] text-white border-[#161B2E] shadow-2xs'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              {tab.label} ({tab.count})
-            </button>
-          );
-        })}
+      {/* Status & Time-Range Filters */}
+      <div className="bg-white border border-slate-200/80 rounded-2xl p-3.5 shadow-2xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {statusTabs.map((tab) => {
+              const active = statusFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.key)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition tabular-nums ${
+                    active
+                      ? 'bg-[#161B2E] text-white border-[#161B2E] shadow-2xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label} ({counts[tab.key] ?? 0})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {periodTabs.map((p) => {
+              const active = datePeriod === p.key;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => setDatePeriod(p.key)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                    active
+                      ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+                      : 'bg-[#F8FAFC] text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {datePeriod === 'CUSTOM' && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-start sm:justify-end gap-3 text-xs">
+            <label className="flex items-center gap-2 font-semibold text-slate-700">
+              <span>From</span>
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums"
+              />
+            </label>
+            <label className="flex items-center gap-2 font-semibold text-slate-700">
+              <span>To</span>
+              <input
+                type="date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums"
+              />
+            </label>
+          </div>
+        )}
       </div>
 
+      {/* Orders List */}
       {loading ? (
         <div className="space-y-4">
-          {[1, 2].map((n) => (
+          {[1, 2, 3].map((n) => (
             <div key={n} className="h-44 rounded-3xl bg-slate-100 animate-pulse" />
           ))}
         </div>
-      ) : filteredOrders.length === 0 ? (
+      ) : visibleOrders.length === 0 ? (
         <div className="bg-white border border-slate-200/80 rounded-3xl p-10 text-center space-y-1">
           <p className="text-sm font-bold text-slate-800">No matching orders found</p>
           <p className="text-xs text-slate-400">
-            Try switching status filters or clearing your search query.
+            Try changing the period, status filter, or search query.
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredOrders.map((order) => {
+          {visibleOrders.map((order) => {
             const st = normalizeStatus(order.status);
             const isReady = st === 'READY_FOR_PICKUP';
             const isDelivered = st === 'DELIVERED';
             const isCancelled = st === 'CANCELLED';
+            const expressFeeVal = Number(order.expressFee || 0);
+            const isExpressOrder = Boolean(order.expressDelivery) || expressFeeVal > 0;
             const totalAmount = Number(order.totalAmount || 0);
             const paidAmount = Number(order.paidAmount || 0);
             const balanceDue = Math.max(0, totalAmount - paidAmount);
@@ -401,7 +604,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       isDelivered
                         ? 'text-emerald-700 font-bold'
                         : isCancelled
-                          ? 'text-rose-600'
+                          ? 'text-rose-600 font-bold'
                           : 'text-slate-400'
                     }`}
                   >
@@ -421,9 +624,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         {order.orderNumber}
                       </span>
 
-                      {order.expressDelivery && (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold">
-                          Express
+                      {isExpressOrder && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold tabular-nums">
+                          Express{expressFeeVal > 0 ? ` · +₹${expressFeeVal}` : ''}
                         </span>
                       )}
 
@@ -542,6 +745,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                               : 'Mark Delivered'}
                           </span>
                         </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleCancelOrder(order)}
+                          className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 text-rose-700 text-xs font-bold inline-flex items-center gap-1 transition disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Cancel</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -549,9 +762,32 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </div>
             );
           })}
+
+          {/* Lazy-load scroll sentinel */}
+          <div ref={loadMoreRef} className="pt-2 pb-6 flex items-center justify-center">
+            {loadingMore ? (
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-[#4F46E5]" />
+                <span>Loading next 50 orders...</span>
+              </div>
+            ) : hasMore ? (
+              <button
+                type="button"
+                onClick={handleLoadMore}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700"
+              >
+                Load Next 50 Orders
+              </button>
+            ) : (
+              <span className="text-[11px] font-medium text-slate-400">
+                All matching orders loaded
+              </span>
+            )}
+          </div>
         </div>
       )}
 
+      {/* Pickup & Payment Modal */}
       {checkoutOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5">
