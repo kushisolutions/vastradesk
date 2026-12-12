@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   StoreHeader,
   PortalRoute,
@@ -19,7 +19,10 @@ import { SuperAdminPage } from './pages/SuperAdminPage';
 import { ToastContainer } from './components/Toast';
 import { apiFetch } from './lib/apiClient';
 import { useTheme } from './lib/useTheme';
-import { Loader2 } from 'lucide-react';
+import { AlertTriangle, CreditCard, Loader2, LogOut } from 'lucide-react';
+
+export type PlanTier = 'TRIAL' | 'STARTER' | 'GROWTH' | 'PRO';
+export type SubscriptionStatus = 'TRIALING' | 'ACTIVE' | 'PAST_DUE' | 'EXPIRED' | 'SUSPENDED';
 
 interface TenantSettings {
   id?: string;
@@ -36,6 +39,15 @@ interface TenantSettings {
   gstin?: string;
   gstRate?: number;
   gstInclusive?: boolean;
+  planTier?: PlanTier | string;
+  subscriptionStatus?: SubscriptionStatus | string;
+  billingCycle?: 'MONTHLY' | 'ANNUAL' | string;
+  trialEndsAt?: string | null;
+  currentPeriodStart?: string | null;
+  currentPeriodEnd?: string | null;
+  maxStaffCount?: number;
+  waQuotaMonthly?: number;
+  waUsedCurrent?: number;
 }
 
 const DEFAULT_TENANT: TenantSettings = {
@@ -47,6 +59,8 @@ const DEFAULT_TENANT: TenantSettings = {
   gstEnabled: false,
   gstRate: 18,
   gstInclusive: true,
+  planTier: 'TRIAL',
+  subscriptionStatus: 'TRIALING',
 };
 
 const VALID_STATUS_FILTERS: OrderStatusFilter[] = [
@@ -59,6 +73,30 @@ const VALID_STATUS_FILTERS: OrderStatusFilter[] = [
 
 function isOwnerOrAdminRole(role: unknown): boolean {
   return ['OWNER', 'SUPER_ADMIN'].includes(String(role || '').toUpperCase());
+}
+
+function isSubscriptionExpired(tenantSettings: TenantSettings): boolean {
+  const status = String(tenantSettings.subscriptionStatus || '').toUpperCase();
+  if (status === 'EXPIRED' || status === 'SUSPENDED') return true;
+
+  const now = Date.now();
+  const tier = String(tenantSettings.planTier || '').toUpperCase();
+
+  if ((tier === 'TRIAL' || status === 'TRIALING') && tenantSettings.trialEndsAt) {
+    const trialEndMs = new Date(tenantSettings.trialEndsAt).getTime();
+    if (!Number.isNaN(trialEndMs) && now > trialEndMs) {
+      return true;
+    }
+  }
+
+  if (status === 'ACTIVE' && tenantSettings.currentPeriodEnd) {
+    const periodEndMs = new Date(tenantSettings.currentPeriodEnd).getTime();
+    if (!Number.isNaN(periodEndMs) && now > periodEndMs) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function pathToPortalRoute(pathname: string, canAccessOwnerRoutes = true): PortalRoute {
@@ -93,6 +131,12 @@ export function App() {
   const [tenant, setTenant] = useState<TenantSettings>(DEFAULT_TENANT);
 
   const isStoreOwner = isOwnerOrAdminRole(currentUser?.role);
+  const subscriptionLocked = useMemo(
+    () => Boolean(currentUser) && !isStoreOwner || Boolean(currentUser)
+      ? isSubscriptionExpired(tenant)
+      : false,
+    [currentUser, isStoreOwner, tenant],
+  );
 
   const [activeRoute, setActiveRoute] = useState<PortalRoute>(() =>
     pathToPortalRoute(window.location.pathname, true),
@@ -329,6 +373,103 @@ export function App() {
           onLogout={() => handleProfileMenuAction('logout')}
         />
       </>
+    );
+  }
+
+  if (subscriptionLocked && !isSuperAdmin) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+        <ToastContainer />
+        <header className="w-full bg-white border-b border-slate-200/80 px-4 sm:px-6 h-16 flex items-center justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-[15px] font-extrabold text-slate-900">
+                {(tenant.name || tenant.storeCode || 'VastraDesk Store').trim()}
+              </span>
+              {(tenant.storeCode || tenant.id) && (
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-700 text-[10px] font-bold">
+                  {(tenant.storeCode || tenant.id || '').trim()}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-400 font-medium">powered by VastraDesk</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleProfileMenuAction('logout')}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </button>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-4">
+          <div className="max-w-lg w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+
+            {isStoreOwner ? (
+              <>
+                <h1 className="text-lg font-extrabold text-slate-900">
+                  Trial / Subscription Expired
+                </h1>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Your 30-day trial or active subscription period for{' '}
+                  <span className="font-semibold text-slate-900">
+                    {tenant.name || 'your store'}
+                  </span>{' '}
+                  has ended. Choose a VastraDesk plan to continue counter billing, rack tracking,
+                  and customer notifications.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <p className="font-bold text-slate-900">Starter</p>
+                    <p className="text-base font-extrabold text-[#4F46E5] mt-0.5">₹999/mo</p>
+                    <p className="text-slate-500 mt-1">800 WA · 1 Staff</p>
+                  </div>
+                  <div className="rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/50 p-3">
+                    <p className="font-bold text-slate-900">Growth</p>
+                    <p className="text-base font-extrabold text-[#4338CA] mt-0.5">₹1,499/mo</p>
+                    <p className="text-slate-600 mt-1">2,500 WA · Photo Proof</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3">
+                    <p className="font-bold text-slate-900">Pro</p>
+                    <p className="text-base font-extrabold text-[#4F46E5] mt-0.5">₹2,499/mo</p>
+                    <p className="text-slate-500 mt-1">6,000 WA · Multi-Staff</p>
+                  </div>
+                </div>
+                <div className="pt-2 flex items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => navigatePortalRoute('pos')}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold transition"
+                  >
+                    <CreditCard className="w-4 h-4" />
+                    <span>Subscribe to a Plan</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h1 className="text-lg font-extrabold text-slate-900">
+                  Store Subscription Inactive
+                </h1>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  The trial or subscription period for{' '}
+                  <span className="font-semibold text-slate-900">
+                    {tenant.name || 'this store'}
+                  </span>{' '}
+                  has ended. Please contact your Store Owner to subscribe to a VastraDesk plan so
+                  counter operations can continue.
+                </p>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
     );
   }
 

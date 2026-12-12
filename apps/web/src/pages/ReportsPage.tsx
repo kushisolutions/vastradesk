@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Users,
   Lightbulb,
+  Lock,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { OrderDatePeriod, OrderStatusFilter } from './OrdersPage';
@@ -77,6 +78,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [customTo, setCustomTo] = useState<string>(() => toIsoInputDate(new Date()));
 
   const exportRef = useRef<HTMLDivElement | null>(null);
+
+  const normalizedPlanTier = String(tenant?.planTier || 'TRIAL').toUpperCase();
+  const hasFullAnalytics = normalizedPlanTier !== 'STARTER';
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -454,89 +458,93 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 print:hidden">
-          <div className="bg-white border border-slate-200/80 rounded-2xl p-1 flex flex-wrap items-center gap-1 shadow-2xs">
-            {periodTabs.map((p) => {
-              const active = datePeriod === p.key;
-              return (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => setDatePeriod(p.key)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                    active
-                      ? 'bg-[#4F46E5] text-white shadow-2xs'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
+          {hasFullAnalytics && (
+            <div className="bg-white border border-slate-200/80 rounded-2xl p-1 flex flex-wrap items-center gap-1 shadow-2xs">
+              {periodTabs.map((p) => {
+                const active = datePeriod === p.key;
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => setDatePeriod(p.key)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                      active
+                        ? 'bg-[#4F46E5] text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <div ref={exportRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setExportMenuOpen((prev) => !prev)}
-              className="px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 shadow-2xs transition"
-            >
-              <Download className="w-3.5 h-3.5 text-[#4F46E5]" />
-              <span>Export</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
-                  exportMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {exportMenuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40"
+          {hasFullAnalytics && (
+            <div ref={exportRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+                className="px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 shadow-2xs transition"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    exportReportCsv(analytics.summary, analytics.exportRows);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
-                >
-                  <FileText className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Download CSV (.csv)</span>
-                </button>
+                <Download className="w-3.5 h-3.5 text-[#4F46E5]" />
+                <span>Export</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                    exportMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    exportReportExcel(analytics.summary, analytics.exportRows);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-[#4F46E5]" />
-                  <span>Download Excel (.xls)</span>
-                </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      exportReportCsv(analytics.summary, analytics.exportRows);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Download CSV (.csv)</span>
+                  </button>
 
-                <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      exportReportExcel(analytics.summary, analytics.exportRows);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#4F46E5]" />
+                    <span>Download Excel (.xls)</span>
+                  </button>
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    exportReportPdfPrint();
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
-                >
-                  <Printer className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Print / Save as PDF</span>
-                </button>
-              </div>
-            )}
-          </div>
+                  <div className="my-1 border-t border-slate-100" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      exportReportPdfPrint();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Print / Save as PDF</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"
@@ -550,7 +558,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
-      {datePeriod === 'CUSTOM' && (
+      {hasFullAnalytics && datePeriod === 'CUSTOM' && (
         <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-start sm:justify-end gap-3 text-xs shadow-2xs print:hidden">
           <label className="flex items-center gap-2 font-semibold text-slate-700">
             <span>From</span>
@@ -665,49 +673,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       )}
 
-      {/* Owner Actionable Insights */}
-      {!loading && analytics.insights.length > 0 && (
-        <div className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs space-y-3.5">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-              <Lightbulb className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-extrabold text-slate-900">
-                Owner Action Signals
-              </h2>
-              <p className="text-[11px] text-slate-500">
-                Key levers for cash collection, counter speed, and service mix
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {analytics.insights.map((ins) => (
-              <div
-                key={ins.title}
-                className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-3.5 flex flex-col justify-between gap-2.5"
-              >
-                <div className="space-y-1">
-                  <p className="text-xs font-extrabold text-slate-900">{ins.title}</p>
-                  <p className="text-[11px] text-slate-600 leading-relaxed">{ins.detail}</p>
-                </div>
-                {ins.actionFilter && onJumpToOrders && (
-                  <button
-                    type="button"
-                    onClick={() => onJumpToOrders(ins.actionFilter!)}
-                    className="self-start text-[11px] font-bold text-[#4F46E5] hover:text-indigo-800 inline-flex items-center gap-1"
-                  >
-                    <span>Review queue</span>
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Compact Queue Drill-Down Strip (Server-Aggregated Counts) */}
       {onJumpToOrders && (
         <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3 tabular-nums">
@@ -732,121 +697,182 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       )}
 
-      {/* Bottom Analytics Row: Service Mix + Retention & Operations */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 tabular-nums">
-        <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-extrabold text-slate-900">
-                Service Mix &amp; Revenue Contribution
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Garment volume, revenue share, and average rate per item
-              </p>
+      {!hasFullAnalytics ? (
+        <div className="bg-white border border-amber-200/90 rounded-3xl p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-800">
+              <Lock className="w-4 h-4 text-amber-600" />
+              <span>Owner Analytics &amp; Exports Included in Growth &amp; Pro</span>
             </div>
-            <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-[#4F46E5] flex items-center justify-center">
-              <Sparkles className="w-4 h-4" />
-            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Your store is currently on <strong>Starter</strong>. Upgrade to{' '}
+              <strong>Growth (₹1,499/mo)</strong> or <strong>Pro (₹2,499/mo)</strong> to unlock
+              service mix breakdown, repeat customer retention, custom date ranges, and CSV/Excel/PDF exports.
+            </p>
           </div>
+        </div>
+      ) : (
+        <>
+          {/* Owner Actionable Insights */}
+          {!loading && analytics.insights.length > 0 && (
+            <div className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs space-y-3.5">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                  <Lightbulb className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-slate-900">
+                    Owner Action Signals
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Key levers for cash collection, counter speed, and service mix
+                  </p>
+                </div>
+              </div>
 
-          {analytics.serviceBreakdown.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">
-              No billed garments in the selected date range yet.
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {analytics.serviceBreakdown.map((svc) => {
-                const sharePct = Math.round(
-                  (svc.revenue / analytics.serviceTotalRevenue) * 100,
-                );
-                const avgItemPrice =
-                  svc.garments > 0 ? Math.round(svc.revenue / svc.garments) : 0;
-                return (
-                  <div key={svc.name} className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-bold text-slate-800 truncate">{svc.name}</span>
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
-                          {sharePct}% share
-                        </span>
-                      </div>
-                      <span className="text-slate-600 font-semibold shrink-0">
-                        {svc.garments} {svc.garments === 1 ? 'item' : 'items'} · Avg{' '}
-                        {formatInr(avgItemPrice)} ·{' '}
-                        <strong className="text-slate-900">{formatInr(svc.revenue)}</strong>
-                      </span>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {analytics.insights.map((ins) => (
+                  <div
+                    key={ins.title}
+                    className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-3.5 flex flex-col justify-between gap-2.5"
+                  >
+                    <div className="space-y-1">
+                      <p className="text-xs font-extrabold text-slate-900">{ins.title}</p>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">{ins.detail}</p>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        style={{ width: `${Math.max(4, sharePct)}%` }}
-                        className="h-full rounded-full bg-[#4F46E5]"
-                      />
-                    </div>
+                    {ins.actionFilter && onJumpToOrders && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToOrders(ins.actionFilter!)}
+                        className="self-start text-[11px] font-bold text-[#4F46E5] hover:text-indigo-800 inline-flex items-center gap-1"
+                      >
+                        <span>Review queue</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
-                );
-              })}
+                ))}
+              </div>
             </div>
           )}
-        </div>
 
-        <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-extrabold text-slate-900">
-                Operations, UPI &amp; Retention
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Channel mix, rack readiness, and repeat customer share
-              </p>
+          {/* Bottom Analytics Row: Service Mix + Retention & Operations */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 tabular-nums">
+            <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Service Mix &amp; Revenue Contribution
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Garment volume, revenue share, and average rate per item
+                  </p>
+                </div>
+                <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-[#4F46E5] flex items-center justify-center">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+              </div>
+
+              {analytics.serviceBreakdown.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">
+                  No billed garments in the selected date range yet.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {analytics.serviceBreakdown.map((svc) => {
+                    const sharePct = Math.round(
+                      (svc.revenue / analytics.serviceTotalRevenue) * 100,
+                    );
+                    const avgItemPrice =
+                      svc.garments > 0 ? Math.round(svc.revenue / svc.garments) : 0;
+                    return (
+                      <div key={svc.name} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-bold text-slate-800 truncate">{svc.name}</span>
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                              {sharePct}% share
+                            </span>
+                          </div>
+                          <span className="text-slate-600 font-semibold shrink-0">
+                            {svc.garments} {svc.garments === 1 ? 'item' : 'items'} · Avg{' '}
+                            {formatInr(avgItemPrice)} ·{' '}
+                            <strong className="text-slate-900">{formatInr(svc.revenue)}</strong>
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            style={{ width: `${Math.max(4, sharePct)}%` }}
+                            className="h-full rounded-full bg-[#4F46E5]"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <TrendingUp className="w-4 h-4" />
+
+            <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Operations, UPI &amp; Retention
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Channel mix, rack readiness, and repeat customer share
+                  </p>
+                </div>
+                <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <TrendingUp className="w-4 h-4" />
+                </div>
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                    <Users className="w-4 h-4 text-indigo-600" />
+                    Repeat Customers ({analytics.repeatRate}%)
+                  </span>
+                  <span className="font-extrabold text-slate-900">
+                    {analytics.repeatCustomers} / {analytics.uniqueCustomers}
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                    <Smartphone className="w-4 h-4 text-emerald-600" />
+                    UPI vs. Cash Share
+                  </span>
+                  <span className="font-extrabold text-slate-900">
+                    UPI {analytics.upiSharePct}% · Cash {analytics.cashSharePct}%
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                    <Zap className="w-4 h-4 text-amber-500" />
+                    Express Orders &amp; Fees
+                  </span>
+                  <span className="font-extrabold text-slate-900">
+                    {analytics.expressOrdersCount} ({formatInr(analytics.expressRevenue)})
+                  </span>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                    <PackageCheck className="w-4 h-4 text-[#4F46E5]" />
+                    Active Orders Awaiting Rack
+                  </span>
+                  <span className="font-extrabold text-slate-900">
+                    {analytics.unassignedRackCount}
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
-
-          <div className="space-y-2.5 text-xs">
-            <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
-              <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
-                <Users className="w-4 h-4 text-indigo-600" />
-                Repeat Customers ({analytics.repeatRate}%)
-              </span>
-              <span className="font-extrabold text-slate-900">
-                {analytics.repeatCustomers} / {analytics.uniqueCustomers}
-              </span>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
-              <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
-                <Smartphone className="w-4 h-4 text-emerald-600" />
-                UPI vs. Cash Share
-              </span>
-              <span className="font-extrabold text-slate-900">
-                UPI {analytics.upiSharePct}% · Cash {analytics.cashSharePct}%
-              </span>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
-              <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
-                <Zap className="w-4 h-4 text-amber-500" />
-                Express Orders &amp; Fees
-              </span>
-              <span className="font-extrabold text-slate-900">
-                {analytics.expressOrdersCount} ({formatInr(analytics.expressRevenue)})
-              </span>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
-              <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
-                <PackageCheck className="w-4 h-4 text-[#4F46E5]" />
-                Active Orders Awaiting Rack
-              </span>
-              <span className="font-extrabold text-slate-900">
-                {analytics.unassignedRackCount}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 };

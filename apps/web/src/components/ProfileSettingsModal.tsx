@@ -9,12 +9,13 @@ import {
   Pencil,
   Trash2,
   Power,
+  CreditCard,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { UpiQrCode } from './UpiQrCode';
 import { toast } from './Toast';
 
-export type SettingsSection = 'profile' | 'upi' | 'password' | 'staff';
+export type SettingsSection = 'profile' | 'upi' | 'password' | 'staff' | 'billing';
 
 interface ProfileSettingsModalProps {
   open: boolean;
@@ -30,7 +31,46 @@ const SECTION_TITLES: Record<SettingsSection, string> = {
   upi: 'UPI ID & QR Settings',
   password: 'Change Password',
   staff: 'Staff Management',
+  billing: 'Subscription & Plan',
 };
+
+const PLAN_OPTIONS: Array<{
+  tier: 'STARTER' | 'GROWTH' | 'PRO';
+  name: string;
+  monthlyPrice: number;
+  annualPrice: number;
+  waQuota: number;
+  staffLimitLabel: string;
+  maxStaff: number;
+}> = [
+  {
+    tier: 'STARTER',
+    name: 'Starter',
+    monthlyPrice: 999,
+    annualPrice: 9990,
+    waQuota: 800,
+    staffLimitLabel: '1 Staff',
+    maxStaff: 1,
+  },
+  {
+    tier: 'GROWTH',
+    name: 'Growth',
+    monthlyPrice: 1499,
+    annualPrice: 14990,
+    waQuota: 2500,
+    staffLimitLabel: 'Up to 5 Staff',
+    maxStaff: 5,
+  },
+  {
+    tier: 'PRO',
+    name: 'Pro',
+    monthlyPrice: 2499,
+    annualPrice: 24990,
+    waQuota: 6000,
+    staffLimitLabel: 'Unlimited Staff',
+    maxStaff: 999,
+  },
+];
 
 export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   open,
@@ -77,8 +117,27 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   } | null>(null);
   const [copiedCred, setCopiedCred] = useState(false);
 
+  const [selectedPlanTier, setSelectedPlanTier] = useState<'STARTER' | 'GROWTH' | 'PRO'>(
+    (['STARTER', 'GROWTH', 'PRO'].includes(String(tenant?.planTier || '').toUpperCase())
+      ? String(tenant.planTier).toUpperCase()
+      : 'GROWTH') as 'STARTER' | 'GROWTH' | 'PRO',
+  );
+  const [selectedCycle, setSelectedCycle] = useState<'MONTHLY' | 'ANNUAL'>(
+    String(tenant?.billingCycle || '').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY',
+  );
+  const [initiatingCheckout, setInitiatingCheckout] = useState(false);
+
   const role = String(user?.role || 'OWNER').toUpperCase();
   const isStoreOwner = role === 'OWNER' || role === 'SUPER_ADMIN';
+
+  const currentTier = String(tenant?.planTier || 'TRIAL').toUpperCase();
+  const currentSubStatus = String(
+    tenant?.subscriptionStatus || (currentTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+  ).toUpperCase();
+  const maxStaffCount = Number(tenant?.maxStaffCount ?? (currentTier === 'PRO' ? 999 : currentTier === 'GROWTH' ? 5 : 1));
+  const activeStaffCount = staffList.filter((m) => m.isActive !== false).length;
+  const staffCapReached =
+    currentTier !== 'PRO' && maxStaffCount < 999 && activeStaffCount >= maxStaffCount;
 
   useEffect(() => {
     if (!open) return;
@@ -89,6 +148,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setExpressFee(String(tenant?.expressFee ?? 40));
     setGstEnabled(Boolean(tenant?.gstEnabled));
     setUpiId(tenant?.upiId || tenant?.upiVpa || '');
+    if (['STARTER', 'GROWTH', 'PRO'].includes(String(tenant?.planTier || '').toUpperCase())) {
+      setSelectedPlanTier(String(tenant.planTier).toUpperCase() as 'STARTER' | 'GROWTH' | 'PRO');
+    }
+    if (String(tenant?.billingCycle || '').toUpperCase() === 'ANNUAL') {
+      setSelectedCycle('ANNUAL');
+    }
     setStatusMessage(null);
     setErrorMessage(null);
     setSharedCredential(null);
@@ -219,6 +284,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (staffCapReached) {
+      const capMsg = `Your ${currentTier} plan allows up to ${maxStaffCount} active staff login(s). Upgrade plan to add more staff.`;
+      setErrorMessage(capMsg);
+      toast.error('Staff Limit Reached', capMsg);
+      return;
+    }
     setCreatingStaff(true);
     setErrorMessage(null);
     try {
@@ -246,6 +317,36 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       toast.error('Error', msg);
     } finally {
       setCreatingStaff(false);
+    }
+  };
+
+  const handleStartSubscriptionCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInitiatingCheckout(true);
+    setStatusMessage(null);
+    setErrorMessage(null);
+    try {
+      const orderRes = await apiFetch('/api/v1/billing/create-order', {
+        method: 'POST',
+        body: JSON.stringify({
+          planTier: selectedPlanTier,
+          billingCycle: selectedCycle,
+        }),
+      });
+      if (orderRes?.tenant) {
+        onUpdated?.(user, { ...tenant, ...orderRes.tenant });
+      }
+      const okMsg =
+        orderRes?.message ||
+        `${selectedPlanTier} (${selectedCycle.toLowerCase()}) subscription order created.`;
+      setStatusMessage(okMsg);
+      toast.success('Subscription Checkout', okMsg);
+    } catch (err: any) {
+      const msg = err?.message || 'Could not initiate subscription payment.';
+      setErrorMessage(msg);
+      toast.error('Billing Error', msg);
+    } finally {
+      setInitiatingCheckout(false);
     }
   };
 
@@ -302,6 +403,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setCopiedCred(true);
     setTimeout(() => setCopiedCred(false), 2000);
   };
+
+  const activeExpiry =
+    currentTier === 'TRIAL' ? tenant?.trialEndsAt : tenant?.currentPeriodEnd;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4">
@@ -508,6 +612,15 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
           {section === 'staff' && isStoreOwner && (
             <div className="space-y-4">
+              <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">
+                  Plan Staff Allocation ({currentTier})
+                </span>
+                <span className="font-extrabold text-[#4338CA] tabular-nums">
+                  {activeStaffCount} / {currentTier === 'PRO' || maxStaffCount >= 999 ? 'Unlimited' : maxStaffCount} active staff
+                </span>
+              </div>
+
               {sharedCredential && (
                 <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
                   <div className="text-xs text-emerald-900">
@@ -538,28 +651,31 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   <input
                     type="text"
                     required
+                    disabled={staffCapReached}
                     placeholder="Staff name"
                     value={staffName}
                     onChange={(e) => setStaffName(e.target.value)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 disabled:opacity-60"
                   />
                   <input
                     type="tel"
                     required
                     maxLength={10}
+                    disabled={staffCapReached}
                     placeholder="10-digit mobile"
                     value={staffPhone}
                     onChange={(e) => setStaffPhone(e.target.value)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 tabular-nums"
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 tabular-nums disabled:opacity-60"
                   />
                   <input
                     type="password"
                     required
                     minLength={6}
+                    disabled={staffCapReached}
                     placeholder="Password"
                     value={staffPassword}
                     onChange={(e) => setStaffPassword(e.target.value)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 disabled:opacity-60"
                   />
                 </div>
               </form>
@@ -652,6 +768,81 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               )}
             </div>
           )}
+
+          {section === 'billing' && isStoreOwner && (
+            <form
+              id="billing-checkout-form"
+              onSubmit={handleStartSubscriptionCheckout}
+              className="space-y-4"
+            >
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <p className="font-bold text-slate-900">
+                    Current Plan: <span className="text-[#4F46E5]">{currentTier}</span> ({currentSubStatus})
+                  </p>
+                  <p className="text-slate-500 mt-0.5">
+                    WhatsApp Quota: {Number(tenant?.waUsedCurrent ?? 0)} / {Number(tenant?.waQuotaMonthly ?? 150)}
+                    {activeExpiry ? ` · Valid until ${new Date(activeExpiry).toLocaleDateString('en-IN')}` : ''}
+                  </p>
+                </div>
+
+                <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCycle('MONTHLY')}
+                    className={`px-3 py-1 rounded-lg font-bold transition ${
+                      selectedCycle === 'MONTHLY'
+                        ? 'bg-[#4F46E5] text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Monthly
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCycle('ANNUAL')}
+                    className={`px-3 py-1 rounded-lg font-bold transition ${
+                      selectedCycle === 'ANNUAL'
+                        ? 'bg-[#4F46E5] text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Annual
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {PLAN_OPTIONS.map((opt) => {
+                  const chosen = selectedPlanTier === opt.tier;
+                  const price = selectedCycle === 'ANNUAL' ? opt.annualPrice : opt.monthlyPrice;
+                  return (
+                    <button
+                      key={opt.tier}
+                      type="button"
+                      onClick={() => setSelectedPlanTier(opt.tier)}
+                      className={`text-left p-4 rounded-2xl border transition space-y-1.5 ${
+                        chosen
+                          ? 'border-[#4F46E5] bg-indigo-50/50 ring-2 ring-[#4F46E5]/15'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold text-slate-900">{opt.name}</p>
+                      <p className="text-lg font-extrabold text-[#4F46E5] tabular-nums">
+                        ₹{price.toLocaleString('en-IN')}
+                        <span className="text-[11px] font-medium text-slate-500">
+                          /{selectedCycle === 'ANNUAL' ? 'yr' : 'mo'}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        {opt.waQuota.toLocaleString('en-IN')} WA/mo · {opt.staffLimitLabel}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </form>
+          )}
         </div>
 
         {/* Bottom-Right Actions Footer */}
@@ -704,11 +895,27 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             <button
               type="submit"
               form="add-staff-form"
-              disabled={creatingStaff}
-              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              disabled={creatingStaff || staffCapReached}
+              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               {creatingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>Create Staff Login</span>
+            </button>
+          )}
+
+          {section === 'billing' && isStoreOwner && (
+            <button
+              type="submit"
+              form="billing-checkout-form"
+              disabled={initiatingCheckout}
+              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {initiatingCheckout ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CreditCard className="w-3.5 h-3.5" />
+              )}
+              <span>Continue to Payment</span>
             </button>
           )}
         </div>

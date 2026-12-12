@@ -62,7 +62,7 @@ const CAROUSEL_SLIDES = [
   {
     id: 'pricing',
     badge: 'Screen 4 · Services & Pricing',
-    title: '4-Level Garment Rate Card',
+    title: 'Custom Garment & Service Rate Card',
     subtitle: 'Custom store pricing, active service toggles & GST / express rules',
     tag: 'GST + Express',
   },
@@ -371,7 +371,7 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({
               </div>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed max-w-md">
-              Counter billing, 4-level garment catalog management, rack tracking,
+              Counter billing, custom garment catalog management, rack tracking,
               digital receipts, and transactional WhatsApp order notifications for
               laundry and dry-cleaning stores.
             </p>
@@ -549,7 +549,7 @@ const HeroProductSection: React.FC<{
           </div>
 
           <p className="text-xs text-slate-500 pt-1">
-            4-level custom catalog · Rack &amp; condition photo tracking · WhatsApp receipt &amp; pickup alerts
+            Custom garment &amp; service rate card · Rack &amp; condition photo tracking · WhatsApp receipt &amp; pickup alerts
           </p>
         </div>
 
@@ -829,8 +829,8 @@ const CapabilitiesSection: React.FC = () => {
   const features = [
     {
       icon: Layers,
-      title: '4-Level Garment Catalog',
-      desc: 'Structure rates cleanly across Garment Category, Garment Type, Service, and Shop-Specific Pricing with custom store overrides.',
+      title: 'Custom Garment & Service Catalog',
+      desc: 'Structure rates cleanly across categories, garment types, and services with custom per-store pricing overrides.',
     },
     {
       icon: Receipt,
@@ -980,7 +980,7 @@ const AboutSection: React.FC<{
         </p>
         <p className="text-sm text-slate-600 leading-relaxed">
           Garment care counters manage varied fabric treatments, delivery dates, and
-          partial advances every day. VastraDesk organizes store rates into a 4-level
+          partial advances every day. VastraDesk organizes store rates into a custom
           catalog, pairs each order with rack locations and optional condition photos, and
           keeps customers informed with digital receipts and WhatsApp updates.
         </p>
@@ -1081,7 +1081,7 @@ const PricingSection: React.FC<{
       label: 'Starter (₹999/mo)',
       desc: 'For neighborhood laundries and pressing counters starting digital billing.',
       highlights: [
-        '4-level garment catalog with custom shop rates',
+        'Custom garment catalog & per-service shop rates',
         'Counter billing, digital receipts & UPI QR display',
         'Rack location tagging & order status workflow',
         'Up to 800 transactional WhatsApp updates / month',
@@ -1095,11 +1095,10 @@ const PricingSection: React.FC<{
       period: '/ month',
       label: 'Growth (₹1,499/mo)',
       featured: true,
-      desc: 'For busy dry cleaners needing garment photo proof, GST options, and team roles.',
+      desc: 'For busy dry cleaners needing garment condition photo proof, higher WhatsApp volume, and team analytics.',
       highlights: [
         'Everything in Starter',
         'Garment condition photo attachments on orders',
-        'Optional GST & configurable flat Express fee rules',
         'Up to 2,500 transactional WhatsApp updates / month',
         'Multiple counter staff logins & owner analytics reports',
       ],
@@ -1114,7 +1113,6 @@ const PricingSection: React.FC<{
       highlights: [
         'Everything in Growth',
         'Expanded monthly WhatsApp notification quota',
-        'Priority onboarding & custom rate-card setup',
         `Dedicated support via ${SUPPORT_EMAIL_LABEL}`,
       ],
     },

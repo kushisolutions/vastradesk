@@ -10,12 +10,13 @@ import {
   QrCode,
   KeyRound,
   Users,
+  CreditCard,
   LogOut,
 } from 'lucide-react';
 
 export type PortalRoute = 'pos' | 'orders' | 'pricing' | 'reports';
 
-export type ProfileMenuAction = 'profile' | 'upi' | 'password' | 'staff' | 'logout';
+export type ProfileMenuAction = 'profile' | 'upi' | 'password' | 'staff' | 'billing' | 'logout';
 
 interface StoreHeaderProps {
   activeRoute: PortalRoute;
@@ -248,6 +249,18 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
                   >
                     <Users className="w-3.5 h-3.5 text-[#4F46E5]" />
                     <span>Staff Management</span>
+                  </button>
+                )}
+
+                {isStoreOwner && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => triggerAction('billing')}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
+                  >
+                    <CreditCard className="w-3.5 h-3.5 text-[#4F46E5]" />
+                    <span>Subscription &amp; Plan</span>
                   </button>
                 )}
 

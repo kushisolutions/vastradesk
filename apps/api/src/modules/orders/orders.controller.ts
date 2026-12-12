@@ -12,6 +12,8 @@ import {
   Optional,
   BadRequestException,
   NotFoundException,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -113,6 +115,52 @@ export class OrdersController {
     @Optional() @Inject(EVENT_BUS) private readonly eventBus?: any,
     @Optional() private readonly r2Storage?: R2StorageService,
   ) {}
+
+  private async assertActiveSubscription(tenant: any): Promise<void> {
+    if (!tenant) throw new NotFoundException('Store not found.');
+
+    const nowMs = Date.now();
+    const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
+    const subStatus = String(
+      tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+    ).toUpperCase();
+
+    let expired = subStatus === 'EXPIRED' || subStatus === 'SUSPENDED';
+
+    if (!expired && (tier === 'TRIAL' || subStatus === 'TRIALING') && tenant.trialEndsAt) {
+      const trialEndMs = new Date(tenant.trialEndsAt).getTime();
+      if (!Number.isNaN(trialEndMs) && nowMs > trialEndMs) {
+        expired = true;
+      }
+    }
+
+    if (!expired && subStatus === 'ACTIVE' && tenant.currentPeriodEnd) {
+      const periodEndMs = new Date(tenant.currentPeriodEnd).getTime();
+      if (!Number.isNaN(periodEndMs) && nowMs > periodEndMs) {
+        expired = true;
+      }
+    }
+
+    if (expired) {
+      if (subStatus !== 'EXPIRED' && subStatus !== 'SUSPENDED') {
+        await this.prisma.tenant
+          .update({
+            where: { id: tenant.id },
+            data: { subscriptionStatus: 'EXPIRED' } as any,
+          })
+          .catch(() => null);
+      }
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.PAYMENT_REQUIRED,
+          code: 'SUBSCRIPTION_EXPIRED',
+          message:
+            'Your store trial or subscription has expired. Please subscribe to a VastraDesk plan to continue.',
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+  }
 
   private async dispatchOrderWhatsApp(
     tenantId: string,
@@ -508,9 +556,12 @@ export class OrdersController {
         }),
       ]);
 
-    if (!tenant) throw new NotFoundException('Store not found.');
+    await this.assertActiveSubscription(tenant);
 
-    const orderNumber = `${tenant.storeCode}-${String(existingOrderCount + 1).padStart(4, '0')}`;
+    const planTier = String((tenant as any)?.planTier || 'TRIAL').toUpperCase();
+    const allowConditionPhotos = planTier !== 'STARTER';
+
+    const orderNumber = `${tenant!.storeCode}-${String(existingOrderCount + 1).padStart(4, '0')}`;
     const legacyServiceMap = new Map(legacyServices.map((s) => [s.id, s]));
     const storeRateMap = new Map(storeRates.map((r) => [r.id, r]));
 
@@ -585,7 +636,9 @@ export class OrdersController {
         unitPrice,
         tagCode: `${orderNumber}-${idx + 1}`,
         ...(item.itemNotes ? { itemNotes: item.itemNotes } : {}),
-        ...(item.damagePhotoUrl ? { damagePhotoUrl: item.damagePhotoUrl } : {}),
+        ...(allowConditionPhotos && item.damagePhotoUrl
+          ? { damagePhotoUrl: item.damagePhotoUrl }
+          : {}),
       });
     }
 
@@ -615,7 +668,7 @@ export class OrdersController {
       }
     }
 
-    const sanitizedPhotos = Array.isArray(body.garmentPhotos)
+    const sanitizedPhotos = allowConditionPhotos && Array.isArray(body.garmentPhotos)
       ? body.garmentPhotos
           .filter((p) => p && typeof p.url === 'string' && p.url.trim().length > 0)
           .slice(0, 8)
@@ -750,6 +803,9 @@ export class OrdersController {
     @Body() body: { rackLocation?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    await this.assertActiveSubscription(tenant);
+
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
       select: { id: true, rackLocation: true },
@@ -788,6 +844,9 @@ export class OrdersController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    await this.assertActiveSubscription(tenant);
+
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
       select: { id: true, totalAmount: true, paidAmount: true },
@@ -832,6 +891,9 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    await this.assertActiveSubscription(tenant);
+
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
       select: { id: true, rackLocation: true },
@@ -852,6 +914,9 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    await this.assertActiveSubscription(tenant);
+
     const order = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
       select: { id: true, status: true, orderNumber: true },

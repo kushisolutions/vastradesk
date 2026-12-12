@@ -111,6 +111,35 @@ function normalizePhone(raw: string): string {
 export class AuthController {
   constructor(private readonly prisma: PrismaService) {}
 
+  private async syncTenantSubscriptionState(tenant: any): Promise<any> {
+    if (!tenant) return null;
+    const nowMs = Date.now();
+    const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
+    const subStatus = String(
+      tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+    ).toUpperCase();
+
+    let shouldExpire = false;
+    if ((tier === 'TRIAL' || subStatus === 'TRIALING') && tenant.trialEndsAt) {
+      const trialEndMs = new Date(tenant.trialEndsAt).getTime();
+      if (!Number.isNaN(trialEndMs) && nowMs > trialEndMs && subStatus !== 'EXPIRED') {
+        shouldExpire = true;
+      }
+    } else if (subStatus === 'ACTIVE' && tenant.currentPeriodEnd) {
+      const periodEndMs = new Date(tenant.currentPeriodEnd).getTime();
+      if (!Number.isNaN(periodEndMs) && nowMs > periodEndMs) {
+        shouldExpire = true;
+      }
+    }
+
+    if (!shouldExpire) return tenant;
+
+    return this.prisma.tenant.update({
+      where: { id: tenant.id },
+      data: { subscriptionStatus: 'EXPIRED' } as any,
+    });
+  }
+
   private serializeUser(user: any) {
     return {
       id: user.id,
@@ -124,6 +153,7 @@ export class AuthController {
 
   private serializeTenant(tenant: any) {
     if (!tenant) return null;
+    const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
     return {
       id: tenant.id,
       name: tenant.name,
@@ -131,9 +161,16 @@ export class AuthController {
       upiId: tenant.upiVpa || tenant.upiId || '',
       phone: tenant.phone || '',
       address: tenant.address || '',
-      expressFee: Number(tenant.expressFee ?? 40),
-      dailyDeliverySlotLimit: Number(tenant.dailyDeliverySlotLimit ?? 0),
-      dailyExpressSlotLimit: Number(tenant.dailyExpressSlotLimit ?? 0),
+      planTier: tier,
+      subscriptionStatus:
+        tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+      billingCycle: tenant.billingCycle || 'MONTHLY',
+      trialEndsAt: tenant.trialEndsAt || null,
+      currentPeriodStart: tenant.currentPeriodStart || null,
+      currentPeriodEnd: tenant.currentPeriodEnd || null,
+      maxStaffCount: tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
+      waQuotaMonthly: tenant.waQuotaMonthly ?? (tier === 'TRIAL' ? 150 : 800),
+      waUsedCurrent: tenant.waUsedCurrent ?? 0,
     };
   }
 
@@ -191,12 +228,13 @@ export class AuthController {
       throw new UnauthorizedException('Your account has been deactivated. Contact support.');
     }
 
+    const syncedTenant = await this.syncTenantSubscriptionState(user.tenant);
     const token = this.issueTokenForUser(user);
     this.setSessionCookie(res, req, token);
 
     return {
       user: this.serializeUser(user),
-      tenant: this.serializeTenant(user.tenant),
+      tenant: this.serializeTenant(syncedTenant),
     };
   }
 
@@ -235,11 +273,12 @@ export class AuthController {
       throw new ForbiddenException('Only Platform Super-Admin can switch into store portals.');
     }
 
-    const targetTenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
-    if (!targetTenant) {
+    const rawTenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
+    if (!rawTenant) {
       throw new NotFoundException('Target store not found.');
     }
 
+    const targetTenant = await this.syncTenantSubscriptionState(rawTenant);
     recordRevokedJti(claims?.jti, claims?.exp);
     const token = this.issueTokenForUser(actor, {
       tenantId: targetTenant.id,
@@ -294,9 +333,10 @@ export class AuthController {
 
     const activeTenantId =
       claims.tenantId !== undefined ? claims.tenantId : user.tenantId;
-    const activeTenant = activeTenantId
+    const rawTenant = activeTenantId
       ? await this.prisma.tenant.findUnique({ where: { id: activeTenantId } })
       : user.tenant;
+    const activeTenant = await this.syncTenantSubscriptionState(rawTenant);
 
     const isAdminPreview =
       String(user.role || '').toUpperCase() === 'SUPER_ADMIN' &&
@@ -506,6 +546,24 @@ export class AuthController {
       throw new BadRequestException(
         'Staff name, 10-digit mobile number, and password (min 6 chars) are required.',
       );
+    }
+
+    const tenant: any = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    if (tenant && claims.role !== 'SUPER_ADMIN') {
+      const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
+      const maxStaff = Number(
+        tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
+      );
+      if (tier !== 'PRO' && maxStaff < 999) {
+        const activeStaffCount = await this.prisma.user.count({
+          where: { tenantId: claims.tenantId, role: 'STAFF', isActive: true },
+        });
+        if (activeStaffCount >= maxStaff) {
+          throw new ForbiddenException(
+            `Your ${tier} plan allows up to ${maxStaff} active counter staff login(s). Upgrade plan to add more staff.`,
+          );
+        }
+      }
     }
 
     const existing = await this.prisma.user.findFirst({ where: { phone } });
