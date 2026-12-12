@@ -50,6 +50,70 @@ export class WhatsAppWorker implements OnModuleInit {
     return digits;
   }
 
+  private getConfiguredParamCount(event: OrderWaEvent, defaultCount: number): number {
+    const envKey =
+      event === 'ORDER_CREATED'
+        ? 'META_WA_PARAMS_ORDER_CREATED'
+        : event === 'ORDER_READY'
+          ? 'META_WA_PARAMS_ORDER_READY'
+          : 'META_WA_PARAMS_ORDER_DELIVERED';
+    const raw = process.env[envKey]?.trim();
+    if (raw === undefined || raw === '') return defaultCount;
+    const parsed = Number(raw);
+    if (Number.isNaN(parsed) || parsed < 0) return defaultCount;
+    return Math.floor(parsed);
+  }
+
+  private formatDate(value: Date | string | null | undefined): string {
+    const date = value ? new Date(value) : new Date();
+    return date.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+
+  private async postTemplateMessage(params: {
+    endpoint: string;
+    accessToken: string;
+    toPhone: string;
+    templateName: string;
+    languageCode: string;
+    bodyParams: string[];
+  }): Promise<{ ok: boolean; status: number; data: any }> {
+    const templatePayload: Record<string, any> = {
+      name: params.templateName,
+      language: { code: params.languageCode },
+    };
+
+    if (params.templateName !== 'hello_world' && params.bodyParams.length > 0) {
+      templatePayload.components = [
+        {
+          type: 'body',
+          parameters: params.bodyParams.map((text) => ({ type: 'text', text })),
+        },
+      ];
+    }
+
+    const response = await fetch(params.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: params.toPhone,
+        type: 'template',
+        template: templatePayload,
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, data };
+  }
+
   async sendOrderNotification(
     tenantId: string,
     orderId: string,
@@ -107,21 +171,29 @@ export class WhatsAppWorker implements OnModuleInit {
       };
     }
 
-    // 2. Build Meta Utility template name & parameters (or hello_world when enabled)
+    // 2. Build Meta Utility template name & parameters
+    // hello_world only works from Meta's public test numbers, never from a production number.
     const useHelloWorld =
       String(process.env.META_USE_HELLO_WORLD_TEMPLATE || '').trim().toLowerCase() === 'true';
+    const allowHelloWorldFallback =
+      String(process.env.META_WA_FALLBACK_HELLO_WORLD || 'false').trim().toLowerCase() === 'true';
 
-    const publicBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in').replace(/\/$/, '');
-    const trackUrl = `${publicBase}/track/${order.publicToken}`;
-    const dueAmount = Math.max(0, Number(order.totalAmount) - Number(order.paidAmount));
     const totalPieces = order.items.reduce((sum, item) => sum + item.quantity, 0);
-    const deliveryDateStr = new Date(order.expectedDeliveryAt).toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
+    const deliveryDateStr = this.formatDate(order.expectedDeliveryAt);
+    const deliveredDateStr = this.formatDate(new Date());
 
-    let templateName = 'vastradesk_order_created';
+    // Approved templates on Meta (en_US):
+    //   vastradesk_order_confirmed (6 vars): name, order no., store, items, total (Rs), delivery date
+    //   vastradesk_order_ready     (4 vars): name, order no., store, collect-by
+    //   vastradesk_order_delivered (4 vars): name, order no., store, delivered date
+    const createdTemplate =
+      process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_confirmed';
+    const readyTemplate =
+      process.env.META_WA_TEMPLATE_ORDER_READY?.trim() || 'vastradesk_order_ready';
+    const deliveredTemplate =
+      process.env.META_WA_TEMPLATE_ORDER_DELIVERED?.trim() || 'vastradesk_order_delivered';
+
+    let templateName = createdTemplate;
     let languageCode = process.env.META_TEMPLATE_LANG?.trim() || 'en_US';
     let bodyParams: string[] = [];
 
@@ -130,35 +202,34 @@ export class WhatsAppWorker implements OnModuleInit {
       languageCode = 'en_US';
       bodyParams = [];
     } else if (event === 'ORDER_CREATED') {
-      templateName = 'vastradesk_order_created';
-      bodyParams = [
+      templateName = createdTemplate;
+      const fullParams = [
         order.customer.name,
         order.orderNumber,
         tenant.name,
         String(totalPieces),
         String(order.totalAmount),
         deliveryDateStr,
-        trackUrl,
       ];
+      bodyParams = fullParams.slice(0, this.getConfiguredParamCount('ORDER_CREATED', 6));
     } else if (event === 'ORDER_READY') {
-      templateName = 'vastradesk_order_ready';
-      bodyParams = [
+      templateName = readyTemplate;
+      const fullParams = [
         order.customer.name,
         order.orderNumber,
         tenant.name,
-        order.rackLocation || 'Main Counter',
-        String(dueAmount),
-        trackUrl,
+        deliveryDateStr,
       ];
+      bodyParams = fullParams.slice(0, this.getConfiguredParamCount('ORDER_READY', 4));
     } else {
-      templateName = 'vastradesk_order_delivered';
-      bodyParams = [
+      templateName = deliveredTemplate;
+      const fullParams = [
         order.customer.name,
         order.orderNumber,
         tenant.name,
-        String(order.paidAmount),
-        trackUrl,
+        deliveredDateStr,
       ];
+      bodyParams = fullParams.slice(0, this.getConfiguredParamCount('ORDER_DELIVERED', 4));
     }
 
     const mockMode =
@@ -186,39 +257,18 @@ export class WhatsAppWorker implements OnModuleInit {
 
     // 3. Call Meta WhatsApp Cloud API
     const endpoint = `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`;
-    const templatePayload: Record<string, any> = {
-      name: templateName,
-      language: { code: languageCode },
-    };
 
-    if (!useHelloWorld && bodyParams.length > 0) {
-      templatePayload.components = [
-        {
-          type: 'body',
-          parameters: bodyParams.map((text) => ({ type: 'text', text })),
-        },
-      ];
-    }
-
-    let response: Response;
-    let data: any;
+    let result: { ok: boolean; status: number; data: any };
 
     try {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to: toPhone,
-          type: 'template',
-          template: templatePayload,
-        }),
+      result = await this.postTemplateMessage({
+        endpoint,
+        accessToken,
+        toPhone,
+        templateName,
+        languageCode,
+        bodyParams,
       });
-      data = await response.json().catch(() => ({}));
     } catch (networkErr: any) {
       const errMsg = networkErr?.message || 'Network error calling Meta Cloud API';
       this.logger.error(`WhatsApp request error for ${order.orderNumber}: ${errMsg}`);
@@ -235,10 +285,38 @@ export class WhatsAppWorker implements OnModuleInit {
       return { sent: false, status: 'FAILED', errorMessage: errMsg };
     }
 
-    if (!response.ok) {
-      const errMsg = data?.error?.message || `Meta Cloud API HTTP ${response.status}`;
+    const metaErrorCode = Number(result.data?.error?.code || 0);
+    if (
+      !result.ok &&
+      metaErrorCode === 132001 &&
+      allowHelloWorldFallback &&
+      templateName !== 'hello_world'
+    ) {
+      this.logger.warn(
+        `Template "${templateName}" (${languageCode}) not found for ${order.orderNumber} (#132001). Trying fallback "hello_world" (en_US).`,
+      );
+      try {
+        const fallbackResult = await this.postTemplateMessage({
+          endpoint,
+          accessToken,
+          toPhone,
+          templateName: 'hello_world',
+          languageCode: 'en_US',
+          bodyParams: [],
+        });
+        if (fallbackResult.ok) {
+          templateName = 'hello_world';
+          result = fallbackResult;
+        }
+      } catch (fallbackErr: any) {
+        this.logger.warn(`Fallback hello_world send failed: ${fallbackErr?.message || fallbackErr}`);
+      }
+    }
+
+    if (!result.ok) {
+      const errMsg = result.data?.error?.message || `Meta Cloud API HTTP ${result.status}`;
       this.logger.error(`WhatsApp send failed for ${order.orderNumber}: ${errMsg}`);
-      this.logger.error(`Meta error details: ${JSON.stringify(data?.error)}`);
+      this.logger.error(`Meta error details: ${JSON.stringify(result.data?.error)}`);
       await this.prisma.whatsAppLog.create({
         data: {
           tenantId,
@@ -252,7 +330,7 @@ export class WhatsAppWorker implements OnModuleInit {
       return { sent: false, status: 'FAILED', errorMessage: errMsg };
     }
 
-    const providerMessageId = data?.messages?.[0]?.id || null;
+    const providerMessageId = result.data?.messages?.[0]?.id || null;
     await this.prisma.whatsAppLog.create({
       data: {
         tenantId,
