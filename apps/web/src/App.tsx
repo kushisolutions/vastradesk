@@ -53,11 +53,15 @@ const VALID_STATUS_FILTERS: OrderStatusFilter[] = [
   'CANCELLED',
 ];
 
-function pathToPortalRoute(pathname: string): PortalRoute {
+function isOwnerOrAdminRole(role: unknown): boolean {
+  return ['OWNER', 'SUPER_ADMIN'].includes(String(role || '').toUpperCase());
+}
+
+function pathToPortalRoute(pathname: string, canAccessOwnerRoutes = true): PortalRoute {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
   if (clean === '/orders') return 'orders';
-  if (clean === '/pricing') return 'pricing';
-  if (clean === '/reports') return 'reports';
+  if (clean === '/pricing') return canAccessOwnerRoutes ? 'pricing' : 'pos';
+  if (clean === '/reports') return canAccessOwnerRoutes ? 'reports' : 'pos';
   return 'pos';
 }
 
@@ -84,8 +88,10 @@ export function App() {
   const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [tenant, setTenant] = useState<TenantSettings>(DEFAULT_TENANT);
 
+  const isStoreOwner = isOwnerOrAdminRole(currentUser?.role);
+
   const [activeRoute, setActiveRoute] = useState<PortalRoute>(() =>
-    pathToPortalRoute(window.location.pathname),
+    pathToPortalRoute(window.location.pathname, true),
   );
   const [ordersFilter, setOrdersFilter] = useState<OrderStatusFilter>(
     () => searchToStatusFilter(window.location.search) || 'ALL_ACTIVE',
@@ -93,49 +99,63 @@ export function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('profile');
 
-  const navigatePath = useCallback((nextPath: string) => {
-    const [pathAndQuery, targetHash] = nextPath.split('#');
-    const [rawPathname, rawSearch] = (pathAndQuery || '/').split('?');
-    const normalizedPath = rawPathname || '/';
-    const queryString = rawSearch ? `?${rawSearch}` : '';
-    const fullUrl = `${normalizedPath}${queryString}${targetHash ? `#${targetHash}` : ''}`;
+  const navigatePath = useCallback(
+    (nextPath: string, allowOwnerRoutes = isOwnerOrAdminRole(currentUser?.role)) => {
+      const [pathAndQuery, targetHash] = nextPath.split('#');
+      const [rawPathname, rawSearch] = (pathAndQuery || '/').split('?');
+      const normalizedPath = rawPathname || '/';
+      const resolvedRoute = pathToPortalRoute(normalizedPath, allowOwnerRoutes);
+      const effectivePath =
+        (normalizedPath === '/pricing' || normalizedPath === '/reports') && !allowOwnerRoutes
+          ? portalRouteToPath(resolvedRoute)
+          : normalizedPath;
+      const queryString = rawSearch ? `?${rawSearch}` : '';
+      const fullUrl = `${effectivePath}${queryString}${targetHash ? `#${targetHash}` : ''}`;
 
-    const currentFull =
-      window.location.pathname + window.location.search + window.location.hash;
-    if (currentFull !== fullUrl) {
-      window.history.pushState({}, '', fullUrl);
-    }
+      const currentFull =
+        window.location.pathname + window.location.search + window.location.hash;
+      if (currentFull !== fullUrl) {
+        window.history.pushState({}, '', fullUrl);
+      }
 
-    setPathname(normalizedPath);
-    setActiveRoute(pathToPortalRoute(normalizedPath));
+      setPathname(effectivePath);
+      setActiveRoute(resolvedRoute);
 
-    const parsedFilter = searchToStatusFilter(queryString);
-    if (parsedFilter) {
-      setOrdersFilter(parsedFilter);
-    }
-  }, []);
+      const parsedFilter = searchToStatusFilter(queryString);
+      if (parsedFilter) {
+        setOrdersFilter(parsedFilter);
+      }
+    },
+    [currentUser?.role],
+  );
 
   const navigatePortalRoute = useCallback(
     (route: PortalRoute, nextOrderFilter?: OrderStatusFilter) => {
+      const allowOwnerRoutes = isOwnerOrAdminRole(currentUser?.role);
+      const safeRoute: PortalRoute =
+        (route === 'pricing' || route === 'reports') && !allowOwnerRoutes ? 'pos' : route;
+
       if (nextOrderFilter) {
         setOrdersFilter(nextOrderFilter);
       }
-      setActiveRoute(route);
-      const basePath = portalRouteToPath(route);
+      setActiveRoute(safeRoute);
+      const basePath = portalRouteToPath(safeRoute);
       const query =
-        route === 'orders' && nextOrderFilter && nextOrderFilter !== 'ALL_ACTIVE'
+        safeRoute === 'orders' && nextOrderFilter && nextOrderFilter !== 'ALL_ACTIVE'
           ? `?status=${nextOrderFilter}`
           : '';
-      navigatePath(`${basePath}${query}`);
+      navigatePath(`${basePath}${query}`, allowOwnerRoutes);
     },
-    [navigatePath],
+    [currentUser?.role, navigatePath],
   );
 
   useEffect(() => {
     const onPopState = () => {
+      const allowOwnerRoutes = isOwnerOrAdminRole(currentUser?.role);
       const nextPathname = window.location.pathname;
+      const resolvedRoute = pathToPortalRoute(nextPathname, allowOwnerRoutes);
       setPathname(nextPathname);
-      setActiveRoute(pathToPortalRoute(nextPathname));
+      setActiveRoute(resolvedRoute);
       const parsedFilter = searchToStatusFilter(window.location.search);
       if (parsedFilter) {
         setOrdersFilter(parsedFilter);
@@ -143,7 +163,19 @@ export function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [currentUser?.role]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const allowOwnerRoutes = isOwnerOrAdminRole(currentUser.role);
+    if (!allowOwnerRoutes && (activeRoute === 'pricing' || activeRoute === 'reports')) {
+      setActiveRoute('pos');
+      setPathname('/');
+      if (window.location.pathname === '/pricing' || window.location.pathname === '/reports') {
+        window.history.replaceState({}, '', '/');
+      }
+    }
+  }, [currentUser, activeRoute]);
 
   useEffect(() => {
     if (pathname.startsWith('/track/')) {
@@ -162,6 +194,11 @@ export function App() {
         }
 
         setCurrentUser(meRes.user);
+        const allowOwnerRoutes = isOwnerOrAdminRole(meRes.user?.role);
+        setActiveRoute((prev) =>
+          !allowOwnerRoutes && (prev === 'pricing' || prev === 'reports') ? 'pos' : prev,
+        );
+
         const settingsRes = await apiFetch('/api/v1/store/settings').catch(() => null);
         if (!active) return;
 
@@ -185,7 +222,7 @@ export function App() {
         }
 
         if (window.location.pathname === '/login') {
-          navigatePath('/');
+          navigatePath('/', allowOwnerRoutes);
         }
       })
       .catch(() => {
@@ -199,14 +236,14 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [navigatePath]);
+  }, [navigatePath, pathname]);
 
   const handleProfileMenuAction = async (action: ProfileMenuAction) => {
     if (action === 'logout') {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
       setCurrentUser(null);
       setTenant(DEFAULT_TENANT);
-      navigatePath('/');
+      navigatePath('/', true);
       return;
     }
     setSettingsSection(action);
@@ -234,7 +271,7 @@ export function App() {
             if (nextTenant) {
               setTenant((prev) => ({ ...prev, ...nextTenant }));
             }
-            navigatePath('/');
+            navigatePath('/', isOwnerOrAdminRole(user?.role));
           }}
         />
       </>
@@ -283,26 +320,22 @@ export function App() {
     );
   }
 
-  const isStoreOwner = ['OWNER', 'SUPER_ADMIN'].includes(
-    String(currentUser.role || '').toUpperCase(),
-  );
-
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
       <ToastContainer />
 
       <StoreHeader
-  activeRoute={activeRoute}
-  onNavigate={(route) => navigatePortalRoute(route)}
-  onProfileAction={handleProfileMenuAction}
-  storeName={tenant.name}
-  storeId={tenant.storeCode || tenant.id}
-  staffName={currentUser.name}
-  storeCode={tenant.storeCode}
-  isOnline={true}
-  userName={currentUser.name}
-  isStoreOwner={isStoreOwner}
-/>
+        activeRoute={activeRoute}
+        onNavigate={(route) => navigatePortalRoute(route)}
+        onProfileAction={handleProfileMenuAction}
+        storeName={tenant.name}
+        storeId={tenant.storeCode || tenant.id}
+        staffName={currentUser.name}
+        storeCode={tenant.storeCode}
+        isOnline={true}
+        userName={currentUser.name}
+        isStoreOwner={isStoreOwner}
+      />
 
       <main>
         {activeRoute === 'pos' && (
@@ -321,14 +354,14 @@ export function App() {
           />
         )}
 
-        {activeRoute === 'pricing' && (
+        {activeRoute === 'pricing' && isStoreOwner && (
           <ServicesPricingPage
             tenant={tenant}
             onTenantUpdated={(updated) => setTenant((prev) => ({ ...prev, ...updated }))}
           />
         )}
 
-        {activeRoute === 'reports' && (
+        {activeRoute === 'reports' && isStoreOwner && (
           <ReportsPage
             tenant={tenant}
             onJumpToOrders={(filter) => navigatePortalRoute('orders', filter)}
