@@ -341,10 +341,7 @@ export class OrdersController {
     const [tenant, existingOrders] = await Promise.all([
       this.prisma.tenant.findUnique({
         where: { id: claims.tenantId },
-        select: {
-          dailyDeliverySlotLimit: true,
-          dailyExpressSlotLimit: true,
-        } as any,
+        select: { id: true },
       }),
       this.prisma.order.findMany({
         where: {
@@ -425,7 +422,8 @@ export class OrdersController {
       );
     }
 
-    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const mimeType =
+      match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
     const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
     if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
       throw new BadRequestException('Image must be smaller than 2 MB.');
@@ -458,7 +456,10 @@ export class OrdersController {
     });
 
     const configuredApiBase = (process.env.API_PUBLIC_URL || '').trim().replace(/\/$/, '');
-    const hostHeader = req?.headers?.['x-forwarded-host'] || req?.headers?.host || `localhost:${process.env.PORT || 4000}`;
+    const hostHeader =
+      req?.headers?.['x-forwarded-host'] ||
+      req?.headers?.host ||
+      `localhost:${process.env.PORT || 4000}`;
     const protoHeader = req?.headers?.['x-forwarded-proto'] || req?.protocol || 'http';
     const baseUrl = configuredApiBase || `${protoHeader}://${hostHeader}`;
 
@@ -668,16 +669,17 @@ export class OrdersController {
       }
     }
 
-    const sanitizedPhotos = allowConditionPhotos && Array.isArray(body.garmentPhotos)
-      ? body.garmentPhotos
-          .filter((p) => p && typeof p.url === 'string' && p.url.trim().length > 0)
-          .slice(0, 8)
-          .map((p) => ({
-            url: p.url.trim(),
-            note: (p.note || '').trim() || undefined,
-            uploadedAt: new Date().toISOString(),
-          }))
-      : [];
+    const sanitizedPhotos =
+      allowConditionPhotos && Array.isArray(body.garmentPhotos)
+        ? body.garmentPhotos
+            .filter((p) => p && typeof p.url === 'string' && p.url.trim().length > 0)
+            .slice(0, 8)
+            .map((p) => ({
+              url: p.url.trim(),
+              note: (p.note || '').trim() || undefined,
+              uploadedAt: new Date().toISOString(),
+            }))
+        : [];
 
     let customer = existingCustomer;
     if (customer) {
