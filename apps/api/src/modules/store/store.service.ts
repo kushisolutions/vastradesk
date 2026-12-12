@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { AP_TS_GARMENTS_BY_CATEGORY } from '../../data/ap-ts-garment-catalog';
 
 export interface BulkRateInput {
   categoryName: string;
@@ -379,5 +380,188 @@ export class StoreService {
     }
 
     return { updated: processed, total: rateList.length };
+  }
+
+  async upsertStoreGarmentSetting(
+    tenantId: string,
+    garmentTypeId: string,
+    patch: {
+      isEnabled?: boolean;
+      isPopular?: boolean | null;
+      customImageUrl?: string | null;
+    },
+  ) {
+    const existing = await this.prisma.garmentType.findUnique({
+      where: { id: garmentTypeId },
+      select: { id: true },
+    });
+    if (!existing) return null;
+
+    return (this.prisma as any).storeGarmentSetting.upsert({
+      where: {
+        tenantId_garmentTypeId: { tenantId, garmentTypeId },
+      },
+      update: {
+        ...(patch.isEnabled !== undefined ? { isEnabled: Boolean(patch.isEnabled) } : {}),
+        ...(patch.isPopular !== undefined ? { isPopular: patch.isPopular } : {}),
+        ...(patch.customImageUrl !== undefined
+          ? { customImageUrl: patch.customImageUrl?.trim() || null }
+          : {}),
+      },
+      create: {
+        tenantId,
+        garmentTypeId,
+        isEnabled: patch.isEnabled !== undefined ? Boolean(patch.isEnabled) : true,
+        ...(patch.isPopular !== undefined ? { isPopular: patch.isPopular } : {}),
+        ...(patch.customImageUrl !== undefined
+          ? { customImageUrl: patch.customImageUrl?.trim() || null }
+          : {}),
+      },
+    });
+  }
+
+  async createCustomGarment(
+    tenantId: string,
+    input: {
+      categoryName: string;
+      garmentName: string;
+      garmentNameTe?: string;
+      imageUrl?: string;
+      isPopular?: boolean;
+      defaultTurnaroundDays?: number;
+      rates: Array<{ serviceName: string; basePrice: number; isVisibleInPos?: boolean }>;
+    },
+  ) {
+    const catName = String(input.categoryName || '').trim() || "Men's Wear";
+    const garmentName = String(input.garmentName || '').trim();
+    const garmentNameTe = String(input.garmentNameTe || '').trim() || null;
+    const imageUrl = String(input.imageUrl || '').trim() || '/garments/shirt.webp';
+
+    let category = await this.prisma.garmentCategory.findFirst({
+      where: { name: { equals: catName, mode: 'insensitive' } },
+    });
+    if (!category) {
+      category = await this.prisma.garmentCategory.create({
+        data: {
+          name: catName,
+          slug: toSlug(catName),
+          sortOrder: (await this.prisma.garmentCategory.count()) + 1,
+          isActive: true,
+        },
+      });
+    }
+
+    let garment = await this.prisma.garmentType.findFirst({
+      where: {
+        categoryId: category.id,
+        name: { equals: garmentName, mode: 'insensitive' },
+      },
+    });
+
+    if (!garment) {
+      const slugBase = toSlug(`${catName}-${garmentName}`);
+      const slugConflict = await this.prisma.garmentType.findFirst({
+        where: { categoryId: category.id, slug: slugBase },
+      });
+      const finalSlug = slugConflict ? `${slugBase}-${Date.now().toString().slice(-4)}` : slugBase;
+      garment = await (this.prisma.garmentType as any).create({
+        data: {
+          categoryId: category.id,
+          name: garmentName,
+          nameTe: garmentNameTe,
+          slug: finalSlug,
+          imageUrl,
+          isPopular: Boolean(input.isPopular),
+          defaultTurnaroundDays: Math.max(0, Number(input.defaultTurnaroundDays ?? 2)),
+          sortOrder: (await this.prisma.garmentType.count()) + 1,
+          isActive: true,
+        },
+      });
+    } else if (garmentNameTe || imageUrl || input.isPopular !== undefined) {
+      await (this.prisma as any).storeGarmentSetting.upsert({
+        where: { tenantId_garmentTypeId: { tenantId, garmentTypeId: garment.id } },
+        update: {
+          isEnabled: true,
+          ...(input.isPopular !== undefined ? { isPopular: Boolean(input.isPopular) } : {}),
+          ...(input.imageUrl?.trim() ? { customImageUrl: input.imageUrl.trim() } : {}),
+        },
+        create: {
+          tenantId,
+          garmentTypeId: garment.id,
+          isEnabled: true,
+          ...(input.isPopular !== undefined ? { isPopular: Boolean(input.isPopular) } : {}),
+          ...(input.imageUrl?.trim() ? { customImageUrl: input.imageUrl.trim() } : {}),
+        },
+      });
+    }
+
+    const rateResult = await this.bulkUpsertRates(
+      tenantId,
+      (input.rates || []).map((r) => ({
+        categoryName: category!.name,
+        garmentTypeName: garment!.name,
+        serviceName: r.serviceName,
+        basePrice: r.basePrice,
+        isVisibleInPos: r.isVisibleInPos !== false,
+      })),
+    );
+
+    return { garment, category, ...rateResult };
+  }
+
+  async seedDefaultRatesForTenant(tenantId: string) {
+    const [categories, garments, services] = await Promise.all([
+      this.prisma.garmentCategory.findMany(),
+      this.prisma.garmentType.findMany(),
+      this.prisma.garmentService.findMany(),
+    ]);
+    const catBySlug = new Map(categories.map((c) => [c.slug, c.id]));
+    const svcBySlug = new Map(services.map((s) => [s.slug, s.id]));
+    const gtByCatAndSlug = new Map(
+      garments.map((g) => [`${g.categoryId}::${g.slug}`, g.id]),
+    );
+    const gtByCatAndName = new Map(
+      garments.map((g) => [`${g.categoryId}::${g.name.trim().toLowerCase()}`, g.id]),
+    );
+
+    const rows: Array<{
+      tenantId: string;
+      categoryId: string;
+      garmentTypeId: string;
+      serviceId: string;
+      basePrice: number;
+      isVisibleInPos: boolean;
+    }> = [];
+
+    for (const [catSlug, items] of Object.entries(AP_TS_GARMENTS_BY_CATEGORY)) {
+      const categoryId = catBySlug.get(catSlug);
+      if (!categoryId) continue;
+      for (const item of items) {
+        const garmentTypeId =
+          gtByCatAndSlug.get(`${categoryId}::${item.slug}`) ||
+          gtByCatAndName.get(`${categoryId}::${item.name.trim().toLowerCase()}`);
+        if (!garmentTypeId) continue;
+        for (const svcSlug of item.serviceSlugs) {
+          const serviceId = svcBySlug.get(svcSlug);
+          if (!serviceId) continue;
+          rows.push({
+            tenantId,
+            categoryId,
+            garmentTypeId,
+            serviceId,
+            basePrice: 0,
+            isVisibleInPos: true,
+          });
+        }
+      }
+    }
+
+    for (let i = 0; i < rows.length; i += 500) {
+      await this.prisma.storeServiceRate.createMany({
+        data: rows.slice(i, i + 500),
+        skipDuplicates: true,
+      });
+    }
+    return { seeded: rows.length };
   }
 }

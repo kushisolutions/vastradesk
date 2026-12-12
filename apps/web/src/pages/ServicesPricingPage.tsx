@@ -18,10 +18,14 @@ import {
   ShieldCheck,
   Tag,
   ChevronDown,
+  Star,
+  Camera,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
 import { toast } from '../components/Toast';
+import { pickLabel, useLanguage } from '../lib/useLanguage';
+import { tr } from '../lib/i18n';
 
 interface ServicesPricingPageProps {
   tenant?: any;
@@ -30,9 +34,18 @@ interface ServicesPricingPageProps {
 
 interface PriceMappingRow {
   id: string;
+  categoryId?: string;
   categoryName: string;
+  categoryNameTe?: string | null;
+  garmentTypeId?: string;
   garmentName: string;
+  garmentNameTe?: string | null;
+  garmentSlug?: string | null;
+  imageUrl?: string | null;
+  isPopular?: boolean;
+  isGarmentEnabled?: boolean;
   serviceName: string;
+  serviceNameTe?: string | null;
   basePrice: number;
   isActive: boolean;
 }
@@ -40,17 +53,30 @@ interface PriceMappingRow {
 interface StoreServiceItem {
   id: string;
   name: string;
+  nameTe?: string | null;
   isActive: boolean;
+}
+
+interface CatalogCategoryItem {
+  id: string;
+  name: string;
+  nameTe?: string | null;
 }
 
 interface CatalogGarmentTypeItem {
   id: string;
   name: string;
+  nameTe?: string | null;
+  slug?: string | null;
+  imageUrl?: string | null;
+  isPopular?: boolean;
+  isEnabled?: boolean;
   categoryName: string;
 }
 
 interface ModalServiceRow {
   serviceName: string;
+  serviceNameTe?: string | null;
   serviceActive: boolean;
   checked: boolean;
   price: string;
@@ -112,17 +138,55 @@ function getServiceIcon(serviceName: string) {
   return Tag;
 }
 
+async function compressImageToDataUrl(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (file.size <= 350 * 1024 && /^data:image\/(jpeg|png|webp)/i.test(rawDataUrl)) {
+    return rawDataUrl;
+  }
+
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 640;
+      const ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * ratio));
+      canvas.height = Math.max(1, Math.round(img.height * ratio));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/webp', 0.85));
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
 export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   tenant,
   onTenantUpdated,
 }) => {
+  const { lang } = useLanguage();
   const storeScopeKey = String(tenant?.id || tenant?.storeCode || 'default-store');
 
-  const [categories, setCategories] = useState<string[]>(['All']);
+  const [categories, setCategories] = useState<CatalogCategoryItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [popularOnly, setPopularOnly] = useState(false);
   const [serviceFilterTab, setServiceFilterTab] = useState<ServiceFilterTab>('ALL');
   const [showOnlyActiveRows, setShowOnlyActiveRows] = useState(true);
+  const [visibleRowLimit, setVisibleRowLimit] = useState(100);
 
   const [storeServices, setStoreServices] = useState<StoreServiceItem[]>([]);
   const [savedServicesSnapshot, setSavedServicesSnapshot] = useState<StoreServiceItem[]>([]);
@@ -137,6 +201,12 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [savingAll, setSavingAll] = useState(false);
+  const [updatingGarmentId, setUpdatingGarmentId] = useState<string | null>(null);
+  const photoUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [photoTargetGarment, setPhotoTargetGarment] = useState<{
+    garmentTypeId: string;
+    garmentName: string;
+  } | null>(null);
 
   // Billing Rules scoped to active store
   const [expressFee, setExpressFee] = useState<string>(() =>
@@ -166,13 +236,18 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     dailyExpressSlotLimit: Math.max(0, Math.floor(Number(tenant?.dailyExpressSlotLimit ?? 0))),
   }));
 
-  // Add Garment Rates Modal State
+  // Add Garment / Custom Garment Modal State
   const [modalOpen, setModalOpen] = useState(false);
   const [modalCategory, setModalCategory] = useState<string>('');
   const [modalGarmentName, setModalGarmentName] = useState('');
+  const [modalGarmentNameTe, setModalGarmentNameTe] = useState('');
+  const [modalImageUrl, setModalImageUrl] = useState('');
+  const [modalUploadingImage, setModalUploadingImage] = useState(false);
+  const [modalIsPopular, setModalIsPopular] = useState(false);
   const [garmentMenuOpen, setGarmentMenuOpen] = useState(false);
   const [modalActiveInPos, setModalActiveInPos] = useState(true);
   const [modalServiceRows, setModalServiceRows] = useState<ModalServiceRow[]>([]);
+  const [savingModalGarment, setSavingModalGarment] = useState(false);
   const garmentPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -221,18 +296,19 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
   const applyCatalogMeta = useCallback(
     (metaRes: any, currentRates: PriceMappingRow[]) => {
-      const apiCats: string[] = Array.isArray(metaRes?.categories)
+      const apiCats: CatalogCategoryItem[] = Array.isArray(metaRes?.categories)
         ? metaRes.categories
             .filter((c: any) => c?.isActive !== false)
-            .map((c: any) => String(c?.name || '').trim())
-            .filter(Boolean)
+            .map((c: any, idx: number) => ({
+              id: String(c?.id || `cat-${idx}`),
+              name: String(c?.name || '').trim(),
+              nameTe: c?.nameTe ? String(c.nameTe) : null,
+            }))
+            .filter((c: CatalogCategoryItem) => Boolean(c.name))
         : [];
 
-      const catMap = new Map<string, string>(
-        (Array.isArray(metaRes?.categories) ? metaRes.categories : []).map((c: any) => [
-          String(c.id),
-          String(c.name || '').trim(),
-        ]),
+      const catMap = new Map<string, CatalogCategoryItem>(
+        apiCats.map((c) => [c.id, c]),
       );
 
       const apiGarmentTypes: CatalogGarmentTypeItem[] = Array.isArray(metaRes?.garmentTypes)
@@ -241,27 +317,39 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             .map((gt: any) => ({
               id: String(gt?.id || ''),
               name: String(gt?.name || '').trim(),
+              nameTe: gt?.nameTe ? String(gt.nameTe) : null,
+              slug: gt?.slug ? String(gt.slug) : null,
+              imageUrl: gt?.imageUrl ? String(gt.imageUrl) : null,
+              isPopular: Boolean(gt?.isPopular),
+              isEnabled: gt?.isEnabled !== undefined ? Boolean(gt.isEnabled) : true,
               categoryName:
-                catMap.get(String(gt?.categoryId)) ||
+                catMap.get(String(gt?.categoryId))?.name ||
                 String(gt?.category?.name || '').trim(),
             }))
             .filter((gt: CatalogGarmentTypeItem) => Boolean(gt.name))
         : [];
 
-      const derivedCats = Array.from(
-        new Set([
-          ...apiCats,
-          ...apiGarmentTypes.map((gt) => gt.categoryName).filter(Boolean),
-          ...currentRates.map((r) => r.categoryName).filter(Boolean),
-        ]),
-      );
+      const catSeen = new Map<string, CatalogCategoryItem>();
+      for (const c of apiCats) {
+        catSeen.set(c.name.toLowerCase(), c);
+      }
+      for (const r of currentRates) {
+        if (r.categoryName && !catSeen.has(r.categoryName.toLowerCase())) {
+          catSeen.set(r.categoryName.toLowerCase(), {
+            id: r.categoryId || r.categoryName,
+            name: r.categoryName,
+            nameTe: r.categoryNameTe || null,
+          });
+        }
+      }
 
-      setCategories(['All', ...derivedCats]);
+      const derivedCats = Array.from(catSeen.values());
+      setCategories(derivedCats);
       setCatalogGarmentTypes(apiGarmentTypes);
       setMetaLoadedForStore(storeScopeKey);
 
       if (derivedCats.length > 0) {
-        setModalCategory((prev) => prev || derivedCats[0]);
+        setModalCategory((prev) => prev || derivedCats[0].name);
       }
     },
     [storeScopeKey],
@@ -278,135 +366,95 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     }
   }, [metaLoadedForStore, storeScopeKey, applyCatalogMeta, rows]);
 
-  // Reload per store whenever storeScopeKey changes
-  useEffect(() => {
-    let active = true;
+  const loadCatalog = useCallback(async () => {
     setLoading(true);
+    try {
+      const [servicesRaw, ratesRaw, metaRes] = await Promise.all([
+        apiFetch('/api/v1/store/services-catalog'),
+        apiFetch('/api/v1/store/rates'),
+        apiFetch('/api/v1/store/catalog-meta').catch(() => null),
+      ]);
+
+      const rawServiceArr = Array.isArray(servicesRaw)
+        ? servicesRaw
+        : servicesRaw?.services || [];
+      const rawRateArr = Array.isArray(ratesRaw) ? ratesRaw : ratesRaw?.rates || [];
+
+      const apiServices: StoreServiceItem[] = rawServiceArr
+        .map((s: any, idx: number) => ({
+          id: String(s?.id || `${storeScopeKey}-svc-${idx}`),
+          name: String(s?.name || '').trim(),
+          nameTe: s?.nameTe ? String(s.nameTe) : null,
+          isActive: normalizeServiceActive(s, false),
+        }))
+        .filter((s: StoreServiceItem) => Boolean(s.name));
+
+      const apiRates: PriceMappingRow[] = rawRateArr.map((r: any, i: number) => ({
+        id: String(r?.id || `${storeScopeKey}-rate-${i}`),
+        categoryId: r?.categoryId ? String(r.categoryId) : undefined,
+        categoryName: String(r?.categoryName || '').trim(),
+        categoryNameTe: r?.categoryNameTe ? String(r.categoryNameTe) : null,
+        garmentTypeId: r?.garmentTypeId ? String(r.garmentTypeId) : undefined,
+        garmentName: String(r?.garmentTypeName || r?.garmentName || '').trim(),
+        garmentNameTe: r?.garmentTypeNameTe ? String(r.garmentTypeNameTe) : null,
+        garmentSlug: r?.garmentSlug ? String(r.garmentSlug) : null,
+        imageUrl: r?.imageUrl ? String(r.imageUrl) : null,
+        isPopular: Boolean(r?.isPopular),
+        isGarmentEnabled: r?.isGarmentEnabled !== undefined ? Boolean(r.isGarmentEnabled) : true,
+        serviceName: String(r?.serviceName || '').trim(),
+        serviceNameTe: r?.serviceNameTe ? String(r.serviceNameTe) : null,
+        basePrice: Number(r?.basePrice) || 0,
+        isActive:
+          r?.isVisibleInPos !== undefined
+            ? Boolean(r.isVisibleInPos)
+            : Boolean(r?.isActive ?? false),
+      }));
+
+      const derivedServicesMap = new Map<string, StoreServiceItem>();
+      apiServices.forEach((s) => {
+        derivedServicesMap.set(s.name.toLowerCase(), s);
+      });
+      apiRates.forEach((r) => {
+        if (!r.serviceName) return;
+        const key = r.serviceName.toLowerCase();
+        if (!derivedServicesMap.has(key)) {
+          derivedServicesMap.set(key, {
+            id: `${storeScopeKey}-derived-${derivedServicesMap.size}`,
+            name: r.serviceName,
+            nameTe: r.serviceNameTe || null,
+            isActive: Boolean(r.isActive),
+          });
+        }
+      });
+
+      const mergedServices = Array.from(derivedServicesMap.values());
+      setStoreServices(mergedServices);
+      setSavedServicesSnapshot(mergedServices);
+      setRows(apiRates);
+      setSavedRowsSnapshot(apiRates);
+      if (metaRes) {
+        applyCatalogMeta(metaRes, apiRates);
+      } else {
+        applyCatalogMeta({ categories: [], garmentTypes: [] }, apiRates);
+      }
+    } catch (err: any) {
+      toast.error('Unable to load catalog', err?.message || 'Failed to load store services.');
+    } finally {
+      setLoading(false);
+    }
+  }, [storeScopeKey, applyCatalogMeta]);
+
+  useEffect(() => {
     setSelectedCategory('All');
     setSearchQuery('');
     setServiceFilterTab('ALL');
-    setStoreServices([]);
-    setSavedServicesSnapshot([]);
-    setRows([]);
-    setSavedRowsSnapshot([]);
+    setPopularOnly(false);
+    void loadCatalog();
+  }, [loadCatalog]);
 
-    const loadSectionsForStore = async () => {
-      try {
-        const [servicesRaw, ratesRaw] = await Promise.all([
-          apiFetch('/api/v1/store/services-catalog'),
-          apiFetch('/api/v1/store/rates'),
-        ]);
-        if (!active) return;
-
-        const rawServiceArr = Array.isArray(servicesRaw)
-          ? servicesRaw
-          : servicesRaw?.services || [];
-        const rawRateArr = Array.isArray(ratesRaw) ? ratesRaw : ratesRaw?.rates || [];
-
-        const apiServices: StoreServiceItem[] = rawServiceArr
-          .map((s: any, idx: number) => ({
-            id: String(s?.id || `${storeScopeKey}-svc-${idx}`),
-            name: String(s?.name || '').trim(),
-            isActive: normalizeServiceActive(s, false),
-          }))
-          .filter((s: StoreServiceItem) => Boolean(s.name));
-
-        const apiRates: PriceMappingRow[] = rawRateArr.map((r: any, i: number) => ({
-          id: String(r?.id || `${storeScopeKey}-rate-${i}`),
-          categoryName: String(r?.categoryName || '').trim(),
-          garmentName: String(r?.garmentTypeName || r?.garmentName || '').trim(),
-          serviceName: String(r?.serviceName || '').trim(),
-          basePrice: Number(r?.basePrice) || 0,
-          isActive:
-            r?.isVisibleInPos !== undefined
-              ? Boolean(r.isVisibleInPos)
-              : Boolean(r?.isActive ?? false),
-        }));
-
-        const derivedServicesMap = new Map<string, StoreServiceItem>();
-        apiServices.forEach((s) => {
-          derivedServicesMap.set(s.name.toLowerCase(), s);
-        });
-        apiRates.forEach((r) => {
-          if (!r.serviceName) return;
-          const key = r.serviceName.toLowerCase();
-          if (!derivedServicesMap.has(key)) {
-            derivedServicesMap.set(key, {
-              id: `${storeScopeKey}-derived-${derivedServicesMap.size}`,
-              name: r.serviceName,
-              isActive: Boolean(r.isActive),
-            });
-          }
-        });
-
-        const mergedServices = Array.from(derivedServicesMap.values());
-        const rateCats = Array.from(
-          new Set(apiRates.map((r) => r.categoryName).filter(Boolean)),
-        );
-
-        setStoreServices(mergedServices);
-        setSavedServicesSnapshot(mergedServices);
-        setRows(apiRates);
-        setSavedRowsSnapshot(apiRates);
-        setCategories(['All', ...rateCats]);
-        if (rateCats.length > 0) {
-          setModalCategory(rateCats[0]);
-        }
-        setLoading(false);
-
-        const metaRes = await apiFetch('/api/v1/store/catalog-meta').catch(() => null);
-        if (active && metaRes) {
-          applyCatalogMeta(metaRes, apiRates);
-        }
-      } catch {
-        try {
-          const res = await apiFetch('/api/v1/store/catalog-hierarchy');
-          if (!active || !res) return;
-
-          const rawRateArr = Array.isArray(res.rates) ? res.rates : [];
-
-          const apiServices: StoreServiceItem[] = Array.isArray(res.services)
-            ? res.services
-                .map((s: any, idx: number) => ({
-                  id: String(s?.id || `${storeScopeKey}-svc-${idx}`),
-                  name: String(s?.name || '').trim(),
-                  isActive: normalizeServiceActive(s, false),
-                }))
-                .filter((s: StoreServiceItem) => Boolean(s.name))
-            : [];
-
-          const apiRates: PriceMappingRow[] = rawRateArr.map((r: any, i: number) => ({
-            id: String(r?.id || `${storeScopeKey}-rate-${i}`),
-            categoryName: String(r?.categoryName || '').trim(),
-            garmentName: String(r?.garmentTypeName || r?.garmentName || '').trim(),
-            serviceName: String(r?.serviceName || '').trim(),
-            basePrice: Number(r?.basePrice) || 0,
-            isActive:
-              r?.isVisibleInPos !== undefined
-                ? Boolean(r.isVisibleInPos)
-                : Boolean(r?.isActive ?? false),
-          }));
-
-          setStoreServices(apiServices);
-          setSavedServicesSnapshot(apiServices);
-          setRows(apiRates);
-          setSavedRowsSnapshot(apiRates);
-          applyCatalogMeta(res, apiRates);
-        } catch (err: any) {
-          if (!active) return;
-          toast.error('Unable to load catalog', err?.message || 'Failed to load store services.');
-        } finally {
-          if (active) setLoading(false);
-        }
-      }
-    };
-
-    void loadSectionsForStore();
-
-    return () => {
-      active = false;
-    };
-  }, [storeScopeKey, applyCatalogMeta]);
+  useEffect(() => {
+    setVisibleRowLimit(100);
+  }, [selectedCategory, searchQuery, popularOnly, showOnlyActiveRows]);
 
   const currentRules: BillingRulesSnapshot = useMemo(
     () => ({
@@ -441,11 +489,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     for (const r of rows) {
       const key = `${r.categoryName.toLowerCase()}::${r.garmentName.toLowerCase()}::${r.serviceName.toLowerCase()}`;
       const prev = savedRowMap.get(key);
-      if (
-        !prev ||
-        prev.basePrice !== r.basePrice ||
-        prev.isActive !== r.isActive
-      ) {
+      if (!prev || prev.basePrice !== r.basePrice || prev.isActive !== r.isActive) {
         rateChanges++;
       }
     }
@@ -498,13 +542,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   }, [storeServices, serviceFilterTab]);
 
   const categoryChoices = useMemo(
-    () => categories.filter((c) => c !== 'All'),
+    () => categories.map((c) => c.name),
     [categories],
   );
 
   const garmentSuggestions = useMemo(() => {
     const seen = new Set<string>();
-    const list: string[] = [];
+    const list: CatalogGarmentTypeItem[] = [];
 
     for (const gt of catalogGarmentTypes) {
       if (
@@ -515,7 +559,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         const key = gt.name.toLowerCase();
         if (!seen.has(key)) {
           seen.add(key);
-          list.push(gt.name);
+          list.push(gt);
         }
       }
     }
@@ -528,7 +572,14 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         const key = r.garmentName.toLowerCase();
         if (!seen.has(key)) {
           seen.add(key);
-          list.push(r.garmentName);
+          list.push({
+            id: r.garmentTypeId || r.garmentName,
+            name: r.garmentName,
+            nameTe: r.garmentNameTe,
+            slug: r.garmentSlug,
+            imageUrl: r.imageUrl,
+            categoryName: r.categoryName,
+          });
         }
       }
     }
@@ -539,7 +590,11 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const filteredGarmentOptions = useMemo(() => {
     const q = modalGarmentName.trim().toLowerCase();
     if (!q) return garmentSuggestions;
-    return garmentSuggestions.filter((g) => g.toLowerCase().includes(q));
+    return garmentSuggestions.filter(
+      (g) =>
+        g.name.toLowerCase().includes(q) ||
+        (g.nameTe || '').toLowerCase().includes(q),
+    );
   }, [garmentSuggestions, modalGarmentName]);
 
   const activeServiceNames = useMemo(
@@ -550,21 +605,33 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rows.filter((row) => {
-      const serviceEnabled = activeServiceNames.has(row.serviceName.toLowerCase());
-      const effectivelyActive = row.isActive && serviceEnabled;
-      if (showOnlyActiveRows && !effectivelyActive) return false;
-
       const catMatch =
         selectedCategory === 'All' ||
         row.categoryName.toLowerCase() === selectedCategory.toLowerCase();
-      const qMatch =
+      if (!catMatch) return false;
+
+      if (popularOnly && !row.isPopular) return false;
+
+      const serviceEnabled = activeServiceNames.has(row.serviceName.toLowerCase());
+      const effectivelyActive = row.isActive && serviceEnabled && row.isGarmentEnabled !== false;
+      if (showOnlyActiveRows && !effectivelyActive) return false;
+
+      return (
         !q ||
         row.garmentName.toLowerCase().includes(q) ||
+        (row.garmentNameTe || '').toLowerCase().includes(q) ||
         row.serviceName.toLowerCase().includes(q) ||
-        row.categoryName.toLowerCase().includes(q);
-      return catMatch && qMatch;
+        (row.serviceNameTe || '').toLowerCase().includes(q) ||
+        row.categoryName.toLowerCase().includes(q) ||
+        (row.categoryNameTe || '').toLowerCase().includes(q)
+      );
     });
-  }, [rows, selectedCategory, searchQuery, showOnlyActiveRows, activeServiceNames]);
+  }, [rows, selectedCategory, popularOnly, searchQuery, showOnlyActiveRows, activeServiceNames]);
+
+  const visibleRows = useMemo(
+    () => filteredRows.slice(0, visibleRowLimit),
+    [filteredRows, visibleRowLimit],
+  );
 
   const handleAddStoreService = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -587,15 +654,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     try {
       const created = await apiFetch('/api/v1/store/services', {
         method: 'POST',
-        body: JSON.stringify({
-          name: clean,
-          isActive: true,
-        }),
+        body: JSON.stringify({ name: clean, isActive: true }),
       });
 
       const createdItem: StoreServiceItem = {
         id: String(created?.id || `${storeScopeKey}-svc-${Date.now()}`),
         name: String(created?.name || clean),
+        nameTe: created?.nameTe ? String(created.nameTe) : null,
         isActive: normalizeServiceActive(created, true),
       };
 
@@ -628,17 +693,102 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     );
   };
 
+  const handlePatchGarmentMeta = async (
+    garmentTypeId: string,
+    patch: { isEnabled?: boolean; isPopular?: boolean; customImageUrl?: string },
+    label: string,
+  ) => {
+    if (!garmentTypeId) return;
+    setUpdatingGarmentId(garmentTypeId);
+    try {
+      const res = await apiFetch(`/api/v1/store/garments/${garmentTypeId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      setRows((prev) =>
+        prev.map((r) =>
+          r.garmentTypeId === garmentTypeId
+            ? {
+                ...r,
+                ...(patch.isEnabled !== undefined ? { isGarmentEnabled: Boolean(res?.isEnabled ?? patch.isEnabled) } : {}),
+                ...(patch.isPopular !== undefined ? { isPopular: Boolean(res?.isPopular ?? patch.isPopular) } : {}),
+                ...(patch.customImageUrl !== undefined ? { imageUrl: res?.customImageUrl || patch.customImageUrl } : {}),
+              }
+            : r,
+        ),
+      );
+      toast.success(`Updated ${label}`);
+    } catch (err: any) {
+      toast.error('Update failed', err?.message || 'Could not update garment settings.');
+    } finally {
+      setUpdatingGarmentId(null);
+    }
+  };
+
+  const handleGarmentPhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !photoTargetGarment) return;
+
+    const { garmentTypeId, garmentName } = photoTargetGarment;
+    setUpdatingGarmentId(garmentTypeId);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      const uploaded = await apiFetch('/api/v1/orders/upload-photo', {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl, fileName: file.name }),
+      });
+      if (!uploaded?.url) throw new Error('Image upload returned no URL.');
+      await handlePatchGarmentMeta(
+        garmentTypeId,
+        { customImageUrl: uploaded.url },
+        `photo for ${garmentName}`,
+      );
+    } catch (err: any) {
+      toast.error('Photo upload failed', err?.message || 'Could not upload garment photo.');
+      setUpdatingGarmentId(null);
+    } finally {
+      setPhotoTargetGarment(null);
+    }
+  };
+
+  const handleModalImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setModalUploadingImage(true);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      const uploaded = await apiFetch('/api/v1/orders/upload-photo', {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl, fileName: file.name }),
+      });
+      if (uploaded?.url) {
+        setModalImageUrl(uploaded.url);
+        toast.success('Photo uploaded');
+      }
+    } catch (err: any) {
+      toast.error('Photo upload failed', err?.message || 'Could not upload photo.');
+    } finally {
+      setModalUploadingImage(false);
+    }
+  };
+
   const openAddGarmentModal = () => {
     void ensureCatalogMeta();
     const defaultCat =
-      selectedCategory !== 'All' ? selectedCategory : categoryChoices[0] || '';
+      selectedCategory !== 'All' ? selectedCategory : categoryChoices[0] || "Men's Wear";
     setModalCategory(defaultCat);
     setModalGarmentName('');
+    setModalGarmentNameTe('');
+    setModalImageUrl('');
+    setModalIsPopular(false);
     setGarmentMenuOpen(false);
     setModalActiveInPos(true);
     setModalServiceRows(
       storeServices.map((svc, index) => ({
         serviceName: svc.name,
+        serviceNameTe: svc.nameTe || null,
         serviceActive: svc.isActive,
         checked: svc.isActive && index < 2,
         price: '0',
@@ -660,7 +810,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     );
   };
 
-  const handleSaveModalGarmentRates = (e: React.FormEvent) => {
+  const handleSaveModalGarmentRates = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanGarment = modalGarmentName.trim();
     if (!cleanGarment) {
@@ -673,44 +823,33 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       return;
     }
 
-    const catLabel = modalCategory || categoryChoices[0] || 'General';
-
-    setRows((prev) => {
-      const next = [...prev];
-      for (const item of chosen) {
-        const parsedPrice = Math.max(0, Number(item.price) || 0);
-        const existingIdx = next.findIndex(
-          (r) =>
-            r.categoryName.toLowerCase() === catLabel.toLowerCase() &&
-            r.garmentName.toLowerCase() === cleanGarment.toLowerCase() &&
-            r.serviceName.toLowerCase() === item.serviceName.toLowerCase(),
-        );
-        if (existingIdx !== -1) {
-          next[existingIdx] = {
-            ...next[existingIdx],
-            basePrice: parsedPrice,
-            isActive: modalActiveInPos,
-          };
-        } else {
-          next.unshift({
-            id: `${storeScopeKey}-rate-${Date.now()}-${item.serviceName}`,
-            categoryName: catLabel,
-            garmentName: cleanGarment,
-            serviceName: item.serviceName,
-            basePrice: parsedPrice,
-            isActive: modalActiveInPos,
-          });
-        }
-      }
-      return next;
-    });
-
-    setGarmentMenuOpen(false);
-    setModalOpen(false);
-    toast.success(
-      `Added ${chosen.length} rate(s) for ${cleanGarment}`,
-      'Click Save Changes to persist.',
-    );
+    const catLabel = modalCategory || categoryChoices[0] || "Men's Wear";
+    setSavingModalGarment(true);
+    try {
+      await apiFetch('/api/v1/store/garments', {
+        method: 'POST',
+        body: JSON.stringify({
+          categoryName: catLabel,
+          garmentName: cleanGarment,
+          garmentNameTe: modalGarmentNameTe.trim() || undefined,
+          imageUrl: modalImageUrl.trim() || undefined,
+          isPopular: modalIsPopular,
+          rates: chosen.map((c) => ({
+            serviceName: c.serviceName,
+            basePrice: Math.max(0, Number(c.price) || 0),
+            isVisibleInPos: modalActiveInPos,
+          })),
+        }),
+      });
+      toast.success(`Saved garment "${cleanGarment}"`);
+      setGarmentMenuOpen(false);
+      setModalOpen(false);
+      await loadCatalog();
+    } catch (err: any) {
+      toast.error('Save failed', err?.message || 'Could not save garment.');
+    } finally {
+      setSavingModalGarment(false);
+    }
   };
 
   const handleResetPrices = () => {
@@ -746,8 +885,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         garmentTypeName: r.garmentName,
         serviceName: r.serviceName,
         basePrice: r.basePrice,
-        isVisibleInPos:
-          r.isActive && activeServiceNames.has(r.serviceName.toLowerCase()),
+        isVisibleInPos: r.isActive && activeServiceNames.has(r.serviceName.toLowerCase()),
       })),
       billingRules: currentRules,
     };
@@ -792,27 +930,31 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 pb-24 space-y-5">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-6 pb-28 space-y-4 sm:space-y-5 overflow-x-clip">
+      <input
+        ref={photoUploadInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        onChange={handleGarmentPhotoFileChange}
+        className="hidden"
+      />
+
       {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
-            Services &amp; Pricing
+            {lang === 'te' ? 'సేవలు & ధరల పట్టిక' : 'Services & Pricing'}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Manage offered services, garment rates, and billing rules
-            {tenant?.name ? ` · ${tenant.name}` : ''}
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative w-full sm:w-60">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-56">
             <Search className="w-4 h-4 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter garment or service..."
+              placeholder={lang === 'te' ? 'వస్త్రం లేదా సేవ వెతకండి...' : 'Filter garment or service...'}
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
             />
           </div>
@@ -823,7 +965,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             className="px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-[#4338CA] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Garment Rates</span>
+            <span>{tr('Add Custom Garment', lang)}</span>
           </button>
 
           <button
@@ -837,7 +979,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             ) : (
               <Save className="w-4 h-4" />
             )}
-            <span>{savingAll ? 'Saving...' : 'Save Changes'}</span>
+            <span>{savingAll ? tr('Saving...', lang) : tr('Save Changes', lang)}</span>
           </button>
         </div>
       </div>
@@ -847,21 +989,23 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-extrabold text-slate-900">Store Services</h2>
+              <h2 className="text-sm font-extrabold text-slate-900">
+                {lang === 'te' ? 'దుకాణం సేవలు' : 'Store Services'}
+              </h2>
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold tabular-nums">
-                {enabledCount} Turned On
+                {enabledCount} {tr('Turned On', lang)}
               </span>
               <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold tabular-nums">
-                {disabledCount} Turned Off
+                {disabledCount} {tr('Turned Off', lang)}
               </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'ALL', label: `All (${storeServices.length})` },
-                  { id: 'ON', label: `Turned On (${enabledCount})` },
-                  { id: 'OFF', label: `Turned Off (${disabledCount})` },
+                  { id: 'ALL', label: `${tr('All', lang)} (${storeServices.length})` },
+                  { id: 'ON', label: `${tr('Turned On', lang)} (${enabledCount})` },
+                  { id: 'OFF', label: `${tr('Turned Off', lang)} (${disabledCount})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -878,18 +1022,18 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                 </button>
               ))}
               <span className="text-xs text-slate-500 ml-1">
-                Turned-on services appear in Counter Billing; turned-off stay hidden.
+                Turned-on services appear in Counter Billing &amp; Online Ordering.
               </span>
             </div>
           </div>
 
-          <form onSubmit={handleAddStoreService} className="flex items-center gap-2">
+          <form onSubmit={handleAddStoreService} className="flex items-center gap-2 w-full lg:w-auto">
             <input
               type="text"
               value={newServiceName}
               onChange={(e) => setNewServiceName(e.target.value)}
-              placeholder="New service name..."
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 w-44 sm:w-52 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+              placeholder={tr('New service name...', lang)}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 flex-1 sm:w-52 min-w-0 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
             />
             <button
               type="submit"
@@ -901,7 +1045,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               ) : (
                 <Plus className="w-3.5 h-3.5" />
               )}
-              <span>Add Service</span>
+              <span>{tr('Add Service', lang)}</span>
             </button>
           </form>
         </div>
@@ -909,6 +1053,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {visibleStoreServices.map((svc) => {
             const ServiceIcon = getServiceIcon(svc.name);
+            const displaySvcName = pickLabel(svc.name, svc.nameTe, lang);
             return (
               <div
                 key={svc.id}
@@ -924,7 +1069,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                       svc.isActive ? 'text-emerald-600' : 'text-slate-400'
                     }`}
                   />
-                  <span>{svc.name}</span>
+                  <span>{displaySvcName}</span>
                 </span>
                 <button
                   type="button"
@@ -950,23 +1095,46 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
       {/* Category Filter Pills */}
       <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setSelectedCategory('All')}
+          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+            selectedCategory === 'All'
+              ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          {lang === 'te' ? 'అన్నీ (All)' : 'All'}
+        </button>
         {categories.map((cat) => {
-          const active = selectedCategory === cat;
+          const active = selectedCategory === cat.name;
           return (
             <button
-              key={cat}
+              key={cat.id}
               type="button"
-              onClick={() => setSelectedCategory(cat)}
+              onClick={() => setSelectedCategory(cat.name)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
                 active
                   ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
-              {cat}
+              {pickLabel(cat.name, cat.nameTe, lang)}
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setPopularOnly((v) => !v)}
+          className={`px-3 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1 transition ${
+            popularOnly
+              ? 'bg-amber-500 text-white border-amber-500'
+              : 'bg-white text-amber-700 border-amber-200 hover:bg-amber-50'
+          }`}
+        >
+          <Star className={`w-3.5 h-3.5 ${popularOnly ? 'fill-white' : 'fill-amber-400'}`} />
+          <span>{lang === 'te' ? 'ప్రముఖమైనవి' : 'Popular'}</span>
+        </button>
       </div>
 
       {/* Main Split Content */}
@@ -975,7 +1143,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <h2 className="text-sm font-extrabold text-slate-900">
-                Garment &amp; Service Price Map
+                {lang === 'te' ? 'దుస్తులు & సేవల ధరల పట్టిక' : 'Garment & Service Price Map'}
               </h2>
               <button
                 type="button"
@@ -986,13 +1154,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                     : 'bg-slate-100 text-slate-600 border-slate-200'
                 }`}
               >
-                {showOnlyActiveRows ? 'Active Only' : 'All Rows'}
+                {showOnlyActiveRows ? tr('Active Only', lang) : tr('All Rows', lang)}
               </button>
             </div>
 
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-slate-400 tabular-nums">
-                {filteredRows.length} items
+                {filteredRows.length} {tr('items', lang)}
               </span>
               <button
                 type="button"
@@ -1000,7 +1168,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                 className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold inline-flex items-center gap-1"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Reset ₹0</span>
+                <span>{tr('Reset ₹0', lang)}</span>
               </button>
             </div>
           </div>
@@ -1014,86 +1182,105 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           ) : filteredRows.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 py-8 px-4 text-center text-xs text-slate-400">
               No active garment rate mappings in this view. Turn on a service above, switch to
-              &ldquo;All Rows&rdquo;, or click &ldquo;Add Garment Rates&rdquo;.
+              &ldquo;All Rows&rdquo;, or click &ldquo;Add Custom Garment&rdquo;.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
-              {filteredRows.map((row) => {
-                const serviceEnabled = activeServiceNames.has(
-                  row.serviceName.toLowerCase(),
-                );
-                const effectivelyActive = row.isActive && serviceEnabled;
+            <>
+              <div className="divide-y divide-slate-100">
+                {visibleRows.map((row) => {
+                  const serviceEnabled = activeServiceNames.has(
+                    row.serviceName.toLowerCase(),
+                  );
+                  const effectivelyActive =
+                    row.isActive && serviceEnabled && row.isGarmentEnabled !== false;
+                  const gLabel = pickLabel(row.garmentName, row.garmentNameTe, lang);
+                  const cLabel = pickLabel(row.categoryName, row.categoryNameTe, lang);
+                  const sLabel = pickLabel(row.serviceName, row.serviceNameTe, lang);
 
-                return (
-                  <div
-                    key={row.id}
-                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <GarmentIcon
-                        garmentName={row.garmentName}
-                        categoryName={row.categoryName}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                          {row.garmentName}
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate">
-                          {row.categoryName} → {row.serviceName}
-                          {!serviceEnabled ? ' (Service Turned Off)' : ''}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
-                      <div className="relative w-24">
-                        <span className="text-xs font-bold text-slate-500 left-2.5 top-1/2 -translate-y-1/2 absolute">
-                          ₹
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          placeholder="0"
-                          value={row.basePrice === 0 ? '' : row.basePrice}
-                          onChange={(e) => handlePriceChange(row.id, e.target.value)}
-                          className="w-full pl-6 pr-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                  return (
+                    <div
+                      key={row.id}
+                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <GarmentIcon
+                          name={row.garmentName}
+                          imageUrl={row.imageUrl}
+                          slug={row.garmentSlug}
+                          size="sm"
                         />
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                            {gLabel}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {cLabel} → {sLabel}
+                            {!serviceEnabled ? ' (Service Turned Off)' : ''}
+                          </p>
+                        </div>
                       </div>
 
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={effectivelyActive}
-                        onClick={() => handleToggleRow(row.id)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                          effectivelyActive ? 'bg-emerald-500' : 'bg-slate-300'
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${
-                            effectivelyActive ? 'translate-x-5' : 'translate-x-0'
+                      <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
+                        <div className="relative w-24">
+                          <span className="text-xs font-bold text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute">
+                            ₹
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="0"
+                            value={row.basePrice === 0 ? '' : row.basePrice}
+                            onChange={(e) => handlePriceChange(row.id, e.target.value)}
+                            className="w-full pl-6 pr-3 py-1.5 rounded-full border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={effectivelyActive}
+                          onClick={() => handleToggleRow(row.id)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+                            effectivelyActive ? 'bg-emerald-500' : 'bg-slate-300'
                           }`}
-                        />
-                      </button>
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${
+                              effectivelyActive ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+
+              {filteredRows.length > visibleRowLimit && (
+                <div className="pt-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleRowLimit((prev) => prev + 100)}
+                    className="px-5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700"
+                  >
+                    Show More ({filteredRows.length - visibleRowLimit} remaining)
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
         {/* Right Card: Billing Rules */}
         <div className="lg:col-span-4 bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-5 lg:sticky lg:top-20">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-extrabold text-slate-900">Billing Rules</h2>
-            <span className="text-[11px] text-slate-400">Saved with Save Changes</span>
+            <h2 className="text-sm font-extrabold text-slate-900">{tr('Billing Rules', lang)}</h2>
+            <span className="text-[11px] text-slate-400">{tr('Saved with Save Changes', lang)}</span>
           </div>
 
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">
-              Express Priority Fee (₹)
+              {tr('Express Priority Fee (₹)', lang)}
             </label>
             <input
               type="number"
@@ -1107,13 +1294,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
           <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900">Delivery Slot Limits</span>
-              <span className="text-[11px] font-medium text-slate-400">0 = Unlimited</span>
+              <span className="text-xs font-bold text-slate-900">{tr('Delivery Slot Limits', lang)}</span>
+              <span className="text-[11px] font-medium text-slate-400">{tr('0 = Unlimited', lang)}</span>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Max Orders / Day
+                  {tr('Max Orders / Day', lang)}
                 </label>
                 <input
                   type="number"
@@ -1128,7 +1315,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Express Slots / Day
+                  {tr('Express Slots / Day', lang)}
                 </label>
                 <input
                   type="number"
@@ -1143,13 +1330,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               </div>
             </div>
             <p className="text-[11px] text-slate-500">
-              Controls how many total and Express orders can be booked for the same delivery date on Counter Billing.
+              Controls daily total &amp; Express slots on Counter Billing &amp; Online Customer Orders.
             </p>
           </div>
 
           <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 space-y-3">
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-xs font-bold text-slate-900">Enable GST on Bills</span>
+              <span className="text-xs font-bold text-slate-900">{tr('Enable GST on Bills', lang)}</span>
               <input
                 type="checkbox"
                 checked={gstEnabled}
@@ -1162,7 +1349,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/70">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    GST Slab
+                    {tr('GST Slab', lang)}
                   </label>
                   <select
                     value={gstRate}
@@ -1177,7 +1364,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Pricing Type
+                    {tr('Pricing Type', lang)}
                   </label>
                   <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-white p-1 text-[11px] font-semibold">
                     <button
@@ -1189,7 +1376,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      Incl.
+                      {tr('Incl.', lang)}
                     </button>
                     <button
                       type="button"
@@ -1200,7 +1387,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      Excl.
+                      {tr('Excl.', lang)}
                     </button>
                   </div>
                 </div>
@@ -1212,7 +1399,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
       {/* Floating Unsaved Changes Bar */}
       {dirtySummary.isDirty && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700/80 flex items-center gap-3 text-xs">
+        <div className="fixed bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-40 bg-slate-900 text-white px-3.5 sm:px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700/80 flex flex-wrap items-center justify-between sm:justify-center gap-2 sm:gap-3 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
             <span className="w-2 h-2 rounded-full bg-amber-400" />
             <span>Unsaved: {dirtySummary.label}</span>
@@ -1225,7 +1412,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold inline-flex items-center gap-1 disabled:opacity-50"
           >
             <Undo2 className="w-3.5 h-3.5" />
-            <span>Discard</span>
+            <span>{tr('Discard', lang)}</span>
           </button>
 
           <button
@@ -1239,22 +1426,22 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             ) : (
               <Save className="w-3.5 h-3.5" />
             )}
-            <span>{savingAll ? 'Saving...' : 'Save Changes'}</span>
+            <span>{savingAll ? tr('Saving...', lang) : tr('Save Changes', lang)}</span>
           </button>
         </div>
       )}
 
-      {/* Add Garment Rates Modal */}
+      {/* Add Custom Garment & Rates Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl max-w-xl w-full max-h-[90vh] overflow-visible shadow-2xl flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-3xl max-w-xl w-full max-h-[92vh] overflow-hidden shadow-2xl flex flex-col">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
-                  Add Garment Rates
+                  Add Custom Garment &amp; Rates
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Choose category, garment name, and services with their rates (₹)
+                  Add a new garment or edit service rates (₹) and photo
                 </p>
               </div>
               <button
@@ -1276,7 +1463,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             >
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-800">
-                  1. Category
+                  {tr('1. Category', lang)}
                 </label>
                 <div className="flex flex-wrap gap-1.5">
                   {categoryChoices.map((cat) => {
@@ -1302,91 +1489,126 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                 </div>
               </div>
 
-              <div ref={garmentPickerRef} className="relative space-y-1.5">
-                <label className="block text-xs font-bold text-slate-800">
-                  2. Garment Name
-                </label>
-                <div className="relative flex items-center">
-                  {modalGarmentName.trim() && (
-                    <div className="left-2.5 absolute pointer-events-none">
-                      <GarmentIcon
-                        garmentName={modalGarmentName}
-                        categoryName={modalCategory}
-                        size="sm"
-                      />
-                    </div>
-                  )}
-                  <input
-                    type="text"
-                    required
-                    value={modalGarmentName}
-                    onFocus={() => setGarmentMenuOpen(true)}
-                    onChange={(e) => {
-                      setModalGarmentName(e.target.value);
-                      setGarmentMenuOpen(true);
-                    }}
-                    placeholder="Enter or pick garment name"
-                    className={`w-full ${
-                      modalGarmentName.trim() ? 'pl-14' : 'pl-3.5'
-                    } pr-10 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setGarmentMenuOpen((v) => !v)}
-                    aria-label="Toggle garment suggestions"
-                    className="p-2 text-slate-400 hover:text-slate-700 absolute right-1.5 top-1/2 -translate-y-1/2 rounded-lg"
-                  >
-                    <ChevronDown
-                      className={`w-4 h-4 transition-transform ${
-                        garmentMenuOpen ? 'rotate-180' : ''
-                      }`}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div ref={garmentPickerRef} className="relative space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-800">
+                    {tr('2. Garment Name (English)', lang)}
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      required
+                      value={modalGarmentName}
+                      onFocus={() => setGarmentMenuOpen(true)}
+                      onChange={(e) => {
+                        setModalGarmentName(e.target.value);
+                        setGarmentMenuOpen(true);
+                      }}
+                      placeholder="e.g. Narayanpet Silk Saree"
+                      className="w-full px-3.5 pr-9 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
                     />
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setGarmentMenuOpen((v) => !v)}
+                      aria-label="Toggle garment suggestions"
+                      className="p-2 text-slate-400 hover:text-slate-700 absolute right-1 top-1/2 -translate-y-1/2 rounded-lg"
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform ${
+                          garmentMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
 
-                {garmentMenuOpen && filteredGarmentOptions.length > 0 && (
-                  <div className="absolute left-0 right-0 top-full mt-1.5 z-30 max-h-56 overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-100">
-                    {filteredGarmentOptions.map((gName) => {
-                      const isPicked =
-                        modalGarmentName.trim().toLowerCase() === gName.toLowerCase();
-                      return (
+                  {garmentMenuOpen && filteredGarmentOptions.length > 0 && (
+                    <div className="absolute left-0 right-0 top-full mt-1.5 z-30 max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-100">
+                      {filteredGarmentOptions.slice(0, 40).map((g) => (
                         <button
-                          key={gName}
+                          key={g.id}
                           type="button"
                           onClick={() => {
-                            setModalGarmentName(gName);
+                            setModalGarmentName(g.name);
+                            if (g.nameTe) setModalGarmentNameTe(g.nameTe);
+                            if (g.imageUrl) setModalImageUrl(g.imageUrl);
                             setGarmentMenuOpen(false);
                           }}
-                          className={`w-full px-3.5 py-2.5 flex items-center gap-3 text-left text-xs font-semibold transition ${
-                            isPicked
-                              ? 'bg-indigo-50/80 text-[#4338CA]'
-                              : 'text-slate-800 hover:bg-slate-50'
-                          }`}
+                          className="w-full px-3 py-2 flex items-center gap-2.5 text-left text-xs font-semibold text-slate-800 hover:bg-slate-50"
                         >
                           <GarmentIcon
-                            garmentName={gName}
-                            categoryName={modalCategory}
+                            name={g.name}
+                            imageUrl={g.imageUrl}
+                            slug={g.slug}
                             size="sm"
                           />
-                          <span className="truncate">{gName}</span>
+                          <div className="min-w-0">
+                            <p className="truncate">{g.name}</p>
+                            {g.nameTe && (
+                              <p className="text-[11px] text-indigo-700 truncate">{g.nameTe}</p>
+                            )}
+                          </div>
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-800">
+                    {tr('Telugu Name (తెలుగు పేరు)', lang)}
+                  </label>
+                  <input
+                    type="text"
+                    value={modalGarmentNameTe}
+                    onChange={(e) => setModalGarmentNameTe(e.target.value)}
+                    placeholder="ఉదా: పట్టు చీర"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              {/* Garment Photo Upload */}
+              <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <GarmentIcon
+                    name={modalGarmentName || 'Garment'}
+                    imageUrl={modalImageUrl || undefined}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-800">{tr('Garment Photograph', lang)}</p>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {modalImageUrl ? 'Custom image ready' : 'Auto-matched or upload custom photo'}
+                    </p>
                   </div>
-                )}
+                </div>
+                <label className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                  {modalUploadingImage ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5" />
+                  )}
+                  <span>{modalUploadingImage ? tr('Uploading...', lang) : tr('Upload Photo', lang)}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleModalImageUpload}
+                    className="hidden"
+                  />
+                </label>
               </div>
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-slate-800">
-                    3. Services &amp; Rates (₹)
+                    {tr('3. Services & Rates (₹)', lang)}
                   </label>
                   <span className="text-[11px] font-semibold text-indigo-600 tabular-nums">
                     {modalServiceRows.filter((s) => s.checked).length} selected
                   </span>
                 </div>
 
-                <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-2xl">
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-2xl">
                   {modalServiceRows.map((svc) => {
                     const ServiceIcon = getServiceIcon(svc.serviceName);
                     return (
@@ -1403,7 +1625,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                           />
                           <ServiceIcon className="w-3.5 h-3.5 text-[#4F46E5] shrink-0" />
                           <span className="text-xs font-semibold text-slate-800 truncate">
-                            {svc.serviceName}
+                            {pickLabel(svc.serviceName, svc.serviceNameTe, lang)}
                           </span>
                           {!svc.serviceActive && (
                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
@@ -1434,20 +1656,32 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                 </div>
               </div>
 
-              <label className="flex items-center justify-between rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-3 cursor-pointer">
-                <span className="text-xs font-bold text-slate-800">
-                  Active on Counter Billing
-                </span>
-                <input
-                  type="checkbox"
-                  checked={modalActiveInPos}
-                  onChange={(e) => setModalActiveInPos(e.target.checked)}
-                  className="w-4 h-4 accent-emerald-600 rounded"
-                />
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex items-center justify-between rounded-2xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 cursor-pointer">
+                  <span className="text-xs font-bold text-slate-800">{tr('Active on POS', lang)}</span>
+                  <input
+                    type="checkbox"
+                    checked={modalActiveInPos}
+                    onChange={(e) => setModalActiveInPos(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-600 rounded"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between rounded-2xl border border-slate-200 bg-amber-50/50 px-3.5 py-2.5 cursor-pointer">
+                  <span className="text-xs font-bold text-amber-800 inline-flex items-center gap-1">
+                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                    <span>{tr('Mark Popular', lang)}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={modalIsPopular}
+                    onChange={(e) => setModalIsPopular(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500 rounded"
+                  />
+                </label>
+              </div>
             </form>
 
-            {/* Bottom-Right Modal Actions */}
             <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2.5 shrink-0 rounded-b-3xl">
               <button
                 type="button"
@@ -1461,10 +1695,12 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               </button>
               <button
                 type="submit"
+                disabled={savingModalGarment}
                 form="add-garment-rates-form"
-                className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold shadow-xs"
+                className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold shadow-xs inline-flex items-center gap-1.5 disabled:opacity-50"
               >
-                Add Rates
+                {savingModalGarment && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{tr('Save Garment & Rates', lang)}</span>
               </button>
             </div>
           </div>

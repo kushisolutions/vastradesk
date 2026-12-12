@@ -15,6 +15,8 @@ import { ReportsPage } from './pages/ReportsPage';
 import { LoginPage } from './pages/LoginPage';
 import { PublicSitePage } from './pages/PublicSitePage';
 import { PublicTrackPage } from './pages/PublicTrackPage';
+import { PublicCustomerOrderPage } from './pages/PublicCustomerOrderPage';
+import { LanguageProvider } from './lib/useLanguage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
 import { ToastContainer } from './components/Toast';
 import { apiFetch } from './lib/apiClient';
@@ -122,7 +124,7 @@ function searchToStatusFilter(search: string): OrderStatusFilter | null {
   return raw && VALID_STATUS_FILTERS.includes(raw) ? raw : null;
 }
 
-export function App() {
+function AppInner() {
   const { dark, toggleTheme } = useTheme();
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
 
@@ -226,7 +228,7 @@ export function App() {
   }, [currentUser, activeRoute]);
 
   useEffect(() => {
-    if (pathname.startsWith('/track/')) {
+    if (pathname === '/order' || pathname.startsWith('/order/') || pathname.startsWith('/track/')) {
       setAuthChecked(true);
       return;
     }
@@ -306,6 +308,15 @@ export function App() {
     setSettingsModalOpen(true);
   };
 
+  if (pathname === '/order' || pathname.startsWith('/order/')) {
+    const storeCodeParam = pathname.startsWith('/order/') ? pathname.slice('/order/'.length).split('/')[0] : undefined;
+    return (
+      <>
+        <ToastContainer />
+        <PublicCustomerOrderPage initialStoreCode={storeCodeParam} onNavigate={navigatePath} />
+      </>
+    );
+  }
   if (pathname.startsWith('/track/')) {
     return (
       <>
@@ -534,6 +545,14 @@ export function App() {
         }}
       />
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <LanguageProvider>
+      <AppInner />
+    </LanguageProvider>
   );
 }
 

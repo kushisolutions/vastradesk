@@ -44,6 +44,37 @@ export class WhatsappController {
     return { received: true };
   }
 
+  @Get('orders/:id/whatsapp-preview')
+  async previewOrderWhatsapp(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') orderId: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const [tenant, order] = await Promise.all([
+      this.prisma.tenant.findUnique({ where: { id: claims.tenantId } }),
+      this.prisma.order.findFirst({
+        where: { id: orderId, tenantId: claims.tenantId },
+        include: {
+          items: { include: { service: true } },
+          customer: true,
+        },
+      }),
+    ]);
+
+    if (!tenant || !order) throw new NotFoundException('Order not found');
+
+    return {
+      orderNumber: order.orderNumber,
+      status: order.status,
+      messages: {
+        ORDER_CREATED: this.whatsappWorker.renderMessageForEvent(tenant, order, 'ORDER_CREATED'),
+        ORDER_READY: this.whatsappWorker.renderMessageForEvent(tenant, order, 'ORDER_READY'),
+        ORDER_DELIVERED: this.whatsappWorker.renderMessageForEvent(tenant, order, 'ORDER_DELIVERED'),
+      },
+    };
+  }
+
   @Post('orders/:id/resend-whatsapp')
   @Post('orders/:id/notify-whatsapp')
   async resendOrderWhatsapp(
@@ -77,6 +108,7 @@ export class WhatsappController {
       errorMessage: result.errorMessage || null,
       event,
       orderNumber: order.orderNumber,
+      formattedMessage: result.formattedMessage || null,
     };
   }
 }

@@ -56,33 +56,36 @@ enum SubscriptionPaymentStatus {
 }
 
 model Tenant {
-  id                 String             @id @default(uuid())
-  storeCode          String             @unique
-  name               String
-  phone              String
-  upiVpa             String?
-  address            String?
-  gstEnabled         Boolean            @default(false)
-  gstin              String?
-  gstRate            Decimal            @default(18) @db.Decimal(5, 2)
-  gstInclusive       Boolean            @default(false)
-  expressFee         Decimal            @default(40) @db.Decimal(10, 2)
-  planTier           PlanTier           @default(TRIAL)
-  subscriptionStatus SubscriptionStatus @default(TRIALING)
-  billingCycle       BillingCycle       @default(MONTHLY)
-  trialEndsAt        DateTime?
-  currentPeriodStart DateTime?
-  currentPeriodEnd   DateTime?
-  maxStaffCount      Int                @default(1)
-  waQuotaMonthly     Int                @default(150)
-  waUsedCurrent      Int                @default(0)
-  lastOrderSeq       Int                @default(0)
-  status             String             @default("ACTIVE") // ACTIVE, TRIAL, SUSPENDED
-  createdAt          DateTime           @default(now())
+  id                     String             @id @default(uuid())
+  storeCode              String             @unique
+  name                   String
+  phone                  String
+  upiVpa                 String?
+  address                String?
+  gstEnabled             Boolean            @default(false)
+  gstin                  String?
+  gstRate                Decimal            @default(18) @db.Decimal(5, 2)
+  gstInclusive           Boolean            @default(false)
+  expressFee             Decimal            @default(40) @db.Decimal(10, 2)
+  dailyDeliverySlotLimit Int                @default(0)
+  dailyExpressSlotLimit  Int                @default(0)
+  planTier               PlanTier           @default(TRIAL)
+  subscriptionStatus     SubscriptionStatus @default(TRIALING)
+  billingCycle           BillingCycle       @default(MONTHLY)
+  trialEndsAt            DateTime?
+  currentPeriodStart     DateTime?
+  currentPeriodEnd       DateTime?
+  maxStaffCount          Int                @default(1)
+  waQuotaMonthly         Int                @default(150)
+  waUsedCurrent          Int                @default(0)
+  lastOrderSeq           Int                @default(0)
+  status                 String             @default("ACTIVE") // ACTIVE, TRIAL, SUSPENDED
+  createdAt              DateTime           @default(now())
 
   users                User[]
   services             Service[]
   serviceSettings      StoreServiceSetting[]
+  garmentSettings      StoreGarmentSetting[]
   storeServiceRates    StoreServiceRate[]
   customers            Customer[]
   orders               Order[]
@@ -149,6 +152,7 @@ model GarmentCategory {
   id        String   @id @default(uuid())
   slug      String   @unique
   name      String
+  nameTe    String?
   sortOrder Int      @default(0)
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
@@ -162,13 +166,17 @@ model GarmentType {
   categoryId            String
   slug                  String
   name                  String
+  nameTe                String?
+  imageUrl              String?
+  isPopular             Boolean  @default(false)
   defaultTurnaroundDays Int      @default(2)
   sortOrder             Int      @default(0)
   isActive              Boolean  @default(true)
   createdAt             DateTime @default(now())
 
-  category   GarmentCategory    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  storeRates StoreServiceRate[]
+  category      GarmentCategory       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  storeRates    StoreServiceRate[]
+  storeSettings StoreGarmentSetting[]
 
   @@unique([categoryId, slug])
   @@index([categoryId, isActive])
@@ -178,6 +186,7 @@ model GarmentService {
   id          String   @id @default(uuid())
   slug        String   @unique
   name        String
+  nameTe      String?
   description String?
   sortOrder   Int      @default(0)
   isActive    Boolean  @default(true)
@@ -198,6 +207,22 @@ model StoreServiceSetting {
   service GarmentService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, serviceId])
+  @@index([tenantId])
+}
+
+model StoreGarmentSetting {
+  id             String   @id @default(uuid())
+  tenantId       String
+  garmentTypeId  String
+  isEnabled      Boolean  @default(true)
+  isPopular      Boolean?
+  customImageUrl String?
+  updatedAt      DateTime @updatedAt
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  garmentType GarmentType @relation(fields: [garmentTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, garmentTypeId])
   @@index([tenantId])
 }
 

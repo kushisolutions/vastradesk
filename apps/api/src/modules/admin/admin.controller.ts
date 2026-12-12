@@ -14,6 +14,7 @@ import {
 import { randomBytes, scryptSync } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
+import { StoreService } from '../store/store.service';
 
 const DEFAULT_ZERO_CATALOG = [
   { category: 'Garments', itemName: '2-Piece Suit', serviceType: 'Dry Clean', basePrice: 0 },
@@ -70,7 +71,10 @@ function normalizePlanTier(raw?: string): SupportedPlanTier {
 
 @Controller(['admin', 'api/v1/admin'])
 export class AdminController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storeService: StoreService,
+  ) {}
 
   private requireSuperAdmin(req: any, authHeader?: string) {
     const claims = verifyRequestSession(req, authHeader);
@@ -319,6 +323,8 @@ export class AdminController {
       } as any,
       include: { users: true },
     });
+
+    await this.storeService.seedDefaultRatesForTenant(tenant.id).catch(() => {});
 
     return { tenant, temporaryPassword: ownerPassword };
   }
