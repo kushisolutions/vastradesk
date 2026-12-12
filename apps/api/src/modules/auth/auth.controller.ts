@@ -131,6 +131,9 @@ export class AuthController {
       upiId: tenant.upiVpa || tenant.upiId || '',
       phone: tenant.phone || '',
       address: tenant.address || '',
+      expressFee: Number(tenant.expressFee ?? 40),
+      dailyDeliverySlotLimit: Number(tenant.dailyDeliverySlotLimit ?? 0),
+      dailyExpressSlotLimit: Number(tenant.dailyExpressSlotLimit ?? 0),
     };
   }
 

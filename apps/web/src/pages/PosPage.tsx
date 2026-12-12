@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search,
   ScanLine,
@@ -83,6 +84,23 @@ interface CartLineItem {
   photoUrl?: string;
 }
 
+interface DeliverySlotInfo {
+  date: string;
+  totalBooked: number;
+  expressBooked: number;
+  totalLimit: number;
+  expressLimit: number;
+  totalRemaining: number | null;
+  expressRemaining: number | null;
+  isFull: boolean;
+  isExpressFull: boolean;
+}
+
+interface OrderPhotoProof {
+  url: string;
+  note?: string;
+}
+
 interface CreatedOrderSlipSnapshot {
   order: any;
   customerName: string;
@@ -98,6 +116,7 @@ interface CreatedOrderSlipSnapshot {
   gstAmount: number;
   grandTotal: number;
   balanceDue: number;
+  garmentPhotos: OrderPhotoProof[];
 }
 
 const GARMENT_IMAGE_CACHE_NAME = 'vastradesk-garment-images-v1';
@@ -232,6 +251,38 @@ function getServiceIcon(serviceName: string) {
   return Tag;
 }
 
+async function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read selected image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const maxDim = 1200;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function addDaysIsoDate(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -263,14 +314,21 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [showNoteDrawer, setShowNoteDrawer] = useState(false);
   const [itemNoteDraft, setItemNoteDraft] = useState('');
   const [itemPhotoDraft, setItemPhotoDraft] = useState('');
+  const [orderPhotos, setOrderPhotos] = useState<OrderPhotoProof[]>([]);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [deliverySlots, setDeliverySlots] = useState<DeliverySlotInfo[]>([]);
+  const [slotLimits, setSlotLimits] = useState<{ totalLimit: number; expressLimit: number }>({
+    totalLimit: Number(tenant?.dailyDeliverySlotLimit || 0),
+    expressLimit: Number(tenant?.dailyExpressSlotLimit || 0),
+  });
 
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerSuggestions, setCustomerSuggestions] = useState<
     Array<{ id: string; name: string; phone: string }>
   >([]);
-  const [deliveryPreset, setDeliveryPreset] = useState<1 | 2 | 3 | null>(2);
-  const [deliveryDate, setDeliveryDate] = useState<string>(() => addDaysIsoDate(2));
+  const [deliveryPreset, setDeliveryPreset] = useState<0 | 1 | 2 | 3 | null>(3);
+  const [deliveryDate, setDeliveryDate] = useState<string>(() => addDaysIsoDate(3));
   const [expressDelivery, setExpressDelivery] = useState(false);
   const [advancePaidRaw, setAdvancePaidRaw] = useState<string>('');
   const [advanceMode, setAdvanceMode] = useState<'CASH' | 'UPI'>('CASH');
@@ -278,6 +336,13 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [lastCreatedOrder, setLastCreatedOrder] = useState<any | null>(null);
   const [orderSlip, setOrderSlip] = useState<CreatedOrderSlipSnapshot | null>(null);
+
+  useEffect(() => {
+    document.body.classList.toggle('has-order-slip', Boolean(orderSlip));
+    return () => {
+      document.body.classList.remove('has-order-slip');
+    };
+  }, [orderSlip]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -431,14 +496,30 @@ export const PosPage: React.FC<PosPageProps> = ({
     [applyCatalogSections],
   );
 
+  const loadDeliverySlots = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/v1/orders/delivery-slots?days=21');
+      if (Array.isArray(res?.slots)) {
+        setDeliverySlots(res.slots);
+        setSlotLimits({
+          totalLimit: Number(res.totalLimit || 0),
+          expressLimit: Number(res.expressLimit || 0),
+        });
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  }, []);
+
   useEffect(() => {
     if (!isActive) return;
     let cancelled = false;
     void syncCatalog(() => cancelled);
+    void loadDeliverySlots();
     return () => {
       cancelled = true;
     };
-  }, [isActive, syncCatalog]);
+  }, [isActive, syncCatalog, loadDeliverySlots]);
 
   const rateLookup = useMemo(() => {
     const map = new Map<string, CatalogRateEntry>();
@@ -661,13 +742,59 @@ export const PosPage: React.FC<PosPageProps> = ({
     }
   };
 
+  const handleUploadPhotoFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadingPhoto(true);
+    try {
+      const uploaded: OrderPhotoProof[] = [];
+      for (const file of Array.from(files).slice(0, 4)) {
+        const dataUrl = await compressImageToDataUrl(file);
+        const res = await apiFetch('/api/v1/orders/upload-photo', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl, fileName: file.name }),
+        });
+        if (res?.url) {
+          uploaded.push({
+            url: res.url,
+            ...(itemNoteDraft.trim() ? { note: itemNoteDraft.trim() } : {}),
+          });
+        }
+      }
+      if (uploaded.length > 0) {
+        setOrderPhotos((prev) => [...prev, ...uploaded].slice(0, 8));
+        setCart((prev) => {
+          if (prev.length === 0) return prev;
+          const updated = [...prev];
+          const lastIdx = updated.length - 1;
+          if (!updated[lastIdx].photoUrl) {
+            updated[lastIdx] = { ...updated[lastIdx], photoUrl: uploaded[0].url };
+          }
+          return updated;
+        });
+        showToast(`Uploaded ${uploaded.length} garment photo(s).`);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Could not upload photo.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const applyNoteToLastItem = () => {
     const cleanNote = itemNoteDraft.trim();
     const cleanPhoto = itemPhotoDraft.trim();
-    if (!cleanNote && !cleanPhoto) {
+    if (!cleanNote && !cleanPhoto && orderPhotos.length === 0) {
       setShowNoteDrawer(false);
       return;
     }
+    if (cleanPhoto) {
+      setOrderPhotos((prev) => {
+        if (prev.some((p) => p.url === cleanPhoto)) return prev;
+        return [...prev, { url: cleanPhoto, ...(cleanNote ? { note: cleanNote } : {}) }].slice(0, 8);
+      });
+      setItemPhotoDraft('');
+    }
+    const targetPhoto = cleanPhoto || orderPhotos[orderPhotos.length - 1]?.url || '';
     setCart((prev) => {
       if (prev.length === 0) return prev;
       const updated = [...prev];
@@ -675,12 +802,12 @@ export const PosPage: React.FC<PosPageProps> = ({
       updated[lastIdx] = {
         ...updated[lastIdx],
         ...(cleanNote ? { note: cleanNote } : {}),
-        ...(cleanPhoto ? { photoUrl: cleanPhoto } : {}),
+        ...(targetPhoto ? { photoUrl: targetPhoto } : {}),
       };
       return updated;
     });
     setShowNoteDrawer(false);
-    showToast('Note / photo attached to last bill item.');
+    showToast('Note / photo attached to bill.');
   };
 
   const expressFeeUnit = Math.max(0, Number(tenant?.expressFee ?? 40));
@@ -737,9 +864,41 @@ export const PosPage: React.FC<PosPageProps> = ({
     advancePaidRaw,
   ]);
 
-  const handleDeliveryPreset = (days: 1 | 2 | 3) => {
+  const slotMap = useMemo(() => {
+    const map = new Map<string, DeliverySlotInfo>();
+    for (const slot of deliverySlots) {
+      map.set(slot.date, slot);
+    }
+    return map;
+  }, [deliverySlots]);
+
+  const selectedDateSlot = slotMap.get(deliveryDate);
+  const selectedDateBlocked = Boolean(
+    selectedDateSlot &&
+      (selectedDateSlot.isFull || (expressDelivery && selectedDateSlot.isExpressFull)),
+  );
+
+  const handleDeliveryPreset = (days: 0 | 1 | 2 | 3) => {
     setDeliveryPreset(days);
     setDeliveryDate(addDaysIsoDate(days));
+  };
+
+  const handleToggleExpress = () => {
+    setExpressDelivery((prev) => {
+      const next = !prev;
+      if (next) {
+        const twoDaysIso = addDaysIsoDate(2);
+        const twoDaysSlot = slotMap.get(twoDaysIso);
+        if (!twoDaysSlot || !twoDaysSlot.isExpressFull) {
+          setDeliveryPreset(2);
+          setDeliveryDate(twoDaysIso);
+        }
+      } else if (deliveryPreset === 2) {
+        setDeliveryPreset(3);
+        setDeliveryDate(addDaysIsoDate(3));
+      }
+      return next;
+    });
   };
 
   const handleCheckout = async (e: React.FormEvent) => {
@@ -762,8 +921,49 @@ export const PosPage: React.FC<PosPageProps> = ({
       alert('Select a garment and at least one service to add items to the bill.');
       return;
     }
+    if (selectedDateBlocked) {
+      alert(
+        expressDelivery && selectedDateSlot?.isExpressFull && !selectedDateSlot?.isFull
+          ? `Express slots for ${deliveryDate} are full. Please choose another date or turn off Express Priority.`
+          : `All delivery slots for ${deliveryDate} are full. Please choose another date.`,
+      );
+      return;
+    }
 
     const normalizedPhone = cleanPhone.slice(-10);
+    const pendingNote = itemNoteDraft.trim();
+    const pendingPhotoUrl = itemPhotoDraft.trim();
+
+    const effectiveItems = validItems.map((item, idx) => {
+      const isLast = idx === validItems.length - 1;
+      const note = item.note || (isLast && pendingNote ? pendingNote : undefined);
+      const photoUrl =
+        item.photoUrl ||
+        (isLast && (pendingPhotoUrl || orderPhotos[0]?.url)) ||
+        undefined;
+      return {
+        ...item,
+        ...(note ? { note } : {}),
+        ...(photoUrl ? { photoUrl } : {}),
+      };
+    });
+
+    const combinedPhotos: OrderPhotoProof[] = [...orderPhotos];
+    if (pendingPhotoUrl && !combinedPhotos.some((p) => p.url === pendingPhotoUrl)) {
+      combinedPhotos.push({
+        url: pendingPhotoUrl,
+        ...(pendingNote ? { note: pendingNote } : {}),
+      });
+    }
+    for (const item of effectiveItems) {
+      if (item.photoUrl && !combinedPhotos.some((p) => p.url === item.photoUrl)) {
+        combinedPhotos.push({
+          url: item.photoUrl,
+          ...(item.note ? { note: item.note } : {}),
+        });
+      }
+    }
+
     const snapshot: CreatedOrderSlipSnapshot = {
       order: null,
       customerName: cleanName,
@@ -772,13 +972,14 @@ export const PosPage: React.FC<PosPageProps> = ({
       expressDelivery,
       advancePaid: totals.advancePaid,
       advanceMode,
-      items: validItems,
+      items: effectiveItems,
       totalPieces: totals.totalPieces,
       itemsSubtotal: totals.itemsSubtotal,
       expressFee: totals.appliedExpressFee,
       gstAmount: totals.gstAmount,
       grandTotal: totals.grandTotal,
       balanceDue: totals.balanceDue,
+      garmentPhotos: combinedPhotos,
     };
 
     setSubmitting(true);
@@ -787,13 +988,14 @@ export const PosPage: React.FC<PosPageProps> = ({
         customerPhone: normalizedPhone,
         customerName: cleanName,
         expectedDeliveryAt: deliveryDate
-          ? new Date(`${deliveryDate}T18:00:00`).toISOString()
+          ? new Date(`${deliveryDate}T18:00:00+05:30`).toISOString()
           : undefined,
         advancePaid: totals.advancePaid,
         advanceMode,
         expressDelivery,
         expressFee: totals.appliedExpressFee,
-        items: validItems.map((item) => ({
+        ...(combinedPhotos.length > 0 ? { garmentPhotos: combinedPhotos } : {}),
+        items: effectiveItems.map((item) => ({
           serviceId: item.rateId,
           quantity: item.quantity,
           unitPrice: item.unitPrice,
@@ -830,6 +1032,10 @@ export const PosPage: React.FC<PosPageProps> = ({
       setExpressDelivery(false);
       setItemNoteDraft('');
       setItemPhotoDraft('');
+      setOrderPhotos([]);
+      setDeliveryPreset(3);
+      setDeliveryDate(addDaysIsoDate(3));
+      void loadDeliverySlots();
 
       showToast(`Order ${createdOrder?.orderNumber || ''} created!`);
       onOrderCreated?.(createdOrder);
@@ -849,26 +1055,6 @@ export const PosPage: React.FC<PosPageProps> = ({
     onOrderCreatedRedirect?.();
   };
 
-  const buildWhatsAppReceiptUrl = (slip: CreatedOrderSlipSnapshot) => {
-    const orderNo = slip.order?.orderNumber || slip.order?.id || 'NEW';
-    const trackUrl = slip.order?.publicToken
-      ? `${window.location.origin}/track/${slip.order.publicToken}`
-      : '';
-    const lines = [
-      `*${tenant?.name || 'VastraDesk'}* — Order Receipt`,
-      `Order #: *${orderNo}*`,
-      `Customer: ${slip.customerName} (${slip.customerPhone})`,
-      `Items: ${slip.totalPieces} pcs | Total: *₹${slip.grandTotal}*`,
-      slip.advancePaid > 0
-        ? `Advance (${slip.advanceMode}): ₹${slip.advancePaid} | Balance Due: *₹${slip.balanceDue}*`
-        : `Balance Due: *₹${slip.balanceDue}*`,
-      slip.deliveryDate ? `Expected Delivery: ${slip.deliveryDate}` : '',
-      trackUrl ? `Track Order: ${trackUrl}` : '',
-    ].filter(Boolean);
-
-    return `https://wa.me/91${slip.customerPhone}?text=${encodeURIComponent(lines.join('\n'))}`;
-  };
-
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-5">
       {toastMsg && (
@@ -881,14 +1067,15 @@ export const PosPage: React.FC<PosPageProps> = ({
         </div>
       )}
 
-      {orderSlip && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="order-slip-title"
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-        >
-          <div className="bg-white border border-slate-200 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+      {orderSlip &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-slip-title"
+            className="order-slip-portal fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          >
+            <div className="order-slip-card bg-white border border-slate-200 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
@@ -899,7 +1086,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                     id="order-slip-title"
                     className="text-base font-extrabold text-slate-900"
                   >
-                    Order Details Slip
+                    {tenant?.name ? `${tenant.name} — Bill Receipt` : 'Order Details Slip'}
                   </h3>
                   <p className="text-xs font-semibold text-slate-500 tabular-nums">
                     Order #{orderSlip.order?.orderNumber || orderSlip.order?.id || 'Created'}
@@ -911,7 +1098,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                 type="button"
                 onClick={handleCloseSlipStayOnPos}
                 aria-label="Close order slip"
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="print:hidden p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -963,6 +1150,35 @@ export const PosPage: React.FC<PosPageProps> = ({
               </div>
             </div>
 
+            {orderSlip.garmentPhotos.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Garment Condition Photos ({orderSlip.garmentPhotos.length})
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {orderSlip.garmentPhotos.map((p, idx) => (
+                    <a
+                      key={idx}
+                      href={p.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:border-indigo-300 text-xs"
+                    >
+                      <img
+                        src={p.url}
+                        alt={p.note || `Photo ${idx + 1}`}
+                        className="w-8 h-8 rounded-lg object-cover"
+                      />
+                      <div className="text-[11px]">
+                        <p className="font-bold text-slate-800">{p.note || `Photo #${idx + 1}`}</p>
+                        <p className="text-indigo-600 font-semibold">View Photo</p>
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="rounded-2xl bg-[#F8FAFC] border border-slate-200/80 p-3.5 space-y-1.5 text-xs tabular-nums">
               <div className="flex justify-between text-slate-600">
                 <span>Subtotal</span>
@@ -985,8 +1201,18 @@ export const PosPage: React.FC<PosPageProps> = ({
                 <span>₹{orderSlip.grandTotal}</span>
               </div>
               <div className="flex justify-between text-[11px] font-bold text-emerald-700">
-                <span>Advance Paid ({orderSlip.advanceMode})</span>
+                <span>
+                  {orderSlip.advancePaid > 0
+                    ? `Advance Paid (${orderSlip.advanceMode})`
+                    : 'Advance Paid'}
+                </span>
                 <span>₹{orderSlip.advancePaid}</span>
+              </div>
+              <div className="flex justify-between text-[11px] text-slate-600">
+                <span>Payment Mode</span>
+                <span className="font-bold text-slate-800">
+                  {orderSlip.advancePaid > 0 ? orderSlip.advanceMode : 'Unpaid (Pay on Pickup)'}
+                </span>
               </div>
               <div className="flex justify-between text-xs font-extrabold text-slate-800">
                 <span>Balance Due</span>
@@ -994,16 +1220,7 @@ export const PosPage: React.FC<PosPageProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <a
-                href={buildWhatsAppReceiptUrl(orderSlip)}
-                target="_blank"
-                rel="noreferrer"
-                className="flex-1 min-w-[140px] py-2.5 px-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>Send WhatsApp</span>
-              </a>
+            <div className="flex flex-wrap items-center gap-2 pt-1 print:hidden">
 
               <button
                 type="button"
@@ -1027,7 +1244,7 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 print:hidden">
               <button
                 type="button"
                 onClick={handleCloseSlipStayOnPos}
@@ -1048,8 +1265,9 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
 
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -1462,6 +1680,8 @@ export const PosPage: React.FC<PosPageProps> = ({
                         </p>
                         <p className="text-[11px] text-slate-500">
                           {item.quantity} pc · ₹{item.unitPrice}
+                          {item.note ? ` · ${item.note}` : ''}
+                          {item.photoUrl ? ' · 📷' : ''}
                         </p>
                       </div>
 
@@ -1519,67 +1739,166 @@ export const PosPage: React.FC<PosPageProps> = ({
               </button>
 
               {showNoteDrawer && (
-                <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2">
+                <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2.5">
                   <input
                     type="text"
                     value={itemNoteDraft}
                     onChange={(e) => setItemNoteDraft(e.target.value)}
-                    placeholder="Stain note, missing button, starch preference..."
+                    placeholder="Stain mark, missing button, torn sleeve, starch..."
                     className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
                   />
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <Camera className="w-3.5 h-3.5 text-slate-400 left-2.5 top-1/2 -translate-y-1/2 absolute" />
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-[#4338CA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                      {uploadingPhoto ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5" />
+                      )}
+                      <span>{uploadingPhoto ? 'Uploading...' : 'Upload / Camera Photo'}</span>
                       <input
-                        type="url"
-                        value={itemPhotoDraft}
-                        onChange={(e) => setItemPhotoDraft(e.target.value)}
-                        placeholder="Photo URL (optional)"
-                        className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        capture="environment"
+                        disabled={uploadingPhoto}
+                        onChange={(e) => {
+                          void handleUploadPhotoFiles(e.target.files);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
                       />
-                    </div>
+                    </label>
+
                     <button
                       type="button"
                       onClick={applyNoteToLastItem}
-                      className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                      className="ml-auto px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
                     >
                       Attach
                     </button>
                   </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="url"
+                      value={itemPhotoDraft}
+                      onChange={(e) => setItemPhotoDraft(e.target.value)}
+                      placeholder="Or paste photo URL (optional)"
+                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+                    />
+                  </div>
+
+                  {orderPhotos.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {orderPhotos.map((p, idx) => (
+                        <div
+                          key={idx}
+                          className="relative group rounded-xl border border-slate-200 bg-white p-1 flex items-center gap-1.5"
+                        >
+                          <img
+                            src={p.url}
+                            alt={p.note || `Proof ${idx + 1}`}
+                            className="w-10 h-10 rounded-lg object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOrderPhotos((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label="Remove photo"
+                            className="p-0.5 rounded-full bg-rose-50 text-rose-600 hover:bg-rose-100"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-bold text-slate-800">
-                Delivery Date
-              </label>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="block text-[11px] font-bold text-slate-800">
+                  Delivery Date &amp; Slots
+                </label>
+                {selectedDateSlot && (slotLimits.totalLimit > 0 || (expressDelivery && slotLimits.expressLimit > 0)) && (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full tabular-nums ${
+                      selectedDateBlocked
+                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    }`}
+                  >
+                    {selectedDateSlot.isFull
+                      ? `Date Full (${selectedDateSlot.totalBooked}/${selectedDateSlot.totalLimit})`
+                      : expressDelivery && selectedDateSlot.expressLimit > 0
+                        ? `Express: ${selectedDateSlot.expressRemaining} left`
+                        : `${selectedDateSlot.totalRemaining} slots left`}
+                  </span>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
+                    { days: 0, label: 'Today' },
                     { days: 1, label: 'Tomorrow' },
                     { days: 2, label: '+2 Days' },
                     { days: 3, label: '+3 Days' },
                   ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.days}
-                    type="button"
-                    onClick={() => handleDeliveryPreset(opt.days)}
-                    className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition ${
-                      deliveryPreset === opt.days
-                        ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                ).map((opt) => {
+                  const optDate = addDaysIsoDate(opt.days);
+                  const slot = slotMap.get(optDate);
+                  const isBlocked = Boolean(
+                    slot && (slot.isFull || (expressDelivery && slot.isExpressFull)),
+                  );
+                  const remainingBadge =
+                    slot && expressDelivery && slot.expressLimit > 0
+                      ? `${slot.expressRemaining}`
+                      : slot && slot.totalLimit > 0
+                        ? `${slot.totalRemaining}`
+                        : null;
 
-                <div className="relative flex-1 min-w-[125px]">
+                  return (
+                    <button
+                      key={opt.days}
+                      type="button"
+                      disabled={isBlocked}
+                      onClick={() => handleDeliveryPreset(opt.days)}
+                      className={`px-2.5 py-1.5 rounded-full text-[11px] font-bold border transition inline-flex items-center gap-1 ${
+                        isBlocked
+                          ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
+                          : deliveryPreset === opt.days && deliveryDate === optDate
+                            ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {remainingBadge !== null && (
+                        <span
+                          className={`text-[9px] px-1 rounded-full tabular-nums ${
+                            isBlocked
+                              ? 'bg-rose-100 text-rose-600'
+                              : deliveryPreset === opt.days && deliveryDate === optDate
+                                ? 'bg-white/20 text-white'
+                                : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {isBlocked ? 'Full' : remainingBadge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+
+                <div className="relative flex-1 min-w-[130px]">
                   <Calendar className="w-3.5 h-3.5 text-slate-400 right-2.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
                   <input
                     type="date"
+                    min={addDaysIsoDate(0)}
                     value={deliveryDate}
                     onChange={(e) => {
                       setDeliveryPreset(null);
@@ -1589,18 +1908,33 @@ export const PosPage: React.FC<PosPageProps> = ({
                   />
                 </div>
               </div>
+
+              {selectedDateBlocked && (
+                <p className="text-[11px] font-semibold text-rose-600">
+                  {expressDelivery && selectedDateSlot?.isExpressFull && !selectedDateSlot?.isFull
+                    ? `Express slots for ${deliveryDate} are full. Pick another date or disable Express Priority.`
+                    : `All delivery slots for ${deliveryDate} are full. Please choose another date.`}
+                </p>
+              )}
             </div>
 
             <div className="rounded-2xl border border-slate-200/90 bg-[#F8FAFC] px-3.5 py-2.5 flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
-                <Zap className="w-3.5 h-3.5 text-amber-500" />
-                <span>Express Priority (+₹{expressFeeUnit})</span>
-              </span>
+              <div>
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
+                  <Zap className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Express Priority (+₹{expressFeeUnit})</span>
+                </span>
+                {slotLimits.expressLimit > 0 && selectedDateSlot && (
+                  <p className="text-[10px] font-semibold text-slate-500 mt-0.5 tabular-nums">
+                    {selectedDateSlot.expressRemaining ?? 0} of {slotLimits.expressLimit} Express slots left on {deliveryDate}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={expressDelivery}
-                onClick={() => setExpressDelivery((v) => !v)}
+                onClick={handleToggleExpress}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
                   expressDelivery ? 'bg-[#4F46E5]' : 'bg-slate-300'
                 }`}
@@ -1701,7 +2035,7 @@ export const PosPage: React.FC<PosPageProps> = ({
 
             <button
               type="submit"
-              disabled={submitting || cart.length === 0}
+              disabled={submitting || cart.length === 0 || selectedDateBlocked}
               className="w-full py-3.5 px-4 rounded-2xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-50"
             >
               {submitting ? (

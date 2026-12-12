@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ExternalLink,
   MapPin,
   Phone,
   Loader2,
@@ -15,6 +16,18 @@ import { UpiQrCode } from '../components/UpiQrCode';
 interface PublicTrackPageProps {
   token?: string;
   onNavigate?: (path: string) => void;
+}
+
+function extractItemCustomNote(rawNotes?: string | null): string {
+  const clean = String(rawNotes || '').trim();
+  if (!clean) return '';
+  if (clean.includes('—')) {
+    return clean.split('—').slice(1).join('—').trim();
+  }
+  if (!clean.includes('·')) {
+    return clean;
+  }
+  return '';
 }
 
 export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavigate }) => {
@@ -87,15 +100,30 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
         ? computedGap
         : 0;
   const isExpressOrder = Boolean(order.expressDelivery) || expressFee > 0;
+  const paymentModeLabel = order.paymentMode ? String(order.paymentMode).toUpperCase() : '';
 
-  const photos: Array<{ url: string; note?: string }> = Array.isArray(order.garmentPhotos)
-    ? order.garmentPhotos
-    : [];
+  const photoMap = new Map<string, { url: string; note?: string }>();
+  if (Array.isArray(order.garmentPhotos)) {
+    for (const p of order.garmentPhotos) {
+      const url = String(p?.url || '').trim();
+      if (url && !photoMap.has(url)) {
+        photoMap.set(url, { url, note: p?.note });
+      }
+    }
+  }
+  for (const item of safeItems) {
+    const url = String(item?.damagePhotoUrl || '').trim();
+    if (url && !photoMap.has(url)) {
+      const note = extractItemCustomNote(item?.itemNotes);
+      photoMap.set(url, { url, note: note || undefined });
+    }
+  }
+  const photos = Array.from(photoMap.values());
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 py-6 px-4">
       <div className="max-w-xl mx-auto space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between print:hidden">
           {isStaffLoggedIn ? (
             <a
               href="/orders"
@@ -186,17 +214,23 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                   Number(item.lineTotal || 0) > 0
                     ? Number(item.lineTotal)
                     : Number(item.quantity || 1) * Number(item.unitPrice || 0);
+                const customNote = extractItemCustomNote(item.itemNotes);
                 return (
-                  <div key={item.id} className="py-3 flex items-center justify-between gap-3">
-                    <div>
+                  <div key={item.id} className="py-3 flex items-start justify-between gap-3">
+                    <div className="space-y-1">
                       <p className="text-sm font-medium text-slate-900 dark:text-white tabular-nums">
                         {item.quantity} × {garmentName}
                       </p>
                       <p className="text-xs text-slate-500 tabular-nums">
                         {item.service?.serviceType || item.service?.category} · ₹{item.unitPrice} per item
                       </p>
+                      {customNote && (
+                        <p className="inline-block px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                          Note: {customNote}
+                        </p>
+                      )}
                     </div>
-                    <p className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">
                       ₹{lineAmount}
                     </p>
                   </div>
@@ -206,22 +240,37 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
           </div>
 
           {photos.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Recorded Garment Photos
+                Recorded Garment Condition Photos ({photos.length})
               </p>
-              <div className="flex flex-wrap gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {photos.map((photo, idx) => (
-                  <div key={idx} className="space-y-1">
+                  <a
+                    key={idx}
+                    href={photo.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-3 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 hover:border-indigo-300 transition"
+                  >
                     <img
                       src={photo.url}
                       alt={photo.note || `Garment photo ${idx + 1}`}
-                      className="w-20 h-20 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                      className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                     />
-                    {photo.note && (
-                      <p className="text-[10px] text-slate-500 max-w-20 truncate">{photo.note}</p>
-                    )}
-                  </div>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {photo.note || `Garment Photo #${idx + 1}`}
+                      </p>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                        <span>View Photo</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </span>
+                      <p className="text-[10px] text-slate-400 truncate hidden print:block">
+                        {photo.url}
+                      </p>
+                    </div>
+                  </a>
                 ))}
               </div>
             </div>
@@ -247,8 +296,17 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
               </span>
             </div>
             <div className="flex justify-between text-slate-600 dark:text-slate-300">
-              <span>Advance / Paid</span>
+              <span>
+                Advance / Paid
+                {paymentModeLabel ? ` (${paymentModeLabel})` : ''}
+              </span>
               <span className="font-semibold text-emerald-600">₹{order.paidAmount}</span>
+            </div>
+            <div className="flex justify-between text-slate-600 dark:text-slate-300">
+              <span>Payment Mode</span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {paymentModeLabel || (Number(order.paidAmount || 0) > 0 ? 'CASH / UPI' : 'Unpaid (Pay on Pickup)')}
+              </span>
             </div>
             <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex justify-between text-base font-semibold">
               <span className="text-slate-900 dark:text-white">Balance Due</span>
@@ -268,7 +326,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
           ) : (
             <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2">
               <CheckCircle2 className="w-4 h-4" />
-              Bill Paid in Full · Thank you for choosing {tenant.name}
+              Bill Paid in Full{paymentModeLabel ? ` via ${paymentModeLabel}` : ''} · Thank you for choosing {tenant.name}
             </div>
           )}
 

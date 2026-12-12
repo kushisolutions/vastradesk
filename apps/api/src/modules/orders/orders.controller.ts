@@ -18,6 +18,27 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
 import { WhatsAppWorker, OrderWaEvent } from '../notifications/whatsapp.worker';
 import { verifyRequestSession } from '../../common/auth/session.util';
+import { R2StorageService } from '../../common/storage/r2.service';
+
+function toIstDateKey(value: Date | string): string {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  }
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function getIstDayBounds(dateKey: string): { start: Date; end: Date } {
+  const start = new Date(`${dateKey}T00:00:00.000+05:30`);
+  const end = new Date(`${dateKey}T23:59:59.999+05:30`);
+  return { start, end };
+}
+
+function addDaysToDateKey(baseKey: string, days: number): string {
+  const dt = new Date(`${baseKey}T12:00:00.000+05:30`);
+  dt.setDate(dt.getDate() + days);
+  return toIstDateKey(dt);
+}
 
 function normalizeIndianMobile(raw: string): string {
   const digits = (raw || '').replace(/\D/g, '');
@@ -34,12 +55,14 @@ const ORDER_LIST_SELECT = {
   publicToken: true,
   status: true,
   rackLocation: true,
+  expressDelivery: true,
   expressFee: true,
   gstAmount: true,
   totalAmount: true,
   paidAmount: true,
   paymentStatus: true,
   paymentMode: true,
+  garmentPhotos: true,
   expectedDeliveryAt: true,
   deliveredAt: true,
   createdAt: true,
@@ -88,6 +111,7 @@ export class OrdersController {
     private readonly prisma: PrismaService,
     @Optional() private readonly whatsAppWorker?: WhatsAppWorker,
     @Optional() @Inject(EVENT_BUS) private readonly eventBus?: any,
+    @Optional() private readonly r2Storage?: R2StorageService,
   ) {}
 
   private async dispatchOrderWhatsApp(
@@ -245,6 +269,156 @@ export class OrdersController {
       orderBy: { createdAt: 'desc' },
       take: 10,
     });
+  }
+
+  @Get('delivery-slots')
+  async getDeliverySlots(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+    @Query('from') fromParam?: string,
+    @Query('days') daysParam?: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const totalDays = Math.min(31, Math.max(1, Number(daysParam) || 14));
+    const todayKey = toIstDateKey(new Date());
+    const startKey =
+      fromParam && /^\d{4}-\d{2}-\d{2}$/.test(fromParam.trim())
+        ? fromParam.trim()
+        : todayKey;
+    const endKey = addDaysToDateKey(startKey, totalDays - 1);
+
+    const { start } = getIstDayBounds(startKey);
+    const { end } = getIstDayBounds(endKey);
+
+    const [tenant, existingOrders] = await Promise.all([
+      this.prisma.tenant.findUnique({
+        where: { id: claims.tenantId },
+        select: {
+          dailyDeliverySlotLimit: true,
+          dailyExpressSlotLimit: true,
+        } as any,
+      }),
+      this.prisma.order.findMany({
+        where: {
+          tenantId: claims.tenantId,
+          status: { not: 'CANCELLED' } as any,
+          expectedDeliveryAt: {
+            gte: start,
+            lte: end,
+          },
+        },
+        select: {
+          expectedDeliveryAt: true,
+          expressDelivery: true,
+          expressFee: true,
+        } as any,
+      }),
+    ]);
+
+    const totalLimit = Math.max(0, Number((tenant as any)?.dailyDeliverySlotLimit || 0));
+    const expressLimit = Math.max(0, Number((tenant as any)?.dailyExpressSlotLimit || 0));
+
+    const countsByDate = new Map<string, { total: number; express: number }>();
+    for (const ord of existingOrders as any[]) {
+      const key = toIstDateKey(ord.expectedDeliveryAt);
+      const curr = countsByDate.get(key) || { total: 0, express: 0 };
+      curr.total += 1;
+      if (Boolean(ord.expressDelivery) || Number(ord.expressFee || 0) > 0) {
+        curr.express += 1;
+      }
+      countsByDate.set(key, curr);
+    }
+
+    const slots = [];
+    for (let i = 0; i < totalDays; i++) {
+      const dateKey = addDaysToDateKey(startKey, i);
+      const bucket = countsByDate.get(dateKey) || { total: 0, express: 0 };
+      const totalRemaining = totalLimit > 0 ? Math.max(0, totalLimit - bucket.total) : null;
+      const expressRemaining =
+        expressLimit > 0 ? Math.max(0, expressLimit - bucket.express) : null;
+      const isFull = totalLimit > 0 && bucket.total >= totalLimit;
+      const isExpressFull =
+        isFull || (expressLimit > 0 && bucket.express >= expressLimit);
+
+      slots.push({
+        date: dateKey,
+        totalBooked: bucket.total,
+        expressBooked: bucket.express,
+        totalLimit,
+        expressLimit,
+        totalRemaining,
+        expressRemaining,
+        isFull,
+        isExpressFull,
+      });
+    }
+
+    return {
+      totalLimit,
+      expressLimit,
+      slots,
+    };
+  }
+
+  @Post('upload-photo')
+  async uploadPhoto(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Body() body: { dataUrl?: string; fileName?: string },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const raw = String(body?.dataUrl || '').trim();
+    const match = raw.match(
+      /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i,
+    );
+    if (!match) {
+      throw new BadRequestException(
+        'Please upload a valid JPEG, PNG, or WebP image.',
+      );
+    }
+
+    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+      throw new BadRequestException('Image must be smaller than 2 MB.');
+    }
+
+    if (this.r2Storage) {
+      const presign = await this.r2Storage
+        .createPresignedUpload(claims.tenantId, mimeType)
+        .catch(() => null);
+      if (presign?.configured && presign.uploadUrl && presign.publicUrl) {
+        const putRes = await fetch(presign.uploadUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': mimeType },
+          body: buffer,
+        });
+        if (putRes.ok) {
+          return { url: presign.publicUrl, storage: 'r2' };
+        }
+      }
+    }
+
+    const asset = await (this.prisma as any).mediaAsset.create({
+      data: {
+        tenantId: claims.tenantId,
+        mimeType,
+        fileName: (body?.fileName || 'garment-proof.jpg').slice(0, 120),
+        data: buffer,
+      },
+      select: { id: true },
+    });
+
+    const configuredApiBase = (process.env.API_PUBLIC_URL || '').trim().replace(/\/$/, '');
+    const hostHeader = req?.headers?.['x-forwarded-host'] || req?.headers?.host || `localhost:${process.env.PORT || 4000}`;
+    const protoHeader = req?.headers?.['x-forwarded-proto'] || req?.protocol || 'http';
+    const baseUrl = configuredApiBase || `${protoHeader}://${hostHeader}`;
+
+    return {
+      id: asset.id,
+      url: `${baseUrl}/api/v1/public/media/${asset.id}`,
+      storage: 'db',
+    };
   }
 
   @Get(':id')
@@ -476,7 +650,46 @@ export class OrdersController {
 
     const expectedDelivery = body.expectedDeliveryAt
       ? new Date(body.expectedDeliveryAt)
-      : new Date(Date.now() + (isExpress ? 1 : 2) * 86400000);
+      : new Date(Date.now() + (isExpress ? 0 : 2) * 86400000);
+
+    const deliveryDateKey = toIstDateKey(expectedDelivery);
+    const { start: dayStart, end: dayEnd } = getIstDayBounds(deliveryDateKey);
+    const totalLimit = Math.max(0, Number((tenant as any).dailyDeliverySlotLimit || 0));
+    const expressLimit = Math.max(0, Number((tenant as any).dailyExpressSlotLimit || 0));
+
+    if (totalLimit > 0 || (isExpress && expressLimit > 0)) {
+      const sameDateOrders = await this.prisma.order.findMany({
+        where: {
+          tenantId,
+          status: { not: 'CANCELLED' } as any,
+          expectedDeliveryAt: {
+            gte: dayStart,
+            lte: dayEnd,
+          },
+        },
+        select: {
+          expressDelivery: true,
+          expressFee: true,
+        } as any,
+      });
+
+      if (totalLimit > 0 && sameDateOrders.length >= totalLimit) {
+        throw new BadRequestException(
+          `All delivery slots for ${deliveryDateKey} (${totalLimit}/${totalLimit}) are full. Please choose another date.`,
+        );
+      }
+
+      if (isExpress && expressLimit > 0) {
+        const expressCount = (sameDateOrders as any[]).filter(
+          (o) => Boolean(o.expressDelivery) || Number(o.expressFee || 0) > 0,
+        ).length;
+        if (expressCount >= expressLimit) {
+          throw new BadRequestException(
+            `Express slots for ${deliveryDateKey} (${expressLimit}/${expressLimit}) are full. Please choose another date or disable Express Priority.`,
+          );
+        }
+      }
+    }
 
     const created = await this.prisma.order.create({
       data: {
@@ -485,6 +698,7 @@ export class OrdersController {
         orderNumber,
         publicToken: randomUUID(),
         status: 'RECEIVED',
+        expressDelivery: isExpress,
         expressFee,
         gstAmount,
         totalAmount,
@@ -505,6 +719,29 @@ export class OrdersController {
     return created;
   }
 
+  @Patch(':id/rack')
+  async assignOrderRack(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+    @Body() body: { rackLocation?: string },
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    const existing = await this.prisma.order.findFirst({
+      where: { id, tenantId: claims.tenantId },
+      select: { id: true, rackLocation: true },
+    });
+    if (!existing) throw new NotFoundException('Order not found.');
+
+    const rackLocation = (body?.rackLocation || '').trim() || null;
+
+    return this.prisma.order.update({
+      where: { id: existing.id },
+      data: { rackLocation } as any,
+      select: ORDER_LIST_SELECT,
+    });
+  }
+
   @Patch(':id/ready')
   async markOrderReady(
     @Req() req: any,
@@ -515,11 +752,14 @@ export class OrdersController {
     const claims = verifyRequestSession(req, authHeader);
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
-      select: { id: true },
+      select: { id: true, rackLocation: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
 
-    const rackLocation = (body.rackLocation || 'A-1').trim();
+    const rackLocation =
+      body.rackLocation !== undefined
+        ? body.rackLocation.trim() || null
+        : (existing as any).rackLocation || null;
 
     const updated = await this.prisma.order.update({
       where: { id: existing.id },
@@ -594,7 +834,7 @@ export class OrdersController {
     const claims = verifyRequestSession(req, authHeader);
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
-      select: { id: true },
+      select: { id: true, rackLocation: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
 

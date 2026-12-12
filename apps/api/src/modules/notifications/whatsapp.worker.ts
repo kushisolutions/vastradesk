@@ -50,6 +50,14 @@ export class WhatsAppWorker implements OnModuleInit {
     return digits;
   }
 
+  private sanitizeMetaParam(raw: unknown, fallback = 'None'): string {
+    const cleaned = String(raw ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    return cleaned || fallback;
+  }
+
   private getConfiguredParamCount(event: OrderWaEvent, defaultCount: number): number {
     const envKey =
       event === 'ORDER_CREATED'
@@ -73,6 +81,136 @@ export class WhatsAppWorker implements OnModuleInit {
     });
   }
 
+  private formatPaymentMode(raw?: string | null): string {
+    const up = String(raw || '').trim().toUpperCase();
+    if (!up) return '';
+    if (up === 'UPI') return 'UPI';
+    if (up === 'CASH') return 'Cash';
+    return up;
+  }
+
+  private buildOrderDetails(order: any) {
+    const publicBase = (process.env.APP_PUBLIC_URL || 'http://localhost:5173')
+      .trim()
+      .replace(/\/$/, '');
+    const trackUrl = `${publicBase}/track/${order.publicToken}`;
+
+    const items = Array.isArray(order.items) ? order.items : [];
+    const totalPieces = items.reduce(
+      (sum: number, item: any) => sum + Number(item.quantity || 1),
+      0,
+    );
+
+    const itemDescriptions: string[] = [];
+    const noteParts: string[] = [];
+    const photoUrls: string[] = [];
+    const seenNotes = new Set<string>();
+    const seenPhotos = new Set<string>();
+
+    const addNote = (rawNote?: string | null) => {
+      const clean = String(rawNote || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seenNotes.has(key)) {
+        seenNotes.add(key);
+        noteParts.push(clean);
+      }
+    };
+
+    const addPhoto = (rawUrl?: string | null) => {
+      const clean = String(rawUrl || '').trim();
+      if (!clean || clean.startsWith('data:')) return;
+      if (!seenPhotos.has(clean)) {
+        seenPhotos.add(clean);
+        photoUrls.push(clean);
+      }
+    };
+
+    for (const item of items) {
+      const garmentName = String(
+        item?.service?.itemName || item?.service?.name || 'Garment',
+      ).replace(/^\[ARCHIVED\]\s*/, '');
+      const serviceName = String(item?.service?.serviceType || '').trim();
+      const qty = Number(item?.quantity || 1);
+      itemDescriptions.push(
+        `${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
+      );
+
+      const rawItemNotes = String(item?.itemNotes || '').trim();
+      if (rawItemNotes.includes('—')) {
+        const customNote = rawItemNotes.split('—').slice(1).join('—').trim();
+        addNote(customNote);
+      } else if (rawItemNotes && !rawItemNotes.includes('·')) {
+        addNote(rawItemNotes);
+      }
+
+      addPhoto(item?.damagePhotoUrl);
+    }
+
+    const garmentPhotos = Array.isArray(order?.garmentPhotos) ? order.garmentPhotos : [];
+    for (const p of garmentPhotos) {
+      addNote(p?.note);
+      addPhoto(p?.url);
+    }
+
+    const itemListTextRaw = `${itemDescriptions.slice(0, 4).join(', ')}${
+      itemDescriptions.length > 4 ? `, +${itemDescriptions.length - 4} more` : ''
+    }`;
+    const itemListText =
+      itemListTextRaw.length > 160
+        ? `${itemListTextRaw.slice(0, 157)}...`
+        : itemListTextRaw;
+
+    const totalAmount = Number(order.totalAmount || 0);
+    const paidAmount = Number(order.paidAmount || 0);
+    const balanceDue = Math.max(0, Number((totalAmount - paidAmount).toFixed(2)));
+    const modeLabel = this.formatPaymentMode(order.paymentMode);
+
+    let paymentSummary: string;
+    if (paidAmount >= totalAmount && totalAmount > 0) {
+      paymentSummary = `Total ₹${totalAmount} (Paid in Full${modeLabel ? ` · ${modeLabel}` : ''})`;
+    } else if (paidAmount > 0) {
+      paymentSummary = `Total ₹${totalAmount} (Advance: ₹${paidAmount}${
+        modeLabel ? ` ${modeLabel}` : ''
+      } | Due: ₹${balanceDue})`;
+    } else {
+      paymentSummary = `Total ₹${totalAmount} (Advance: ₹0 | Due: ₹${balanceDue})`;
+    }
+
+    const isExpress =
+      Boolean(order.expressDelivery) || Number(order.expressFee || 0) > 0;
+    const deliveryDateStr = this.formatDate(order.expectedDeliveryAt);
+    const deliveryLabel = isExpress
+      ? `${deliveryDateStr} (Express Priority)`
+      : deliveryDateStr;
+
+    const hasNotes = noteParts.length > 0;
+    const notesSummary = hasNotes ? noteParts.join(', ') : 'None';
+    const hasPhotos = photoUrls.length > 0;
+    const photoLinksText = hasPhotos ? photoUrls.slice(0, 3).join(', ') : '';
+    const linksText = hasPhotos
+      ? `Receipt: ${trackUrl} | Photos: ${photoLinksText}`
+      : `Receipt: ${trackUrl}`;
+
+    return {
+      trackUrl,
+      totalPieces,
+      itemListText,
+      paymentSummary,
+      deliveryDateStr,
+      deliveryLabel,
+      notesSummary,
+      hasNotes,
+      photoLinksText,
+      hasPhotos,
+      linksText,
+      totalAmount,
+      paidAmount,
+      balanceDue,
+      modeLabel,
+    };
+  }
+
   private async postTemplateMessage(params: {
     endpoint: string;
     accessToken: string;
@@ -90,7 +228,10 @@ export class WhatsAppWorker implements OnModuleInit {
       templatePayload.components = [
         {
           type: 'body',
-          parameters: params.bodyParams.map((text) => ({ type: 'text', text })),
+          parameters: params.bodyParams.map((text) => ({
+            type: 'text',
+            text: this.sanitizeMetaParam(text),
+          })),
         },
       ];
     }
@@ -123,7 +264,10 @@ export class WhatsAppWorker implements OnModuleInit {
       this.prisma.tenant.findUnique({ where: { id: tenantId } }),
       this.prisma.order.findUnique({
         where: { id: orderId },
-        include: { items: true, customer: true },
+        include: {
+          items: { include: { service: true } },
+          customer: true,
+        },
       }),
     ]);
 
@@ -172,20 +316,24 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     // 2. Build Meta Utility template name & parameters
-    // hello_world only works from Meta's public test numbers, never from a production number.
     const useHelloWorld =
       String(process.env.META_USE_HELLO_WORLD_TEMPLATE || '').trim().toLowerCase() === 'true';
     const allowHelloWorldFallback =
       String(process.env.META_WA_FALLBACK_HELLO_WORLD || 'false').trim().toLowerCase() === 'true';
 
-    const totalPieces = order.items.reduce((sum, item) => sum + item.quantity, 0);
-    const deliveryDateStr = this.formatDate(order.expectedDeliveryAt);
+    const details = this.buildOrderDetails(order);
     const deliveredDateStr = this.formatDate(new Date());
 
-    // Approved templates on Meta (en_US):
-    //   vastradesk_order_confirmed (6 vars): name, order no., store, items, total (Rs), delivery date
-    //   vastradesk_order_ready     (4 vars): name, order no., store, collect-by
-    //   vastradesk_order_delivered (4 vars): name, order no., store, delivered date
+    // Meta Utility Templates (en_US):
+    //   vastradesk_order_confirmed (9 vars):
+    //     {{1}} customer name, {{2}} order #, {{3}} store, {{4}} pieces ("2 pcs"),
+    //     {{5}} items list, {{6}} notes, {{7}} payment summary, {{8}} delivery date, {{9}} links
+    //   vastradesk_order_ready (7 vars):
+    //     {{1}} customer name, {{2}} order #, {{3}} store, {{4}} rack & expected date,
+    //     {{5}} payment summary, {{6}} notes, {{7}} links
+    //   vastradesk_order_delivered (6 vars):
+    //     {{1}} customer name, {{2}} order #, {{3}} store, {{4}} delivered date,
+    //     {{5}} payment summary, {{6}} receipt link
     const createdTemplate =
       process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_confirmed';
     const readyTemplate =
@@ -207,29 +355,49 @@ export class WhatsAppWorker implements OnModuleInit {
         order.customer.name,
         order.orderNumber,
         tenant.name,
-        String(totalPieces),
-        String(order.totalAmount),
-        deliveryDateStr,
+        `${details.totalPieces} pcs`,
+        details.itemListText,
+        details.notesSummary,
+        details.paymentSummary,
+        details.deliveryLabel,
+        details.linksText,
       ];
-      bodyParams = fullParams.slice(0, this.getConfiguredParamCount('ORDER_CREATED', 6));
+      bodyParams = fullParams
+        .slice(0, this.getConfiguredParamCount('ORDER_CREATED', 9))
+        .map((v) => this.sanitizeMetaParam(v));
     } else if (event === 'ORDER_READY') {
       templateName = readyTemplate;
+      const rackAndDate = `${
+        order.rackLocation ? `Rack ${order.rackLocation}` : 'Counter Pickup'
+      } · Due: ${details.deliveryDateStr}`;
       const fullParams = [
         order.customer.name,
         order.orderNumber,
         tenant.name,
-        deliveryDateStr,
+        rackAndDate,
+        details.paymentSummary,
+        details.notesSummary,
+        details.linksText,
       ];
-      bodyParams = fullParams.slice(0, this.getConfiguredParamCount('ORDER_READY', 4));
+      bodyParams = fullParams
+        .slice(0, this.getConfiguredParamCount('ORDER_READY', 7))
+        .map((v) => this.sanitizeMetaParam(v));
     } else {
       templateName = deliveredTemplate;
+      const paidSummary = `Paid ₹${details.paidAmount}${
+        details.modeLabel ? ` (${details.modeLabel})` : ''
+      } of ₹${details.totalAmount}`;
       const fullParams = [
         order.customer.name,
         order.orderNumber,
         tenant.name,
         deliveredDateStr,
+        paidSummary,
+        details.trackUrl,
       ];
-      bodyParams = fullParams.slice(0, this.getConfiguredParamCount('ORDER_DELIVERED', 4));
+      bodyParams = fullParams
+        .slice(0, this.getConfiguredParamCount('ORDER_DELIVERED', 6))
+        .map((v) => this.sanitizeMetaParam(v));
     }
 
     const mockMode =
@@ -285,7 +453,97 @@ export class WhatsAppWorker implements OnModuleInit {
       return { sent: false, status: 'FAILED', errorMessage: errMsg };
     }
 
-    const metaErrorCode = Number(result.data?.error?.code || 0);
+    let metaErrorCode = Number(result.data?.error?.code || 0);
+    if (!result.ok && metaErrorCode === 132000 && templateName !== 'hello_world') {
+      const detailText = String(
+        result.data?.error?.error_data?.details || result.data?.error?.message || '',
+      );
+      const match = detailText.match(/expected number of params \((\d+)\)/i);
+      const expectedCount = match ? Number(match[1]) : 0;
+      if (expectedCount > 0) {
+        let retryParams: string[] = [];
+        if (event === 'ORDER_CREATED' && expectedCount === 6) {
+          const itemAndNotes = [
+            details.itemListText,
+            details.hasNotes ? `Notes: ${details.notesSummary}` : '',
+            `${details.totalPieces}`,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+
+          const amountAndAdvance =
+            details.paidAmount >= details.totalAmount && details.totalAmount > 0
+              ? `${details.totalAmount} (Paid in Full${details.modeLabel ? ` · ${details.modeLabel}` : ''})`
+              : details.paidAmount > 0
+                ? `${details.totalAmount} (Advance: ₹${details.paidAmount}${
+                    details.modeLabel ? ` ${details.modeLabel}` : ''
+                  } | Due: ₹${details.balanceDue})`
+                : `${details.totalAmount} (Advance: ₹0 | Due: ₹${details.balanceDue})`;
+
+          const deliveryAndLinks = `${details.deliveryLabel} · ${details.linksText}`;
+
+          retryParams = [
+            order.customer.name,
+            order.orderNumber,
+            tenant.name,
+            itemAndNotes,
+            amountAndAdvance,
+            deliveryAndLinks,
+          ];
+        } else if (event === 'ORDER_READY' && expectedCount === 4) {
+          const readyDetails = [
+            order.rackLocation ? `Rack ${order.rackLocation}` : '',
+            details.deliveryDateStr,
+            details.paymentSummary,
+            details.hasNotes ? `Notes: ${details.notesSummary}` : '',
+            details.linksText,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+
+          retryParams = [
+            order.customer.name,
+            order.orderNumber,
+            tenant.name,
+            readyDetails,
+          ];
+        } else if (event === 'ORDER_DELIVERED' && expectedCount === 4) {
+          retryParams = [
+            order.customer.name,
+            order.orderNumber,
+            tenant.name,
+            `${deliveredDateStr} · Paid ₹${details.paidAmount}${
+              details.modeLabel ? ` (${details.modeLabel})` : ''
+            } · Receipt: ${details.trackUrl}`,
+          ];
+        } else if (bodyParams.length > expectedCount) {
+          retryParams = [
+            ...bodyParams.slice(0, expectedCount - 1),
+            bodyParams.slice(expectedCount - 1).join(' · '),
+          ];
+        }
+
+        if (retryParams.length === expectedCount) {
+          this.logger.warn(
+            `Template "${templateName}" expected ${expectedCount} params for ${order.orderNumber}; retrying with packed details.`,
+          );
+          try {
+            result = await this.postTemplateMessage({
+              endpoint,
+              accessToken,
+              toPhone,
+              templateName,
+              languageCode,
+              bodyParams: retryParams.map((v) => this.sanitizeMetaParam(v)),
+            });
+            metaErrorCode = Number(result.data?.error?.code || 0);
+          } catch (retryErr: any) {
+            this.logger.warn(`Packed parameter retry failed: ${retryErr?.message || retryErr}`);
+          }
+        }
+      }
+    }
+
     if (
       !result.ok &&
       metaErrorCode === 132001 &&

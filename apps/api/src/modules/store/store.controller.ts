@@ -80,6 +80,8 @@ export class StoreController {
       gstRate: Number(tenant.gstRate ?? 18),
       gstInclusive: Boolean(tenant.gstInclusive),
       expressFee: Number(tenant.expressFee ?? 40),
+      dailyDeliverySlotLimit: Number(tenant.dailyDeliverySlotLimit ?? 0),
+      dailyExpressSlotLimit: Number(tenant.dailyExpressSlotLimit ?? 0),
     };
   }
 
@@ -112,6 +114,8 @@ export class StoreController {
       gstRate?: number;
       gstInclusive?: boolean;
       expressFee?: number;
+      dailyDeliverySlotLimit?: number;
+      dailyExpressSlotLimit?: number;
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
@@ -133,6 +137,24 @@ export class StoreController {
     if (body.gstInclusive !== undefined) patch.gstInclusive = Boolean(body.gstInclusive);
     if (body.expressFee !== undefined && !Number.isNaN(Number(body.expressFee))) {
       patch.expressFee = Math.max(0, Number(body.expressFee));
+    }
+    if (
+      body.dailyDeliverySlotLimit !== undefined &&
+      !Number.isNaN(Number(body.dailyDeliverySlotLimit))
+    ) {
+      patch.dailyDeliverySlotLimit = Math.max(
+        0,
+        Math.floor(Number(body.dailyDeliverySlotLimit)),
+      );
+    }
+    if (
+      body.dailyExpressSlotLimit !== undefined &&
+      !Number.isNaN(Number(body.dailyExpressSlotLimit))
+    ) {
+      patch.dailyExpressSlotLimit = Math.max(
+        0,
+        Math.floor(Number(body.dailyExpressSlotLimit)),
+      );
     }
 
     const updated = await this.prisma.tenant.update({
@@ -166,6 +188,8 @@ export class StoreController {
       gstRate?: number;
       gstInclusive?: boolean;
       expressFee?: number;
+      dailyDeliverySlotLimit?: number;
+      dailyExpressSlotLimit?: number;
     },
   ) {
     return this.updateStoreProfile(req, authHeader, body);

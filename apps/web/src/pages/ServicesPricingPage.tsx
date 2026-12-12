@@ -61,6 +61,8 @@ interface BillingRulesSnapshot {
   gstEnabled: boolean;
   gstRate: number;
   gstInclusive: boolean;
+  dailyDeliverySlotLimit: number;
+  dailyExpressSlotLimit: number;
 }
 
 type ServiceFilterTab = 'ALL' | 'ON' | 'OFF';
@@ -149,11 +151,19 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const [gstInclusive, setGstInclusive] = useState<boolean>(() =>
     tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
   );
+  const [dailyDeliverySlotLimit, setDailyDeliverySlotLimit] = useState<string>(() =>
+    String(tenant?.dailyDeliverySlotLimit ?? 0),
+  );
+  const [dailyExpressSlotLimit, setDailyExpressSlotLimit] = useState<string>(() =>
+    String(tenant?.dailyExpressSlotLimit ?? 0),
+  );
   const [savedRulesSnapshot, setSavedRulesSnapshot] = useState<BillingRulesSnapshot>(() => ({
     expressFee: Math.max(0, Number(tenant?.expressFee ?? 0)),
     gstEnabled: Boolean(tenant?.gstEnabled),
     gstRate: Math.max(0, Number(tenant?.gstRate ?? 18)),
     gstInclusive: tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
+    dailyDeliverySlotLimit: Math.max(0, Math.floor(Number(tenant?.dailyDeliverySlotLimit ?? 0))),
+    dailyExpressSlotLimit: Math.max(0, Math.floor(Number(tenant?.dailyExpressSlotLimit ?? 0))),
   }));
 
   // Add Garment Rates Modal State
@@ -172,11 +182,21 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       gstRate: Math.max(0, Number(tenant?.gstRate ?? 18)),
       gstInclusive:
         tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true,
+      dailyDeliverySlotLimit: Math.max(
+        0,
+        Math.floor(Number(tenant?.dailyDeliverySlotLimit ?? 0)),
+      ),
+      dailyExpressSlotLimit: Math.max(
+        0,
+        Math.floor(Number(tenant?.dailyExpressSlotLimit ?? 0)),
+      ),
     };
     setExpressFee(String(nextRules.expressFee));
     setGstEnabled(nextRules.gstEnabled);
     setGstRate(String(nextRules.gstRate));
     setGstInclusive(nextRules.gstInclusive);
+    setDailyDeliverySlotLimit(String(nextRules.dailyDeliverySlotLimit));
+    setDailyExpressSlotLimit(String(nextRules.dailyExpressSlotLimit));
     setSavedRulesSnapshot(nextRules);
   }, [
     storeScopeKey,
@@ -184,6 +204,8 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     tenant?.gstEnabled,
     tenant?.gstRate,
     tenant?.gstInclusive,
+    tenant?.dailyDeliverySlotLimit,
+    tenant?.dailyExpressSlotLimit,
   ]);
 
   useEffect(() => {
@@ -392,8 +414,10 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       gstEnabled,
       gstRate: Math.max(0, Number(gstRate) || 0),
       gstInclusive,
+      dailyDeliverySlotLimit: Math.max(0, Math.floor(Number(dailyDeliverySlotLimit) || 0)),
+      dailyExpressSlotLimit: Math.max(0, Math.floor(Number(dailyExpressSlotLimit) || 0)),
     }),
-    [expressFee, gstEnabled, gstRate, gstInclusive],
+    [expressFee, gstEnabled, gstRate, gstInclusive, dailyDeliverySlotLimit, dailyExpressSlotLimit],
   );
 
   const dirtySummary = useMemo(() => {
@@ -433,7 +457,9 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       currentRules.expressFee !== savedRulesSnapshot.expressFee ||
       currentRules.gstEnabled !== savedRulesSnapshot.gstEnabled ||
       currentRules.gstRate !== savedRulesSnapshot.gstRate ||
-      currentRules.gstInclusive !== savedRulesSnapshot.gstInclusive;
+      currentRules.gstInclusive !== savedRulesSnapshot.gstInclusive ||
+      currentRules.dailyDeliverySlotLimit !== savedRulesSnapshot.dailyDeliverySlotLimit ||
+      currentRules.dailyExpressSlotLimit !== savedRulesSnapshot.dailyExpressSlotLimit;
 
     const totalChanges = serviceChanges + rateChanges + (rulesChanged ? 1 : 0);
     const parts: string[] = [];
@@ -698,6 +724,8 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     setGstEnabled(savedRulesSnapshot.gstEnabled);
     setGstRate(String(savedRulesSnapshot.gstRate));
     setGstInclusive(savedRulesSnapshot.gstInclusive);
+    setDailyDeliverySlotLimit(String(savedRulesSnapshot.dailyDeliverySlotLimit));
+    setDailyExpressSlotLimit(String(savedRulesSnapshot.dailyExpressSlotLimit));
     toast.success('Discarded unsaved changes');
   };
 
@@ -1075,6 +1103,48 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               onChange={(e) => setExpressFee(e.target.value.replace(/^0+(?=\d)/, ''))}
               className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
             />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-900">Delivery Slot Limits</span>
+              <span className="text-[11px] font-medium text-slate-400">0 = Unlimited</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Max Orders / Day
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="0 (Unlimited)"
+                  value={dailyDeliverySlotLimit === '0' ? '' : dailyDeliverySlotLimit}
+                  onChange={(e) =>
+                    setDailyDeliverySlotLimit(e.target.value.replace(/^0+(?=\d)/, ''))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Express Slots / Day
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="0 (Unlimited)"
+                  value={dailyExpressSlotLimit === '0' ? '' : dailyExpressSlotLimit}
+                  onChange={(e) =>
+                    setDailyExpressSlotLimit(e.target.value.replace(/^0+(?=\d)/, ''))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Controls how many total and Express orders can be booked for the same delivery date on Counter Billing.
+            </p>
           </div>
 
           <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 space-y-3">

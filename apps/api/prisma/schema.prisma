@@ -38,7 +38,9 @@ model Tenant {
   gstin          String?
   gstRate        Decimal  @default(18) @db.Decimal(5, 2)
   gstInclusive   Boolean  @default(false)
-  expressFee     Decimal  @default(40) @db.Decimal(10, 2)
+  expressFee             Decimal  @default(40) @db.Decimal(10, 2)
+  dailyDeliverySlotLimit Int      @default(0)
+  dailyExpressSlotLimit  Int      @default(0)
   planTier       String   @default("STARTER")
   waQuotaMonthly Int      @default(800)
   waUsedCurrent  Int      @default(0)
@@ -50,6 +52,7 @@ model Tenant {
   services          Service[]
   serviceSettings   StoreServiceSetting[]
   storeServiceRates StoreServiceRate[]
+  mediaAssets       MediaAsset[]
   customers         Customer[]
   orders            Order[]
   whatsappLogs      WhatsAppLog[]
@@ -185,6 +188,7 @@ model Order {
   idempotencyKey     String?       @unique
   status             OrderStatus   @default(RECEIVED)
   rackLocation       String?
+  expressDelivery    Boolean       @default(false)
   expressFee         Decimal       @default(0) @db.Decimal(10, 2)
   gstAmount          Decimal       @default(0) @db.Decimal(10, 2)
   totalAmount        Decimal       @db.Decimal(10, 2)
@@ -239,4 +243,17 @@ model WhatsAppLog {
 
   @@index([tenantId, createdAt])
   @@index([providerMessageId])
+}
+
+model MediaAsset {
+  id        String   @id @default(uuid())
+  tenantId  String
+  mimeType  String
+  fileName  String?
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
 }
