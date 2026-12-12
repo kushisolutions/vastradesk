@@ -43,16 +43,14 @@ interface OrderNotificationContext {
   isFullyPaid: boolean;
   isPartiallyPaid: boolean;
   paymentStatusLabel: string;
+  paymentParenSummary: string;
   paymentSummaryLine: string;
   isExpress: boolean;
   priorityLabel: string;
   expectedDeliveryStr: string;
   deliveredDateStr: string;
   rackLocation: string;
-  linksCompact: string;
 }
-
-const SEP = '──────────────';
 
 @Injectable()
 export class WhatsAppWorker implements OnModuleInit {
@@ -166,8 +164,10 @@ export class WhatsAppWorker implements OnModuleInit {
     const seenPhotos = new Set<string>();
 
     const addNote = (rawNote?: string | null) => {
-      const clean = String(rawNote || '').trim();
-      if (!clean) return;
+      const clean = String(rawNote || '')
+        .replace(/^express\s*[-:·]?\s*/i, '')
+        .trim();
+      if (!clean || clean.toLowerCase() === 'express') return;
       const key = clean.toLowerCase();
       if (!seenNotes.has(key)) {
         seenNotes.add(key);
@@ -194,16 +194,14 @@ export class WhatsAppWorker implements OnModuleInit {
       const qty = Math.max(1, Number(item?.quantity || 1));
 
       itemLines.push(
-        `• *${qty}x ${garmentName}*${serviceName ? ` — ${serviceName}` : ''}`,
+        `• ${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
       );
       itemCompactParts.push(
         `${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
       );
 
       const rawItemNotes = String(item?.itemNotes || '').trim();
-      if (rawItemNotes.includes('—')) {
-        addNote(rawItemNotes.split('—').slice(1).join('—').trim());
-      } else if (rawItemNotes && !rawItemNotes.includes('·')) {
+      if (rawItemNotes) {
         addNote(rawItemNotes);
       }
     }
@@ -218,8 +216,8 @@ export class WhatsAppWorker implements OnModuleInit {
       itemCompactParts.slice(0, 4).join(', ') +
       (itemCompactParts.length > 4 ? `, +${itemCompactParts.length - 4} more` : '');
     const itemListCompact =
-      itemListCompactRaw.length > 180
-        ? `${itemListCompactRaw.slice(0, 177)}...`
+      itemListCompactRaw.length > 160
+        ? `${itemListCompactRaw.slice(0, 157)}...`
         : itemListCompactRaw;
 
     const totalAmount = Math.max(0, Number(order?.totalAmount || 0));
@@ -237,24 +235,35 @@ export class WhatsAppWorker implements OnModuleInit {
       ? 'PAID'
       : isPartiallyPaid
         ? 'PARTIALLY PAID'
-        : 'PENDING';
+        : 'UNPAID';
+
+    let paymentParenSummary: string;
+    if (isFullyPaid && totalAmount > 0) {
+      paymentParenSummary = `Paid: ${advanceFormatted}${
+        paymentModeLabel ? ` via ${paymentModeLabel}` : ''
+      }`;
+    } else if (isPartiallyPaid) {
+      paymentParenSummary = `Total: ${totalFormatted}, Paid: ${advanceFormatted}, Balance Due: ${balanceFormatted}`;
+    } else {
+      paymentParenSummary = `Total: ${totalFormatted}, Balance Due: ${balanceFormatted}`;
+    }
 
     let paymentSummaryLine: string;
     if (isFullyPaid && totalAmount > 0) {
-      paymentSummaryLine = `*Total:* ${totalFormatted} • *Paid:* ${advanceFormatted}${
+      paymentSummaryLine = `Total: ${totalFormatted} · Paid: ${advanceFormatted}${
         paymentModeLabel ? ` (${paymentModeLabel})` : ''
-      } • *Status:* *PAID*`;
+      } · PAID`;
     } else if (isPartiallyPaid) {
-      paymentSummaryLine = `*Total:* ${totalFormatted} • *Advance:* ${advanceFormatted}${
+      paymentSummaryLine = `Total: ${totalFormatted} · Paid: ${advanceFormatted}${
         paymentModeLabel ? ` (${paymentModeLabel})` : ''
-      } • *Balance Due:* *${balanceFormatted}*`;
+      } · Balance Due: ${balanceFormatted}`;
     } else {
-      paymentSummaryLine = `*Total:* ${totalFormatted} • *Advance:* ₹0 • *Balance Due:* *${balanceFormatted}*`;
+      paymentSummaryLine = `Total: ${totalFormatted} · Balance Due: ${balanceFormatted}`;
     }
 
     const isExpress =
       Boolean(order?.expressDelivery) || Number(order?.expressFee || 0) > 0;
-    const priorityLabel = isExpress ? 'Express Priority ⚡' : 'Standard Care';
+    const priorityLabel = isExpress ? 'Express' : 'Standard';
     const expectedDeliveryStr = this.formatDate(order?.expectedDeliveryAt);
     const deliveredDateStr = this.formatDate(order?.deliveredAt || new Date());
     const rackLocation = String(order?.rackLocation || '').trim();
@@ -263,9 +272,6 @@ export class WhatsAppWorker implements OnModuleInit {
     const notesSummary = hasNotes ? notesList.join(', ') : 'None';
     const hasPhotos = photoUrls.length > 0;
     const photoLinksCompact = hasPhotos ? photoUrls.slice(0, 3).join(', ') : '';
-    const linksCompact = hasPhotos
-      ? `Receipt: ${trackUrl} | Photos: ${photoLinksCompact}`
-      : `Receipt: ${trackUrl}`;
 
     return {
       businessName,
@@ -293,13 +299,13 @@ export class WhatsAppWorker implements OnModuleInit {
       isFullyPaid,
       isPartiallyPaid,
       paymentStatusLabel,
+      paymentParenSummary,
       paymentSummaryLine,
       isExpress,
       priorityLabel,
       expectedDeliveryStr,
       deliveredDateStr,
       rackLocation,
-      linksCompact,
     };
   }
 
@@ -311,7 +317,14 @@ export class WhatsAppWorker implements OnModuleInit {
       tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
     ).toUpperCase();
 
-    if (subStatus === 'EXPIRED' || subStatus === 'SUSPENDED') return false;
+    if (
+      subStatus === 'EXPIRED' ||
+      subStatus === 'SUSPENDED' ||
+      subStatus === 'HALTED' ||
+      subStatus === 'CANCELLED'
+    ) {
+      return false;
+    }
 
     if ((tier === 'TRIAL' || subStatus === 'TRIALING') && tenant.trialEndsAt) {
       const trialEndMs = new Date(tenant.trialEndsAt).getTime();
@@ -327,40 +340,32 @@ export class WhatsAppWorker implements OnModuleInit {
   }
 
   /**
-   * Template 1: ORDER RECEIVED
+   * Template 1: ORDER CONFIRMED
    */
   composeOrderReceivedMessage(ctx: OrderNotificationContext): string {
+    const pieceLabel = `${ctx.totalPieces} ${ctx.totalPieces === 1 ? 'pc' : 'pcs'}`;
     const lines: string[] = [
-      `✨ *ORDER CONFIRMED — ${ctx.businessName}*`,
-      SEP,
-      `Hello *${ctx.customerName}*, thank you for choosing us! We have received your laundry order.`,
-      `🧾 *Order ID:* *${ctx.orderNumber}*`,
-      `⚡ *Service Priority:* *${ctx.priorityLabel}*`,
-      `📅 *Expected Delivery:* *${ctx.expectedDeliveryStr}*`,
+      `Order confirmed`,
+      `Thank you ${ctx.customerName}!`,
       '',
-      `👕 *Garments (${ctx.totalPieces} ${ctx.totalPieces === 1 ? 'pc' : 'pcs'}):*`,
+      `Order ${ctx.orderNumber} from ${ctx.businessName} (${pieceLabel} · ${ctx.paymentParenSummary}) has been received.`,
       ...ctx.itemLines,
     ];
 
     if (ctx.hasNotes) {
-      lines.push(`📝 *Special Instructions:* ${ctx.notesSummary}`);
+      lines.push(`Notes: ${ctx.notesSummary}`);
     }
 
     lines.push(
-      SEP,
-      `💳 *Payment Summary*`,
-      `• *Total Amount:* ${ctx.totalFormatted}`,
-      `• *Advance Paid:* ${ctx.advanceFormatted}${ctx.paymentModeLabel ? ` (${ctx.paymentModeLabel})` : ''}`,
-      `• *Remaining Balance:* *${ctx.balanceFormatted}*${ctx.isFullyPaid ? ' (*PAID*)' : ''}`,
-      SEP,
-      `🔗 *Receipt:* ${ctx.trackUrl}`,
+      `Expected delivery: ${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}.`,
+      '',
+      `Receipt: ${ctx.trackUrl}`,
     );
 
     if (ctx.hasPhotos) {
-      lines.push(`📸 *Order Photos:* ${ctx.photoLinksCompact}`);
+      lines.push(`Garment photos: ${ctx.photoLinksCompact}`);
     }
 
-    lines.push(`We appreciate your trust in *${ctx.businessName}*. 🙏`);
     return lines.join('\n');
   }
 
@@ -368,32 +373,38 @@ export class WhatsAppWorker implements OnModuleInit {
    * Template 2: READY FOR PICKUP
    */
   composeReadyForPickupMessage(ctx: OrderNotificationContext): string {
+    const pieceLabel = `${ctx.totalPieces} ${ctx.totalPieces === 1 ? 'pc' : 'pcs'}`;
+    const readyDetails = [
+      pieceLabel,
+      ctx.rackLocation ? `Rack ${ctx.rackLocation}` : '',
+      ctx.paymentParenSummary,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     const lines: string[] = [
-      `✅ *READY FOR PICKUP — ${ctx.businessName}*`,
-      SEP,
-      `Hello *${ctx.customerName}*, your *${ctx.totalPieces} ${ctx.totalPieces === 1 ? 'garment' : 'garments'}* ${ctx.totalPieces === 1 ? 'is' : 'are'} cleaned, pressed, and ready for pickup.`,
-      `🧾 *Order ID:* *${ctx.orderNumber}*`,
-      `📦 *Status:* *Ready for Pickup*${ctx.rackLocation ? ` · Rack *${ctx.rackLocation}*` : ''}`,
-      SEP,
-      `💳 *Payment Summary*`,
-      `• *Total Amount:* ${ctx.totalFormatted}`,
-      `• *Advance Paid:* ${ctx.advanceFormatted}${ctx.paymentModeLabel ? ` (${ctx.paymentModeLabel})` : ''}`,
-      `• *Remaining Balance:* *${ctx.balanceFormatted}*${ctx.isFullyPaid ? ' (*PAID*)' : ''}`,
-      SEP,
+      `It’s time to pick up your order`,
+      `Thank you ${ctx.customerName}!`,
+      '',
+      `Order ${ctx.orderNumber} from ${ctx.businessName} is ready for pickup (${readyDetails}).`,
     ];
 
-    if (ctx.storeAddress) {
-      lines.push(`📍 *Store Pickup Address:* ${ctx.storeAddress}`);
-    }
-    if (ctx.storePhone) {
-      lines.push(`📞 *Contact:* ${ctx.storePhone}`);
-    }
-    lines.push(`🔗 *Receipt:* ${ctx.trackUrl}`);
-    if (ctx.hasPhotos) {
-      lines.push(`📸 *Order Photos:* ${ctx.photoLinksCompact}`);
+    if (ctx.storeAddress || ctx.storePhone) {
+      const pickupMeta = [
+        ctx.storeAddress ? `Address: ${ctx.storeAddress}` : '',
+        ctx.storePhone ? `Contact: ${ctx.storePhone}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      lines.push(pickupMeta);
     }
 
-    lines.push(`Please show your *Order ID* at the counter while collecting. 😊`);
+    lines.push('', `Receipt: ${ctx.trackUrl}`);
+
+    if (ctx.hasPhotos) {
+      lines.push(`Garment photos: ${ctx.photoLinksCompact}`);
+    }
+
     return lines.join('\n');
   }
 
@@ -401,29 +412,14 @@ export class WhatsAppWorker implements OnModuleInit {
    * Template 3: ORDER DELIVERED
    */
   composeOrderDeliveredMessage(ctx: OrderNotificationContext): string {
-    const paidLabel =
-      ctx.advancePaid > 0 && ctx.paymentModeLabel
-        ? `${ctx.advanceFormatted} (${ctx.paymentModeLabel})`
-        : ctx.advanceFormatted;
-
-    const lines: string[] = [
-      `🎉 *ORDER DELIVERED — ${ctx.businessName}*`,
-      SEP,
-      `Hello *${ctx.customerName}*, your order of *${ctx.totalPieces} ${ctx.totalPieces === 1 ? 'garment' : 'garments'}* has been delivered.`,
-      `🧾 *Order ID:* *${ctx.orderNumber}*`,
-      `🚚 *Status:* *Delivered* (${ctx.deliveredDateStr})`,
-      SEP,
-      `💳 *Payment Details*`,
-      `• *Total Amount:* ${ctx.totalFormatted}`,
-      `• *Advance / Paid:* ${paidLabel}`,
-      `• *Remaining Payment:* *${ctx.balanceFormatted}*`,
-      `• *Payment Status:* *${ctx.paymentStatusLabel}*`,
-      SEP,
-      `🔗 *Digital Receipt:* ${ctx.trackUrl}`,
-      `⭐ Thank you for choosing *${ctx.businessName}*! Let us know how our service was. 🙏`,
-    ];
-
-    return lines.join('\n');
+    return [
+      `Your order has been delivered`,
+      `Thank you ${ctx.customerName}!`,
+      '',
+      `Order ${ctx.orderNumber} from ${ctx.businessName} has been delivered (${ctx.paymentParenSummary}).`,
+      '',
+      `Receipt: ${ctx.trackUrl}`,
+    ].join('\n');
   }
 
   renderMessageForEvent(tenant: any, order: any, event: OrderWaEvent): string {
@@ -433,54 +429,43 @@ export class WhatsAppWorker implements OnModuleInit {
     return this.composeOrderDeliveredMessage(ctx);
   }
 
-  private formatNumericAmount(amount: number): string {
-    const rounded = Number((Number(amount) || 0).toFixed(2));
-    const isWhole = Math.abs(rounded - Math.round(rounded)) < 0.005;
-    return rounded.toLocaleString('en-IN', {
-      minimumFractionDigits: isWhole ? 0 : 2,
-      maximumFractionDigits: isWhole ? 0 : 2,
-    });
-  }
-
   private buildTemplateParams(
     ctx: OrderNotificationContext,
     event: OrderWaEvent,
     paramCount: number,
   ): string[] {
     if (event === 'ORDER_CREATED') {
-      if (paramCount === 6) {
-        // Meta template: "Hello {{1}}, your order {{2}} at {{3}} ({{4}}, Total: ₹{{5}}) is confirmed. Expected delivery: {{6}}. Thank you for choosing us 🙂"
-        const itemsAndNotes = [
-          `*${ctx.totalPieces} pcs*: ${ctx.itemListCompact}`,
-          ctx.hasNotes ? `*Notes:* ${ctx.notesSummary}` : '',
-        ]
-          .filter(Boolean)
-          .join(' • ');
+      const itemsSummary = [
+        `${ctx.totalPieces} pcs: ${ctx.itemListCompact}`,
+        ctx.hasNotes ? `Notes: ${ctx.notesSummary}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
-        const totalNumeric = this.formatNumericAmount(ctx.totalAmount);
-        let paymentForSlot5: string;
-        if (ctx.isFullyPaid && ctx.totalAmount > 0) {
-          paymentForSlot5 = `${totalNumeric} (*PAID*${ctx.paymentModeLabel ? ` · ${ctx.paymentModeLabel}` : ''})`;
-        } else if (ctx.isPartiallyPaid) {
-          paymentForSlot5 = `${totalNumeric} • *Advance:* ${ctx.advanceFormatted}${ctx.paymentModeLabel ? ` (${ctx.paymentModeLabel})` : ''} • *Balance Due:* *${ctx.balanceFormatted}*`;
-        } else {
-          paymentForSlot5 = `${totalNumeric} • *Advance:* ₹0 • *Balance Due:* *${ctx.balanceFormatted}*`;
-        }
+      const deliveryAndReceipt = `${ctx.expectedDeliveryStr}${
+        ctx.isExpress ? ' (Express)' : ''
+      } · Receipt: ${ctx.trackUrl}`;
 
-        const deliveryAndLinks = [
-          `*${ctx.expectedDeliveryStr}* (${ctx.priorityLabel})`,
-          ctx.linksCompact,
-        ]
-          .filter(Boolean)
-          .join(' • ');
-
+      if (paramCount === 7) {
         return [
           ctx.customerName,
           ctx.orderNumber,
           ctx.businessName,
-          itemsAndNotes,
-          paymentForSlot5,
-          deliveryAndLinks,
+          itemsSummary,
+          ctx.paymentParenSummary,
+          `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`,
+          ctx.trackUrl,
+        ].map((v) => this.sanitizeMetaParam(v));
+      }
+
+      if (paramCount === 6) {
+        return [
+          ctx.customerName,
+          ctx.orderNumber,
+          ctx.businessName,
+          itemsSummary,
+          ctx.paymentParenSummary,
+          deliveryAndReceipt,
         ].map((v) => this.sanitizeMetaParam(v));
       }
 
@@ -488,75 +473,75 @@ export class WhatsAppWorker implements OnModuleInit {
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        `${ctx.totalPieces} pcs`,
-        ctx.itemListCompact,
+        itemsSummary,
+        ctx.paymentParenSummary,
+        `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`,
+        ctx.trackUrl,
         ctx.notesSummary,
-        ctx.paymentSummaryLine,
-        `${ctx.expectedDeliveryStr} (${ctx.priorityLabel})`,
-        ctx.linksCompact,
+        ctx.priorityLabel,
       ];
       return fullParams.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
     if (event === 'ORDER_READY') {
-      if (paramCount === 4) {
-        const readyPacked = [
-          `*Ready for Pickup* (${ctx.totalPieces} pcs${ctx.rackLocation ? ` · Rack *${ctx.rackLocation}*` : ''})`,
-          `Total: ${ctx.totalFormatted} • Advance: ${ctx.advanceFormatted}${ctx.paymentModeLabel ? ` (${ctx.paymentModeLabel})` : ''} • *Balance Due:* *${ctx.balanceFormatted}*${ctx.isFullyPaid ? ' (*PAID*)' : ''}`,
-          ctx.storeAddress ? `*Pickup:* ${ctx.storeAddress}` : '',
-          ctx.storePhone ? `*Contact:* ${ctx.storePhone}` : '',
-          ctx.linksCompact,
-        ]
-          .filter(Boolean)
-          .join(' • ');
+      const readyDetails = [
+        `${ctx.totalPieces} pcs`,
+        ctx.rackLocation ? `Rack ${ctx.rackLocation}` : '',
+        ctx.paymentParenSummary,
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
+      if (paramCount === 5) {
         return [
           ctx.customerName,
           ctx.orderNumber,
           ctx.businessName,
-          readyPacked,
+          readyDetails,
+          ctx.trackUrl,
         ].map((v) => this.sanitizeMetaParam(v));
       }
 
-      const rackAndStatus = `Ready for Pickup (${ctx.totalPieces} pcs)${
-        ctx.rackLocation ? ` · Rack ${ctx.rackLocation}` : ''
-      }`;
-      const locationAndLinks = [
-        ctx.storeAddress ? `Pickup: ${ctx.storeAddress}` : '',
-        ctx.storePhone ? `Ph: ${ctx.storePhone}` : '',
-        ctx.linksCompact,
-      ]
-        .filter(Boolean)
-        .join(' • ');
+      if (paramCount === 4) {
+        const readyWithLink = `${readyDetails} · Receipt: ${ctx.trackUrl}`;
+        return [
+          ctx.customerName,
+          ctx.orderNumber,
+          ctx.businessName,
+          readyWithLink,
+        ].map((v) => this.sanitizeMetaParam(v));
+      }
 
       const fullParams = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        rackAndStatus,
-        ctx.paymentSummaryLine,
-        ctx.notesSummary,
-        locationAndLinks,
+        readyDetails,
+        ctx.trackUrl,
+        ctx.storeAddress || 'Store Counter',
+        ctx.storePhone || 'Store Desk',
       ];
       return fullParams.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
     // ORDER_DELIVERED
-    if (paramCount === 4) {
-      const deliveredPacked = [
-        `*Delivered* on ${ctx.deliveredDateStr} (${ctx.totalPieces} pcs)`,
-        `Total: ${ctx.totalFormatted} • Paid: ${ctx.advanceFormatted}${ctx.paymentModeLabel ? ` (${ctx.paymentModeLabel})` : ''} • Balance: ${ctx.balanceFormatted} • *Status:* *${ctx.paymentStatusLabel}*`,
-        `Receipt: ${ctx.trackUrl}`,
-        'Thank you for choosing us! We value your feedback.',
-      ]
-        .filter(Boolean)
-        .join(' • ');
-
+    if (paramCount === 5) {
       return [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        deliveredPacked,
+        ctx.paymentParenSummary,
+        ctx.trackUrl,
+      ].map((v) => this.sanitizeMetaParam(v));
+    }
+
+    if (paramCount === 4) {
+      const deliveredWithLink = `${ctx.paymentParenSummary} · Receipt: ${ctx.trackUrl}`;
+      return [
+        ctx.customerName,
+        ctx.orderNumber,
+        ctx.businessName,
+        deliveredWithLink,
       ].map((v) => this.sanitizeMetaParam(v));
     }
 
@@ -564,9 +549,9 @@ export class WhatsAppWorker implements OnModuleInit {
       ctx.customerName,
       ctx.orderNumber,
       ctx.businessName,
-      `${ctx.deliveredDateStr} (${ctx.totalPieces} pcs)`,
-      `${ctx.paymentSummaryLine} (${ctx.paymentStatusLabel})`,
+      ctx.paymentParenSummary,
       ctx.trackUrl,
+      ctx.deliveredDateStr,
     ];
     return fullParams.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
   }
@@ -685,12 +670,7 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     const ctx = this.buildOrderContext(tenant, order);
-    const formattedMessage =
-      event === 'ORDER_CREATED'
-        ? this.composeOrderReceivedMessage(ctx)
-        : event === 'ORDER_READY'
-          ? this.composeReadyForPickupMessage(ctx)
-          : this.composeOrderDeliveredMessage(ctx);
+    const formattedMessage = this.renderMessageForEvent(tenant, order, event);
 
     const toPhone = this.normalizeIndianPhone(order.customer.phone);
     if (toPhone.length < 12) {
@@ -734,7 +714,7 @@ export class WhatsAppWorker implements OnModuleInit {
       };
     }
 
-    // 2. Determine template & parameter configuration
+    // 2. Determine template & parameter configuration (aligned with Meta templates: 6 / 5 / 5 params)
     const useHelloWorld =
       String(process.env.META_USE_HELLO_WORLD_TEMPLATE || '').trim().toLowerCase() === 'true';
     const allowHelloWorldFallback =
@@ -761,7 +741,7 @@ export class WhatsAppWorker implements OnModuleInit {
       templateName = 'hello_world';
       languageCode = 'en_US';
     } else {
-      const defaultParamCount = event === 'ORDER_CREATED' ? 9 : event === 'ORDER_READY' ? 7 : 6;
+      const defaultParamCount = event === 'ORDER_CREATED' ? 6 : 5;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
     }
@@ -855,7 +835,7 @@ export class WhatsAppWorker implements OnModuleInit {
       if (expectedCount > 0) {
         const retryParams = this.buildTemplateParams(ctx, event, expectedCount);
         this.logger.warn(
-          `Template "${templateName}" expected ${expectedCount} params for ${order.orderNumber}; retrying with packed details.`,
+          `Template "${templateName}" expected ${expectedCount} params for ${order.orderNumber}; retrying with aligned details.`,
         );
         try {
           result = await this.postTemplateMessage({

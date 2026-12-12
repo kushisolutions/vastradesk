@@ -288,13 +288,6 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({
               Book Demo
             </a>
             <a
-              href="/order"
-              onClick={(e) => goRoute(e, '/order')}
-              className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold whitespace-nowrap transition"
-            >
-              Order Online
-            </a>
-            <a
               href="/login"
               onClick={(e) => goRoute(e, '/login')}
               className="px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs transition"
