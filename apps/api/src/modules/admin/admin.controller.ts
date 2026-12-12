@@ -158,7 +158,8 @@ export class AdminController {
         tenantId: o.tenantId,
         storeName: t.name || 'Store',
         storeCode: t.storeCode || '',
-        upiId: t.upiId || '',
+        upiVpa: t.upiVpa || '',
+        upiId: t.upiVpa || '',
         planTier: t.planTier || 'TRIAL',
         subscriptionStatus: t.subscriptionStatus || 'TRIALING',
         billingCycle: t.billingCycle || 'MONTHLY',
@@ -185,6 +186,7 @@ export class AdminController {
       ownerPhone?: string;
       ownerPassword?: string;
       upiId?: string;
+      upiVpa?: string;
       planTier?: string;
       billingCycle?: 'MONTHLY' | 'ANNUAL';
       subscriptionStatus?: string;
@@ -257,12 +259,14 @@ export class AdminController {
     const maxStaffCount =
       body.maxStaffCount !== undefined ? Number(body.maxStaffCount) : preset.maxStaffCount;
 
+    const normalizedUpiVpa = (body.upiVpa ?? body.upiId ?? '').trim() || null;
+
     const tenant = await this.prisma.tenant.create({
       data: {
         name: storeName,
         storeCode,
         phone: ownerPhone,
-        ...(body.upiId?.trim() ? { upiId: body.upiId.trim() } : {}),
+        ...(normalizedUpiVpa ? { upiVpa: normalizedUpiVpa } : {}),
         planTier,
         subscriptionStatus:
           body.subscriptionStatus || (isTrial ? 'TRIALING' : 'ACTIVE'),
@@ -443,15 +447,16 @@ export class AdminController {
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
     @Param('id') id: string,
-    @Body() body: { waQuotaMonthly?: number; name?: string; upiId?: string },
+    @Body() body: { waQuotaMonthly?: number; name?: string; upiId?: string; upiVpa?: string },
   ) {
     this.requireSuperAdmin(req, authHeader);
+    const nextUpi = body.upiVpa !== undefined ? body.upiVpa : body.upiId;
     return this.prisma.tenant.update({
       where: { id },
       data: {
         ...(body.waQuotaMonthly !== undefined ? { waQuotaMonthly: Number(body.waQuotaMonthly) } : {}),
         ...(body.name?.trim() ? { name: body.name.trim() } : {}),
-        ...(body.upiId !== undefined ? { upiId: body.upiId.trim() || null } : {}),
+        ...(nextUpi !== undefined ? { upiVpa: nextUpi.trim() || null } : {}),
       } as any,
     });
   }
