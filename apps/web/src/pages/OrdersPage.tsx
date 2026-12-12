@@ -5,7 +5,6 @@ import {
   Phone,
   Calendar,
   Printer,
-  MessageCircle,
   CheckCircle2,
   PackageCheck,
   Truck,
@@ -58,7 +57,9 @@ interface OrderRecord {
   expressFee?: number;
   totalAmount: number;
   paidAmount: number;
+  paymentMode?: string | null;
   advanceMode?: string | null;
+  garmentPhotos?: Array<{ url: string; note?: string }>;
   expressDelivery?: boolean;
   expectedDeliveryAt?: string | null;
   createdAt?: string;
@@ -228,7 +229,14 @@ function parseItemChip(item: OrderLineItem) {
     item.service?.itemName ||
     item.service?.name ||
     'Garment';
-  const labelService = notes.split('·')[1]?.trim() || svcName || '';
+  const afterDot = notes.split('·')[1]?.trim() || '';
+  const servicePart = afterDot.includes('—') ? afterDot.split('—')[0].trim() : afterDot;
+  const customNote = afterDot.includes('—')
+    ? afterDot.split('—').slice(1).join('—').trim()
+    : !notes.includes('·')
+      ? notes
+      : '';
+  const labelService = servicePart || svcName || '';
   const qty = Number(item.quantity) || 1;
   const unitPrice = Number(item.unitPrice ?? item.service?.basePrice ?? 0);
   const lineTotal = qty * unitPrice;
@@ -241,6 +249,8 @@ function parseItemChip(item: OrderLineItem) {
     garmentName: rawGarment,
     serviceName: labelService,
     categoryName: item.service?.category || '',
+    customNote,
+    damagePhotoUrl: item.damagePhotoUrl || '',
   };
 }
 
@@ -433,23 +443,24 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   }, [dateAndSearchFilteredOrders, statusFilter]);
 
   const handleAssignRack = async (order: OrderRecord, nextRack: string) => {
-    if (!nextRack) return;
     setBusyOrderId(order.id);
     try {
-      const updated = await apiFetch(`/api/v1/orders/${order.id}/ready`, {
+      const updated = await apiFetch(`/api/v1/orders/${order.id}/rack`, {
         method: 'PATCH',
-        body: JSON.stringify({ rackLocation: nextRack }),
+        body: JSON.stringify({ rackLocation: nextRack || '' }),
       });
       const rec = updated?.order || updated;
       setOrders((prev) =>
         prev.map((row) =>
           row.id === order.id
-            ? { ...row, ...rec, status: rec?.status || 'READY_FOR_PICKUP', rackLocation: nextRack }
+            ? { ...row, ...rec, rackLocation: rec?.rackLocation ?? (nextRack || null) }
             : row,
         ),
       );
-      void fetchOrdersPage({ offset: 0, append: false });
-      toast.success(`Rack ${nextRack} assigned`, `Order ${order.orderNumber} is ready for pickup.`);
+      toast.success(
+        nextRack ? `Rack ${nextRack} assigned` : 'Rack unassigned',
+        `Updated rack for order ${order.orderNumber}.`,
+      );
     } catch (err: any) {
       toast.error('Rack assignment failed', err?.message || 'Could not update rack assignment.');
     } finally {
@@ -490,15 +501,35 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     }
   };
 
-  const handleResendWhatsApp = async (order: OrderRecord) => {
+  const handleMarkReady = async (order: OrderRecord) => {
     setBusyOrderId(order.id);
     try {
-      await apiFetch(`/api/v1/orders/${order.id}/resend-whatsapp`, {
-        method: 'POST',
+      const updated = await apiFetch(`/api/v1/orders/${order.id}/ready`, {
+        method: 'PATCH',
+        body: JSON.stringify(
+          order.rackLocation ? { rackLocation: order.rackLocation } : {},
+        ),
       });
-      toast.success('WhatsApp update sent', `Notification queued for ${order.orderNumber}.`);
+      const rec = updated?.order || updated;
+      setOrders((prev) =>
+        prev.map((row) =>
+          row.id === order.id
+            ? {
+                ...row,
+                ...rec,
+                status: rec?.status || 'READY',
+                rackLocation: rec?.rackLocation ?? row.rackLocation,
+              }
+            : row,
+        ),
+      );
+      void fetchOrdersPage({ offset: 0, append: false });
+      toast.success(
+        `Order ${order.orderNumber} ready for pickup`,
+        order.rackLocation ? `Placed on Rack ${order.rackLocation}.` : 'Customer notified on WhatsApp.',
+      );
     } catch (err: any) {
-      toast.error('WhatsApp update failed', err?.message || 'Could not send WhatsApp update.');
+      toast.error('Update failed', err?.message || 'Could not mark order as Ready to Pickup.');
     } finally {
       setBusyOrderId(null);
     }
@@ -787,16 +818,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           <Printer className="w-3 h-3 text-slate-400" />
                         </button>
                       )}
-
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleResendWhatsApp(order)}
-                        className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1 disabled:opacity-50"
-                      >
-                        <MessageCircle className="w-3 h-3" />
-                        <span>Resend WhatsApp</span>
-                      </button>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
@@ -835,17 +856,57 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             <span className="text-slate-500 font-medium">
                               (₹{chip.unitPrice} = ₹{chip.lineTotal})
                             </span>
+                            {chip.customNote && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                                {chip.customNote}
+                              </span>
+                            )}
+                            {chip.damagePhotoUrl && (
+                              <a
+                                href={chip.damagePhotoUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[10px] font-bold text-indigo-600 underline"
+                              >
+                                Photo
+                              </a>
+                            )}
                           </div>
                         );
                       })}
                     </div>
+
+                    {Array.isArray(order.garmentPhotos) && order.garmentPhotos.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {order.garmentPhotos.map((p, idx) => (
+                          <a
+                            key={idx}
+                            href={p.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-indigo-600"
+                          >
+                            <img
+                              src={p.url}
+                              alt={p.note || `Photo ${idx + 1}`}
+                              className="w-5 h-5 rounded object-cover"
+                            />
+                            <span>{p.note || `Photo ${idx + 1}`}</span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 shrink-0 tabular-nums">
                     <div className="text-left sm:text-right space-y-0.5">
                       <p className="text-lg font-extrabold text-slate-900">₹{totalAmount}</p>
                       <p className="text-[11px] text-slate-500">
-                        Paid ₹{paidAmount} ·{' '}
+                        Paid ₹{paidAmount}
+                        {paidAmount > 0 && (order.paymentMode || order.advanceMode)
+                          ? ` (${String(order.paymentMode || order.advanceMode).toUpperCase()})`
+                          : ''}{' '}
+                        ·{' '}
                         <span
                           className={
                             balanceDue > 0
@@ -875,19 +936,31 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           ))}
                         </select>
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => openDeliverModal(order)}
-                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition disabled:opacity-50"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>
-                            {balanceDue > 0
-                              ? `Collect ₹${balanceDue} & Deliver`
-                              : 'Mark Delivered'}
-                          </span>
-                        </button>
+                        {!isReady ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleMarkReady(order)}
+                            className="px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition disabled:opacity-50"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5" />
+                            <span>Ready to Pickup</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => openDeliverModal(order)}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {balanceDue > 0
+                                ? `Collect ₹${balanceDue} & Deliver`
+                                : 'Mark Delivered'}
+                            </span>
+                          </button>
+                        )}
 
                         <button
                           type="button"

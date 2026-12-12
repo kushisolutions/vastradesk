@@ -30,6 +30,8 @@ interface TenantSettings {
   address?: string;
   phone?: string;
   expressFee?: number;
+  dailyDeliverySlotLimit?: number;
+  dailyExpressSlotLimit?: number;
   gstEnabled?: boolean;
   gstin?: string;
   gstRate?: number;
@@ -40,6 +42,8 @@ const DEFAULT_TENANT: TenantSettings = {
   name: 'VastraDesk Store',
   storeCode: '',
   expressFee: 0,
+  dailyDeliverySlotLimit: 0,
+  dailyExpressSlotLimit: 0,
   gstEnabled: false,
   gstRate: 18,
   gstInclusive: true,
@@ -214,6 +218,14 @@ export function App() {
               mergedTenant.expressFee !== undefined
                 ? Number(mergedTenant.expressFee)
                 : prev.expressFee,
+            dailyDeliverySlotLimit:
+              mergedTenant.dailyDeliverySlotLimit !== undefined
+                ? Number(mergedTenant.dailyDeliverySlotLimit)
+                : prev.dailyDeliverySlotLimit,
+            dailyExpressSlotLimit:
+              mergedTenant.dailyExpressSlotLimit !== undefined
+                ? Number(mergedTenant.dailyExpressSlotLimit)
+                : prev.dailyExpressSlotLimit,
             gstRate:
               mergedTenant.gstRate !== undefined
                 ? Number(mergedTenant.gstRate)

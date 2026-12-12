@@ -20,6 +20,8 @@ export interface BillingRulesInput {
   gstEnabled?: boolean;
   gstRate?: number;
   gstInclusive?: boolean;
+  dailyDeliverySlotLimit?: number;
+  dailyExpressSlotLimit?: number;
 }
 
 export interface SaveConfigurationInput {
@@ -154,6 +156,24 @@ export class StoreService {
       }
       if (rules.gstInclusive !== undefined) {
         patch.gstInclusive = Boolean(rules.gstInclusive);
+      }
+      if (
+        rules.dailyDeliverySlotLimit !== undefined &&
+        !Number.isNaN(Number(rules.dailyDeliverySlotLimit))
+      ) {
+        patch.dailyDeliverySlotLimit = Math.max(
+          0,
+          Math.floor(Number(rules.dailyDeliverySlotLimit)),
+        );
+      }
+      if (
+        rules.dailyExpressSlotLimit !== undefined &&
+        !Number.isNaN(Number(rules.dailyExpressSlotLimit))
+      ) {
+        patch.dailyExpressSlotLimit = Math.max(
+          0,
+          Math.floor(Number(rules.dailyExpressSlotLimit)),
+        );
       }
 
       if (Object.keys(patch).length > 0) {

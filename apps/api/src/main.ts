@@ -41,6 +41,11 @@ import { AppModule } from './app.module';
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
 
+  // Allow larger JSON payloads for base64 garment condition photo uploads
+  const expressLib = require('express');
+  app.use(expressLib.json({ limit: '10mb' }));
+  app.use(expressLib.urlencoded({ extended: true, limit: '10mb' }));
+
   app.enableCors({
     origin: true,
     credentials: true,

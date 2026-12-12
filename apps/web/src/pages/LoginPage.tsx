@@ -139,9 +139,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         {mode === 'login' ? (
           <div onKeyDown={handleKeyDown} className="space-y-4">
             <div>
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                Sign in to VastraDesk
-              </h2>
+          
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Enter your registered mobile number or username to continue.
               </p>
