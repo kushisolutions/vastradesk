@@ -56,6 +56,22 @@ export class StoreController {
     };
   }
 
+  private resolveTargetTenantId(
+    claims: any,
+    explicitTenantId?: string,
+    allowMissingForSuperAdmin = false,
+  ): string | null {
+    const requested = explicitTenantId?.trim();
+    if (requested && String(claims?.role || '').toUpperCase() === 'SUPER_ADMIN') {
+      return requested;
+    }
+    const tenantId = claims?.tenantId ? String(claims.tenantId) : null;
+    if (!tenantId && !allowMissingForSuperAdmin) {
+      throw new BadRequestException('No active store context selected.');
+    }
+    return tenantId;
+  }
+
   private mapServiceDto(svc: any) {
     const cleanItemName = (svc.itemName || '').replace(/^\[ARCHIVED\]\s*/, '');
     return {
@@ -67,6 +83,7 @@ export class StoreController {
   }
 
   private serializeStoreProfile(tenant: any) {
+    const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
     return {
       id: tenant.id,
       name: tenant.name,
@@ -80,8 +97,16 @@ export class StoreController {
       gstRate: Number(tenant.gstRate ?? 18),
       gstInclusive: Boolean(tenant.gstInclusive),
       expressFee: Number(tenant.expressFee ?? 40),
-      dailyDeliverySlotLimit: Number(tenant.dailyDeliverySlotLimit ?? 0),
-      dailyExpressSlotLimit: Number(tenant.dailyExpressSlotLimit ?? 0),
+      planTier: tier,
+      subscriptionStatus:
+        tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+      billingCycle: tenant.billingCycle || 'MONTHLY',
+      trialEndsAt: tenant.trialEndsAt || null,
+      currentPeriodStart: tenant.currentPeriodStart || null,
+      currentPeriodEnd: tenant.currentPeriodEnd || null,
+      maxStaffCount: tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
+      waQuotaMonthly: tenant.waQuotaMonthly ?? (tier === 'TRIAL' ? 150 : 800),
+      waUsedCurrent: tenant.waUsedCurrent ?? 0,
     };
   }
 
@@ -91,8 +116,17 @@ export class StoreController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(
+      claims,
+      undefined,
+      String(claims?.role || '').toUpperCase() === 'SUPER_ADMIN',
+    );
+    if (!tenantId) {
+      return null;
+    }
+
     const tenant = await this.prisma.tenant.findUnique({
-      where: { id: claims.tenantId },
+      where: { id: tenantId },
     });
     if (!tenant) throw new NotFoundException('Store not found.');
     return this.serializeStoreProfile(tenant);
@@ -122,6 +156,8 @@ export class StoreController {
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Only Store Owners can update store settings.');
     }
+
+    const tenantId = this.resolveTargetTenantId(claims);
 
     const patch: any = {};
     if (body.name?.trim()) patch.name = body.name.trim();
@@ -158,7 +194,7 @@ export class StoreController {
     }
 
     const updated = await this.prisma.tenant.update({
-      where: { id: claims.tenantId },
+      where: { id: tenantId! },
       data: patch,
     });
     return this.serializeStoreProfile(updated);
@@ -212,8 +248,7 @@ export class StoreController {
       throw new ForbiddenException('Only Store Owners can update store configuration.');
     }
 
-    const targetTenantId =
-      claims.role === 'SUPER_ADMIN' && body?.tenantId ? body.tenantId : claims.tenantId;
+    const targetTenantId = this.resolveTargetTenantId(claims, body?.tenantId)!;
 
     const result = await this.storeService.saveConfiguration(targetTenantId, {
       serviceStates: body?.serviceStates || [],
@@ -243,8 +278,7 @@ export class StoreController {
       throw new ForbiddenException('Only Store Owners can update store rate cards.');
     }
 
-    const targetTenantId =
-      claims.role === 'SUPER_ADMIN' && body?.tenantId ? body.tenantId : claims.tenantId;
+    const targetTenantId = this.resolveTargetTenantId(claims, body?.tenantId)!;
 
     return this.storeService.bulkUpsertRates(
       targetTenantId,
@@ -259,6 +293,7 @@ export class StoreController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims)!;
     const [catalogServices, storeSettings] = await Promise.all([
       this.prisma.garmentService.findMany({
         select: {
@@ -271,7 +306,7 @@ export class StoreController {
         orderBy: { sortOrder: 'asc' },
       }),
       this.storeServiceSettingDelegate.findMany({
-        where: { tenantId: claims.tenantId },
+        where: { tenantId },
         select: {
           serviceId: true,
           isEnabled: true,
@@ -296,8 +331,9 @@ export class StoreController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims)!;
     const storeRates = await this.prisma.storeServiceRate.findMany({
-      where: { tenantId: claims.tenantId },
+      where: { tenantId },
       select: {
         id: true,
         tenantId: true,
@@ -364,6 +400,7 @@ export class StoreController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims)!;
     const [categories, garmentTypes, services, storeRates] = await Promise.all([
       this.prisma.garmentCategory.findMany({
         where: { isActive: true },
@@ -385,7 +422,7 @@ export class StoreController {
       }),
       this.getServicesCatalog(req, authHeader),
       this.prisma.storeServiceRate.findMany({
-        where: { tenantId: claims.tenantId },
+        where: { tenantId },
         select: {
           id: true,
           tenantId: true,
@@ -429,9 +466,10 @@ export class StoreController {
     @Query('activeOnly') activeOnly?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims)!;
     const services = await this.prisma.service.findMany({
       where: {
-        tenantId: claims.tenantId,
+        tenantId,
         ...(activeOnly === 'true' ? { isActive: true } : {}),
         NOT: { itemName: { startsWith: '[ARCHIVED] ' } },
       },
@@ -455,6 +493,7 @@ export class StoreController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims)!;
     const serviceName = (body.name || body.serviceType || body.itemName || '').trim();
     if (!serviceName) {
       throw new BadRequestException('Service name is required.');
@@ -480,13 +519,13 @@ export class StoreController {
     await this.storeServiceSettingDelegate.upsert({
       where: {
         tenantId_serviceId: {
-          tenantId: claims.tenantId,
+          tenantId,
           serviceId: garmentService.id,
         },
       },
       update: { isEnabled: activeFlag },
       create: {
-        tenantId: claims.tenantId,
+        tenantId,
         serviceId: garmentService.id,
         isEnabled: activeFlag,
       },
@@ -511,11 +550,12 @@ export class StoreController {
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Only Store Owners can update store services.');
     }
+    const tenantId = this.resolveTargetTenantId(claims)!;
     const updated = await this.storeService.setGarmentServiceActive(
       body?.id,
       body?.name || '',
       Boolean(body?.isActive),
-      claims.tenantId,
+      tenantId,
     );
     if (!updated) throw new NotFoundException('Garment service not found.');
     return updated;
@@ -537,9 +577,10 @@ export class StoreController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims)!;
 
     const existing = await this.prisma.service.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
     });
     if (existing) {
       const patch: any = {};
@@ -572,13 +613,13 @@ export class StoreController {
     await this.storeServiceSettingDelegate.upsert({
       where: {
         tenantId_serviceId: {
-          tenantId: claims.tenantId,
+          tenantId,
           serviceId: garmentSvc.id,
         },
       },
       update: { isEnabled: nextActive },
       create: {
-        tenantId: claims.tenantId,
+        tenantId,
         serviceId: garmentSvc.id,
         isEnabled: nextActive,
       },
@@ -598,8 +639,9 @@ export class StoreController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims)!;
     const existing = await this.prisma.service.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
     });
     if (!existing) throw new NotFoundException('Service item not found.');
     const usageCount = await this.prisma.orderItem.count({ where: { serviceId: id } });

@@ -27,35 +27,89 @@ enum PaymentStatus {
   PAID
 }
 
-model Tenant {
-  id             String   @id @default(uuid())
-  storeCode      String   @unique
-  name           String
-  phone          String
-  upiVpa         String?
-  address        String?
-  gstEnabled     Boolean  @default(false)
-  gstin          String?
-  gstRate        Decimal  @default(18) @db.Decimal(5, 2)
-  gstInclusive   Boolean  @default(false)
-  expressFee             Decimal  @default(40) @db.Decimal(10, 2)
-  dailyDeliverySlotLimit Int      @default(0)
-  dailyExpressSlotLimit  Int      @default(0)
-  planTier       String   @default("STARTER")
-  waQuotaMonthly Int      @default(800)
-  waUsedCurrent  Int      @default(0)
-  lastOrderSeq   Int      @default(0)
-  status         String   @default("ACTIVE") // ACTIVE, TRIAL, SUSPENDED
-  createdAt      DateTime @default(now())
+enum PlanTier {
+  TRIAL
+  STARTER
+  GROWTH
+  PRO
+}
 
-  users             User[]
-  services          Service[]
-  serviceSettings   StoreServiceSetting[]
-  storeServiceRates StoreServiceRate[]
-  mediaAssets       MediaAsset[]
-  customers         Customer[]
-  orders            Order[]
-  whatsappLogs      WhatsAppLog[]
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  EXPIRED
+  SUSPENDED
+}
+
+enum BillingCycle {
+  MONTHLY
+  ANNUAL
+}
+
+enum SubscriptionPaymentStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+model Tenant {
+  id                 String             @id @default(uuid())
+  storeCode          String             @unique
+  name               String
+  phone              String
+  upiVpa             String?
+  address            String?
+  gstEnabled         Boolean            @default(false)
+  gstin              String?
+  gstRate            Decimal            @default(18) @db.Decimal(5, 2)
+  gstInclusive       Boolean            @default(false)
+  expressFee         Decimal            @default(40) @db.Decimal(10, 2)
+  planTier           PlanTier           @default(TRIAL)
+  subscriptionStatus SubscriptionStatus @default(TRIALING)
+  billingCycle       BillingCycle       @default(MONTHLY)
+  trialEndsAt        DateTime?
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  maxStaffCount      Int                @default(1)
+  waQuotaMonthly     Int                @default(150)
+  waUsedCurrent      Int                @default(0)
+  lastOrderSeq       Int                @default(0)
+  status             String             @default("ACTIVE") // ACTIVE, TRIAL, SUSPENDED
+  createdAt          DateTime           @default(now())
+
+  users               User[]
+  services            Service[]
+  serviceSettings     StoreServiceSetting[]
+  storeServiceRates   StoreServiceRate[]
+  customers           Customer[]
+  orders              Order[]
+  whatsappLogs        WhatsAppLog[]
+  subscriptionPayments SubscriptionPayment[]
+}
+
+model SubscriptionPayment {
+  id                String                    @id @default(uuid())
+  tenantId          String
+  planTier          PlanTier
+  billingCycle      BillingCycle
+  baseAmount        Decimal                   @db.Decimal(10, 2)
+  gstAmount         Decimal                   @db.Decimal(10, 2)
+  totalAmount       Decimal                   @db.Decimal(10, 2)
+  paymentProvider   String                    // RAZORPAY, MANUAL_ADMIN
+  providerOrderId   String?                   @unique
+  providerPaymentId String?                   @unique
+  status            SubscriptionPaymentStatus @default(PENDING)
+  periodStart       DateTime
+  periodEnd         DateTime
+  createdByUserId   String?
+  notes             String?
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
 }
 
 model User {

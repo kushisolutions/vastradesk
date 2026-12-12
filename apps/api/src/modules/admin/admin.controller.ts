@@ -30,6 +30,15 @@ const DEFAULT_ZERO_CATALOG = [
   { category: 'Accessories', itemName: 'Sneakers / Shoes', serviceType: 'Shoe Spa', basePrice: 0 },
 ];
 
+const PLAN_CONFIG = {
+  TRIAL: { waQuotaMonthly: 150, maxStaffCount: 1, monthlyPrice: 0, annualPrice: 0 },
+  STARTER: { waQuotaMonthly: 800, maxStaffCount: 1, monthlyPrice: 999, annualPrice: 9990 },
+  GROWTH: { waQuotaMonthly: 2500, maxStaffCount: 5, monthlyPrice: 1499, annualPrice: 14990 },
+  PRO: { waQuotaMonthly: 6000, maxStaffCount: 999, monthlyPrice: 2499, annualPrice: 24990 },
+} as const;
+
+type SupportedPlanTier = keyof typeof PLAN_CONFIG;
+
 let bcryptLib: any = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -49,6 +58,14 @@ function normalizePhone(raw: string): string {
   if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
   if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
   return digits;
+}
+
+function normalizePlanTier(raw?: string): SupportedPlanTier {
+  const upper = String(raw || 'TRIAL').trim().toUpperCase();
+  if (upper === 'STARTER' || upper === 'GROWTH' || upper === 'PRO' || upper === 'TRIAL') {
+    return upper;
+  }
+  return 'TRIAL';
 }
 
 @Controller(['admin', 'api/v1/admin'])
@@ -129,21 +146,31 @@ export class AdminController {
       orderBy: { createdAt: 'desc' },
     });
 
-    return owners.map((o) => ({
-      id: o.id,
-      name: o.name,
-      phone: o.phone,
-      role: o.role,
-      isActive: o.isActive,
-      createdAt: o.createdAt,
-      tenantId: o.tenantId,
-      storeName: o.tenant?.name || 'Store',
-      storeCode: o.tenant?.storeCode || '',
-      upiId: (o.tenant as any)?.upiId || '',
-      waQuotaMonthly: o.tenant?.waQuotaMonthly || 500,
-      ordersCount: o.tenant?._count?.orders || 0,
-      whatsappSentCount: o.tenant?._count?.whatsappLogs || 0,
-    }));
+    return owners.map((o) => {
+      const t: any = o.tenant || {};
+      return {
+        id: o.id,
+        name: o.name,
+        phone: o.phone,
+        role: o.role,
+        isActive: o.isActive,
+        createdAt: o.createdAt,
+        tenantId: o.tenantId,
+        storeName: t.name || 'Store',
+        storeCode: t.storeCode || '',
+        upiId: t.upiId || '',
+        planTier: t.planTier || 'TRIAL',
+        subscriptionStatus: t.subscriptionStatus || 'TRIALING',
+        billingCycle: t.billingCycle || 'MONTHLY',
+        trialEndsAt: t.trialEndsAt || null,
+        currentPeriodStart: t.currentPeriodStart || null,
+        currentPeriodEnd: t.currentPeriodEnd || null,
+        maxStaffCount: t.maxStaffCount ?? 1,
+        waQuotaMonthly: t.waQuotaMonthly ?? 150,
+        ordersCount: t?._count?.orders || 0,
+        whatsappSentCount: t?._count?.whatsappLogs || 0,
+      };
+    });
   }
 
   @Post('tenants')
@@ -158,9 +185,18 @@ export class AdminController {
       ownerPhone?: string;
       ownerPassword?: string;
       upiId?: string;
+      planTier?: string;
+      billingCycle?: 'MONTHLY' | 'ANNUAL';
+      subscriptionStatus?: string;
+      trialEndsAt?: string | null;
+      currentPeriodStart?: string | null;
+      currentPeriodEnd?: string | null;
+      waQuotaMonthly?: number;
+      maxStaffCount?: number;
+      subscriptionNotes?: string;
     },
   ) {
-    this.requireSuperAdmin(req, authHeader);
+    const claims = this.requireSuperAdmin(req, authHeader);
 
     const storeName = (body.storeName || '').trim();
     const ownerName = (body.ownerName || '').trim();
@@ -191,12 +227,52 @@ export class AdminController {
       }
     }
 
+    const planTier = normalizePlanTier(body.planTier);
+    const preset = PLAN_CONFIG[planTier];
+    const billingCycle =
+      String(body.billingCycle || 'MONTHLY').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
+    const isTrial = planTier === 'TRIAL';
+    const now = new Date();
+    const days = isTrial ? 30 : billingCycle === 'ANNUAL' ? 365 : 30;
+    const computedEnd = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+
+    const trialEndsAt = isTrial
+      ? body.trialEndsAt
+        ? new Date(body.trialEndsAt)
+        : computedEnd
+      : null;
+    const currentPeriodStart = !isTrial
+      ? body.currentPeriodStart
+        ? new Date(body.currentPeriodStart)
+        : now
+      : null;
+    const currentPeriodEnd = !isTrial
+      ? body.currentPeriodEnd
+        ? new Date(body.currentPeriodEnd)
+        : computedEnd
+      : null;
+
+    const waQuotaMonthly =
+      body.waQuotaMonthly !== undefined ? Number(body.waQuotaMonthly) : preset.waQuotaMonthly;
+    const maxStaffCount =
+      body.maxStaffCount !== undefined ? Number(body.maxStaffCount) : preset.maxStaffCount;
+
     const tenant = await this.prisma.tenant.create({
       data: {
         name: storeName,
         storeCode,
         phone: ownerPhone,
         ...(body.upiId?.trim() ? { upiId: body.upiId.trim() } : {}),
+        planTier,
+        subscriptionStatus:
+          body.subscriptionStatus || (isTrial ? 'TRIALING' : 'ACTIVE'),
+        billingCycle,
+        trialEndsAt,
+        currentPeriodStart,
+        currentPeriodEnd,
+        maxStaffCount,
+        waQuotaMonthly,
+        status: isTrial ? 'TRIAL' : 'ACTIVE',
         users: {
           create: {
             name: ownerName,
@@ -215,11 +291,151 @@ export class AdminController {
             isActive: true,
           })),
         },
+        ...(!isTrial && currentPeriodStart && currentPeriodEnd
+          ? {
+              subscriptionPayments: {
+                create: {
+                  planTier,
+                  billingCycle,
+                  baseAmount:
+                    billingCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice,
+                  gstAmount: 0,
+                  totalAmount:
+                    billingCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice,
+                  paymentProvider: 'MANUAL_ADMIN',
+                  status: 'PAID',
+                  periodStart: currentPeriodStart,
+                  periodEnd: currentPeriodEnd,
+                  createdByUserId: claims?.sub || claims?.userId || null,
+                  notes: body.subscriptionNotes || 'Provisioned during store onboarding',
+                },
+              },
+            }
+          : {}),
       } as any,
       include: { users: true },
     });
 
     return { tenant, temporaryPassword: ownerPassword };
+  }
+
+  @Patch('tenants/:id/subscription')
+  async updateTenantSubscription(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      planTier?: string;
+      subscriptionStatus?: string;
+      billingCycle?: 'MONTHLY' | 'ANNUAL';
+      trialEndsAt?: string | null;
+      currentPeriodStart?: string | null;
+      currentPeriodEnd?: string | null;
+      extendDays?: number;
+      waQuotaMonthly?: number;
+      maxStaffCount?: number;
+      notes?: string;
+    },
+  ) {
+    const claims = this.requireSuperAdmin(req, authHeader);
+    const existing: any = await this.prisma.tenant.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Store not found.');
+
+    const nextTier = body.planTier
+      ? normalizePlanTier(body.planTier)
+      : normalizePlanTier(existing.planTier);
+    const preset = PLAN_CONFIG[nextTier];
+    const nextCycle =
+      body.billingCycle
+        ? String(body.billingCycle).toUpperCase() === 'ANNUAL'
+          ? 'ANNUAL'
+          : 'MONTHLY'
+        : existing.billingCycle || 'MONTHLY';
+
+    const isTrial = nextTier === 'TRIAL';
+    let nextTrialEndsAt =
+      body.trialEndsAt !== undefined
+        ? body.trialEndsAt
+          ? new Date(body.trialEndsAt)
+          : null
+        : existing.trialEndsAt || null;
+
+    let nextPeriodStart =
+      body.currentPeriodStart !== undefined
+        ? body.currentPeriodStart
+          ? new Date(body.currentPeriodStart)
+          : null
+        : existing.currentPeriodStart || new Date();
+
+    let nextPeriodEnd =
+      body.currentPeriodEnd !== undefined
+        ? body.currentPeriodEnd
+          ? new Date(body.currentPeriodEnd)
+          : null
+        : existing.currentPeriodEnd || null;
+
+    if (body.extendDays && Number(body.extendDays) > 0) {
+      const addMs = Number(body.extendDays) * 24 * 60 * 60 * 1000;
+      if (isTrial) {
+        const baseMs = Math.max(
+          Date.now(),
+          nextTrialEndsAt ? new Date(nextTrialEndsAt).getTime() : 0,
+        );
+        nextTrialEndsAt = new Date(baseMs + addMs);
+      } else {
+        const baseMs = Math.max(
+          Date.now(),
+          nextPeriodEnd ? new Date(nextPeriodEnd).getTime() : 0,
+        );
+        nextPeriodStart = nextPeriodStart || new Date();
+        nextPeriodEnd = new Date(baseMs + addMs);
+      }
+    }
+
+    const updated = await this.prisma.tenant.update({
+      where: { id },
+      data: {
+        planTier: nextTier,
+        subscriptionStatus:
+          body.subscriptionStatus || (isTrial ? 'TRIALING' : 'ACTIVE'),
+        billingCycle: nextCycle,
+        trialEndsAt: nextTrialEndsAt,
+        currentPeriodStart: nextPeriodStart,
+        currentPeriodEnd: nextPeriodEnd,
+        waQuotaMonthly:
+          body.waQuotaMonthly !== undefined
+            ? Number(body.waQuotaMonthly)
+            : preset.waQuotaMonthly,
+        maxStaffCount:
+          body.maxStaffCount !== undefined
+            ? Number(body.maxStaffCount)
+            : preset.maxStaffCount,
+        status: isTrial ? 'TRIAL' : 'ACTIVE',
+      } as any,
+    });
+
+    if (!isTrial && nextPeriodStart && nextPeriodEnd && body.extendDays) {
+      const amount = nextCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice;
+      await (this.prisma as any).subscriptionPayment?.create?.({
+        data: {
+          tenantId: id,
+          planTier: nextTier,
+          billingCycle: nextCycle,
+          baseAmount: amount,
+          gstAmount: 0,
+          totalAmount: amount,
+          paymentProvider: 'MANUAL_ADMIN',
+          status: 'PAID',
+          periodStart: nextPeriodStart,
+          periodEnd: nextPeriodEnd,
+          createdByUserId: claims?.sub || claims?.userId || null,
+          notes: body.notes || `Extended by ${body.extendDays} days by Super Admin`,
+        },
+      }).catch(() => null);
+    }
+
+    return updated;
   }
 
   @Patch('tenants/:id')

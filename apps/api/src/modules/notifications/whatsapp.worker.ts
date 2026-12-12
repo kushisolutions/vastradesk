@@ -81,134 +81,109 @@ export class WhatsAppWorker implements OnModuleInit {
     });
   }
 
-  private formatPaymentMode(raw?: string | null): string {
-    const up = String(raw || '').trim().toUpperCase();
-    if (!up) return '';
-    if (up === 'UPI') return 'UPI';
-    if (up === 'CASH') return 'Cash';
-    return up;
-  }
-
   private buildOrderDetails(order: any) {
-    const publicBase = (process.env.APP_PUBLIC_URL || 'http://localhost:5173')
-      .trim()
-      .replace(/\/$/, '');
-    const trackUrl = `${publicBase}/track/${order.publicToken}`;
-
-    const items = Array.isArray(order.items) ? order.items : [];
-    const totalPieces = items.reduce(
-      (sum: number, item: any) => sum + Number(item.quantity || 1),
-      0,
-    );
-
-    const itemDescriptions: string[] = [];
+    const items = Array.isArray(order?.items) ? order.items : [];
+    let totalPieces = 0;
+    const itemParts: string[] = [];
     const noteParts: string[] = [];
-    const photoUrls: string[] = [];
-    const seenNotes = new Set<string>();
-    const seenPhotos = new Set<string>();
-
-    const addNote = (rawNote?: string | null) => {
-      const clean = String(rawNote || '').trim();
-      if (!clean) return;
-      const key = clean.toLowerCase();
-      if (!seenNotes.has(key)) {
-        seenNotes.add(key);
-        noteParts.push(clean);
-      }
-    };
-
-    const addPhoto = (rawUrl?: string | null) => {
-      const clean = String(rawUrl || '').trim();
-      if (!clean || clean.startsWith('data:')) return;
-      if (!seenPhotos.has(clean)) {
-        seenPhotos.add(clean);
-        photoUrls.push(clean);
-      }
-    };
 
     for (const item of items) {
-      const garmentName = String(
-        item?.service?.itemName || item?.service?.name || 'Garment',
-      ).replace(/^\[ARCHIVED\]\s*/, '');
-      const serviceName = String(item?.service?.serviceType || '').trim();
-      const qty = Number(item?.quantity || 1);
-      itemDescriptions.push(
-        `${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
+      const qty = Math.max(1, Number(item?.quantity || 1));
+      totalPieces += qty;
+
+      const rawNotes = String(item?.itemNotes || '').trim();
+      const noteSegments = rawNotes
+        ? rawNotes.split(' — ').map((s) => s.trim()).filter(Boolean)
+        : [];
+      const firstSegment = noteSegments[0] || '';
+      const garmentLabel =
+        item?.service?.itemName ||
+        (firstSegment && !firstSegment.includes('·') ? firstSegment : '') ||
+        firstSegment ||
+        'Garment';
+      const svcLabel = item?.service?.serviceType || '';
+
+      itemParts.push(
+        svcLabel && !garmentLabel.includes(svcLabel)
+          ? `${qty}x ${garmentLabel} (${svcLabel})`
+          : `${qty}x ${garmentLabel}`,
       );
 
-      const rawItemNotes = String(item?.itemNotes || '').trim();
-      if (rawItemNotes.includes('—')) {
-        const customNote = rawItemNotes.split('—').slice(1).join('—').trim();
-        addNote(customNote);
-      } else if (rawItemNotes && !rawItemNotes.includes('·')) {
-        addNote(rawItemNotes);
+      if (noteSegments.length > 1) {
+        noteParts.push(noteSegments.slice(1).join(' · '));
+      } else if (rawNotes && !rawNotes.includes('·')) {
+        noteParts.push(rawNotes);
       }
-
-      addPhoto(item?.damagePhotoUrl);
     }
 
-    const garmentPhotos = Array.isArray(order?.garmentPhotos) ? order.garmentPhotos : [];
-    for (const p of garmentPhotos) {
-      addNote(p?.note);
-      addPhoto(p?.url);
-    }
-
-    const itemListTextRaw = `${itemDescriptions.slice(0, 4).join(', ')}${
-      itemDescriptions.length > 4 ? `, +${itemDescriptions.length - 4} more` : ''
-    }`;
-    const itemListText =
-      itemListTextRaw.length > 160
-        ? `${itemListTextRaw.slice(0, 157)}...`
-        : itemListTextRaw;
-
-    const totalAmount = Number(order.totalAmount || 0);
-    const paidAmount = Number(order.paidAmount || 0);
+    const totalAmount = Number(order?.totalAmount ?? 0);
+    const paidAmount = Number(order?.paidAmount ?? 0);
     const balanceDue = Math.max(0, Number((totalAmount - paidAmount).toFixed(2)));
-    const modeLabel = this.formatPaymentMode(order.paymentMode);
+    const modeLabel = String(order?.paymentMode || '').trim().toUpperCase();
 
-    let paymentSummary: string;
-    if (paidAmount >= totalAmount && totalAmount > 0) {
-      paymentSummary = `Total ₹${totalAmount} (Paid in Full${modeLabel ? ` · ${modeLabel}` : ''})`;
-    } else if (paidAmount > 0) {
-      paymentSummary = `Total ₹${totalAmount} (Advance: ₹${paidAmount}${
-        modeLabel ? ` ${modeLabel}` : ''
-      } | Due: ₹${balanceDue})`;
-    } else {
-      paymentSummary = `Total ₹${totalAmount} (Advance: ₹0 | Due: ₹${balanceDue})`;
-    }
+    const paymentSummary =
+      paidAmount >= totalAmount && totalAmount > 0
+        ? `Total ₹${totalAmount} (Paid${modeLabel ? ` via ${modeLabel}` : ''})`
+        : paidAmount > 0
+          ? `Total ₹${totalAmount} · Advance ₹${paidAmount}${
+              modeLabel ? ` (${modeLabel})` : ''
+            } · Due ₹${balanceDue}`
+          : `Total ₹${totalAmount} · Due ₹${balanceDue}`;
 
-    const isExpress =
-      Boolean(order.expressDelivery) || Number(order.expressFee || 0) > 0;
-    const deliveryDateStr = this.formatDate(order.expectedDeliveryAt);
-    const deliveryLabel = isExpress
-      ? `${deliveryDateStr} (Express Priority)`
+    const deliveryDateStr = this.formatDate(order?.expectedDeliveryAt);
+    const hasExpress = Number(order?.expressFee || 0) > 0;
+    const deliveryLabel = hasExpress
+      ? `${deliveryDateStr} (Express)`
       : deliveryDateStr;
 
+    const baseUrl = String(
+      process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL || 'https://vastradesk.co.in',
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const trackUrl = order?.publicToken ? `${baseUrl}/track/${order.publicToken}` : baseUrl;
+
     const hasNotes = noteParts.length > 0;
-    const notesSummary = hasNotes ? noteParts.join(', ') : 'None';
-    const hasPhotos = photoUrls.length > 0;
-    const photoLinksText = hasPhotos ? photoUrls.slice(0, 3).join(', ') : '';
-    const linksText = hasPhotos
-      ? `Receipt: ${trackUrl} | Photos: ${photoLinksText}`
-      : `Receipt: ${trackUrl}`;
+    const notesSummary = hasNotes ? Array.from(new Set(noteParts)).join('; ') : 'None';
 
     return {
-      trackUrl,
-      totalPieces,
-      itemListText,
+      totalPieces: Math.max(totalPieces, items.length || 1),
+      itemListText: itemParts.length > 0 ? itemParts.join(', ') : 'Garments',
+      notesSummary,
+      hasNotes,
       paymentSummary,
       deliveryDateStr,
       deliveryLabel,
-      notesSummary,
-      hasNotes,
-      photoLinksText,
-      hasPhotos,
-      linksText,
+      trackUrl,
+      linksText: `Track: ${trackUrl}`,
       totalAmount,
       paidAmount,
       balanceDue,
       modeLabel,
     };
+  }
+
+  private isTenantSubscriptionActive(tenant: any): boolean {
+    if (!tenant) return false;
+    const nowMs = Date.now();
+    const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
+    const subStatus = String(
+      tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+    ).toUpperCase();
+
+    if (subStatus === 'EXPIRED' || subStatus === 'SUSPENDED') return false;
+
+    if ((tier === 'TRIAL' || subStatus === 'TRIALING') && tenant.trialEndsAt) {
+      const trialEndMs = new Date(tenant.trialEndsAt).getTime();
+      if (!Number.isNaN(trialEndMs) && nowMs > trialEndMs) return false;
+    }
+
+    if (subStatus === 'ACTIVE' && tenant.currentPeriodEnd) {
+      const periodEndMs = new Date(tenant.currentPeriodEnd).getTime();
+      if (!Number.isNaN(periodEndMs) && nowMs > periodEndMs) return false;
+    }
+
+    return true;
   }
 
   private async postTemplateMessage(params: {
@@ -275,6 +250,27 @@ export class WhatsAppWorker implements OnModuleInit {
       return { sent: false, status: 'SKIPPED_MISSING_ENTITY' };
     }
 
+    if (!this.isTenantSubscriptionActive(tenant)) {
+      this.logger.warn(
+        `Skipping WhatsApp for ${order.orderNumber}: store ${tenant.storeCode} subscription is inactive/expired`,
+      );
+      await this.prisma.whatsAppLog.create({
+        data: {
+          tenantId,
+          orderId: order.id,
+          customerPhone: this.normalizeIndianPhone(order.customer.phone) || order.customer.phone,
+          templateName: event.toLowerCase(),
+          status: 'SKIPPED_SUBSCRIPTION_EXPIRED',
+          errorMessage: 'Store trial or subscription period expired',
+        } as any,
+      });
+      return {
+        sent: false,
+        status: 'SKIPPED_SUBSCRIPTION_EXPIRED',
+        errorMessage: 'Store trial or subscription period expired',
+      };
+    }
+
     const toPhone = this.normalizeIndianPhone(order.customer.phone);
     if (toPhone.length < 12) {
       this.logger.warn(`Skipping WhatsApp for invalid phone "${order.customer.phone}"`);
@@ -294,9 +290,10 @@ export class WhatsAppWorker implements OnModuleInit {
       },
     });
 
-    if (sentThisMonth >= tenant.waQuotaMonthly) {
+    const quotaLimit = Number((tenant as any).waQuotaMonthly ?? 150);
+    if (sentThisMonth >= quotaLimit) {
       this.logger.warn(
-        `Store ${tenant.storeCode} reached monthly WhatsApp quota (${tenant.waQuotaMonthly})`,
+        `Store ${tenant.storeCode} reached monthly WhatsApp quota (${quotaLimit})`,
       );
       await this.prisma.whatsAppLog.create({
         data: {
@@ -305,13 +302,13 @@ export class WhatsAppWorker implements OnModuleInit {
           customerPhone: toPhone,
           templateName: event.toLowerCase(),
           status: 'SKIPPED_QUOTA',
-          errorMessage: `Monthly quota (${tenant.waQuotaMonthly}) reached`,
+          errorMessage: `Monthly quota (${quotaLimit}) reached`,
         } as any,
       });
       return {
         sent: false,
         status: 'SKIPPED_QUOTA',
-        errorMessage: `Monthly quota (${tenant.waQuotaMonthly}) reached`,
+        errorMessage: `Monthly quota (${quotaLimit}) reached`,
       };
     }
 
@@ -473,7 +470,9 @@ export class WhatsAppWorker implements OnModuleInit {
 
           const amountAndAdvance =
             details.paidAmount >= details.totalAmount && details.totalAmount > 0
-              ? `${details.totalAmount} (Paid in Full${details.modeLabel ? ` · ${details.modeLabel}` : ''})`
+              ? `${details.totalAmount} (Paid in Full${
+                  details.modeLabel ? ` · ${details.modeLabel}` : ''
+                })`
               : details.paidAmount > 0
                 ? `${details.totalAmount} (Advance: ₹${details.paidAmount}${
                     details.modeLabel ? ` ${details.modeLabel}` : ''
@@ -589,16 +588,24 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     const providerMessageId = result.data?.messages?.[0]?.id || null;
-    await this.prisma.whatsAppLog.create({
-      data: {
-        tenantId,
-        orderId: order.id,
-        customerPhone: toPhone,
-        templateName,
-        status: 'SENT',
-        providerMessageId,
-      } as any,
-    });
+    await Promise.all([
+      this.prisma.whatsAppLog.create({
+        data: {
+          tenantId,
+          orderId: order.id,
+          customerPhone: toPhone,
+          templateName,
+          status: 'SENT',
+          providerMessageId,
+        } as any,
+      }),
+      this.prisma.tenant
+        .update({
+          where: { id: tenantId },
+          data: { waUsedCurrent: { increment: 1 } } as any,
+        })
+        .catch(() => null),
+    ]);
 
     this.logger.log(
       `WhatsApp [${templateName}] sent to ${toPhone} for ${order.orderNumber} (wamid: ${providerMessageId})`,

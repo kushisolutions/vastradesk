@@ -140,9 +140,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           <div onKeyDown={handleKeyDown} className="space-y-4">
             <div>
           
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Enter your registered mobile number or username to continue.
-              </p>
             </div>
 
             {error && (

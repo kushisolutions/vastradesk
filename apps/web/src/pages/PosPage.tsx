@@ -29,6 +29,7 @@ import {
   ExternalLink,
   ArrowRight,
   ReceiptText,
+  Lock,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -344,6 +345,9 @@ export const PosPage: React.FC<PosPageProps> = ({
     };
   }, [orderSlip]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const normalizedPlanTier = String(tenant?.planTier || 'TRIAL').toUpperCase();
+  const canAttachConditionPhotos = normalizedPlanTier !== 'STARTER';
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -696,7 +700,9 @@ export const PosPage: React.FC<PosPageProps> = ({
           unitPrice: mappedRate.basePrice,
           quantity: effectiveQty,
           ...(itemNoteDraft.trim() ? { note: itemNoteDraft.trim() } : {}),
-          ...(itemPhotoDraft.trim() ? { photoUrl: itemPhotoDraft.trim() } : {}),
+          ...(canAttachConditionPhotos && itemPhotoDraft.trim()
+            ? { photoUrl: itemPhotoDraft.trim() }
+            : {}),
         },
       ];
     });
@@ -782,8 +788,8 @@ export const PosPage: React.FC<PosPageProps> = ({
 
   const applyNoteToLastItem = () => {
     const cleanNote = itemNoteDraft.trim();
-    const cleanPhoto = itemPhotoDraft.trim();
-    if (!cleanNote && !cleanPhoto && orderPhotos.length === 0) {
+    const cleanPhoto = canAttachConditionPhotos ? itemPhotoDraft.trim() : '';
+    if (!cleanNote && !cleanPhoto) {
       setShowNoteDrawer(false);
       return;
     }
@@ -807,7 +813,11 @@ export const PosPage: React.FC<PosPageProps> = ({
       return updated;
     });
     setShowNoteDrawer(false);
-    showToast('Note / photo attached to bill.');
+    showToast(
+      cleanPhoto
+        ? 'Note & photo attached to last bill item.'
+        : 'Note attached to last bill item.',
+    );
   };
 
   const expressFeeUnit = Math.max(0, Number(tenant?.expressFee ?? 40));
@@ -1005,7 +1015,9 @@ export const PosPage: React.FC<PosPageProps> = ({
           ]
             .filter(Boolean)
             .join(' — '),
-          ...(item.photoUrl ? { damagePhotoUrl: item.photoUrl } : {}),
+          ...(canAttachConditionPhotos && item.photoUrl
+            ? { damagePhotoUrl: item.photoUrl }
+            : {}),
         })),
       };
 
@@ -1733,7 +1745,11 @@ export const PosPage: React.FC<PosPageProps> = ({
               >
                 <span className="inline-flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-slate-400" />
-                  <span>+ Add Note / Photo Proof</span>
+                  <span>
+                    {canAttachConditionPhotos
+                      ? '+ Add Note / Photo Proof'
+                      : '+ Add Garment Note'}
+                  </span>
                 </span>
                 <span className="text-slate-400">{showNoteDrawer ? '▲' : '▼'}</span>
               </button>
@@ -1747,72 +1763,39 @@ export const PosPage: React.FC<PosPageProps> = ({
                     placeholder="Stain mark, missing button, torn sleeve, starch..."
                     className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
                   />
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-[#4338CA] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
-                      {uploadingPhoto ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Camera className="w-3.5 h-3.5" />
-                      )}
-                      <span>{uploadingPhoto ? 'Uploading...' : 'Upload / Camera Photo'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        capture="environment"
-                        disabled={uploadingPhoto}
-                        onChange={(e) => {
-                          void handleUploadPhotoFiles(e.target.files);
-                          e.target.value = '';
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-
-                    <button
-                      type="button"
-                      onClick={applyNoteToLastItem}
-                      className="ml-auto px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
-                    >
-                      Attach
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="url"
-                      value={itemPhotoDraft}
-                      onChange={(e) => setItemPhotoDraft(e.target.value)}
-                      placeholder="Or paste photo URL (optional)"
-                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
-                    />
-                  </div>
-
-                  {orderPhotos.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {orderPhotos.map((p, idx) => (
-                        <div
-                          key={idx}
-                          className="relative group rounded-xl border border-slate-200 bg-white p-1 flex items-center gap-1.5"
-                        >
-                          <img
-                            src={p.url}
-                            alt={p.note || `Proof ${idx + 1}`}
-                            className="w-10 h-10 rounded-lg object-cover"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOrderPhotos((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            aria-label="Remove photo"
-                            className="p-0.5 rounded-full bg-rose-50 text-rose-600 hover:bg-rose-100"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
+                  {canAttachConditionPhotos ? (
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <Camera className="w-3.5 h-3.5 text-slate-400 left-2.5 top-1/2 -translate-y-1/2 absolute" />
+                        <input
+                          type="url"
+                          value={itemPhotoDraft}
+                          onChange={(e) => setItemPhotoDraft(e.target.value)}
+                          placeholder="Photo URL (optional)"
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={applyNoteToLastItem}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                      >
+                        Attach
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-800 font-semibold">
+                        <Lock className="w-3 h-3 text-amber-600 shrink-0" />
+                        <span>Photo proof available on Growth &amp; Pro</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={applyNoteToLastItem}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                      >
+                        Attach Note
+                      </button>
                     </div>
                   )}
                 </div>
