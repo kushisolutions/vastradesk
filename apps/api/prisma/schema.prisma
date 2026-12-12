@@ -40,6 +40,8 @@ enum SubscriptionStatus {
   PAST_DUE
   EXPIRED
   SUSPENDED
+  HALTED
+  CANCELLED
 }
 
 enum BillingCycle {
@@ -111,6 +113,21 @@ model SubscriptionPayment {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, createdAt])
+}
+
+model WebhookEvent {
+  id          String   @id @default(uuid())
+  eventId     String   @unique
+  eventType   String
+  provider    String   @default("RAZORPAY")
+  tenantId    String?
+  entityId    String?
+  payload     Json?
+  processedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([eventType, createdAt])
 }
 
 model User {

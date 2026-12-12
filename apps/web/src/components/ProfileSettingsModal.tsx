@@ -134,7 +134,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const currentSubStatus = String(
     tenant?.subscriptionStatus || (currentTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
   ).toUpperCase();
-  const maxStaffCount = Number(tenant?.maxStaffCount ?? (currentTier === 'PRO' ? 999 : currentTier === 'GROWTH' ? 5 : 1));
+  const maxStaffCount = Number(
+    tenant?.maxStaffCount ?? (currentTier === 'PRO' ? 999 : currentTier === 'GROWTH' ? 5 : 1),
+  );
   const activeStaffCount = staffList.filter((m) => m.isActive !== false).length;
   const staffCapReached =
     currentTier !== 'PRO' && maxStaffCount < 999 && activeStaffCount >= maxStaffCount;
@@ -325,7 +327,15 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setInitiatingCheckout(true);
     setStatusMessage(null);
     setErrorMessage(null);
+
     try {
+      const RazorpayCtor = (window as any).Razorpay;
+      if (typeof RazorpayCtor !== 'function') {
+        throw new Error(
+          'Razorpay Checkout script did not load. Ensure https://checkout.razorpay.com/v1/checkout.js is included.',
+        );
+      }
+
       const orderRes = await apiFetch('/api/v1/billing/create-order', {
         method: 'POST',
         body: JSON.stringify({
@@ -333,19 +343,82 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           billingCycle: selectedCycle,
         }),
       });
-      if (orderRes?.tenant) {
-        onUpdated?.(user, { ...tenant, ...orderRes.tenant });
+
+      const key =
+        (import.meta as any).env?.VITE_RAZORPAY_KEY_ID ||
+        orderRes?.key_id ||
+        '';
+      if (!key) {
+        throw new Error('Missing VITE_RAZORPAY_KEY_ID in frontend environment.');
       }
-      const okMsg =
-        orderRes?.message ||
-        `${selectedPlanTier} (${selectedCycle.toLowerCase()}) subscription order created.`;
-      setStatusMessage(okMsg);
-      toast.success('Subscription Checkout', okMsg);
+
+      const rzp = new RazorpayCtor({
+        key,
+        amount: orderRes.amount,
+        currency: orderRes.currency || 'INR',
+        name: 'VastraDesk',
+        description: `${selectedPlanTier} (${selectedCycle === 'ANNUAL' ? 'Annual' : 'Monthly'}) Subscription`,
+        order_id: orderRes.order_id,
+        prefill: {
+          name: fullName || user?.name || '',
+          contact: phone || user?.phone || '',
+        },
+        theme: { color: '#4F46E5' },
+        handler: async (response: {
+          razorpay_payment_id: string;
+          razorpay_order_id: string;
+          razorpay_signature: string;
+        }) => {
+          try {
+            const verifyRes = await apiFetch('/api/v1/billing/verify-payment', {
+              method: 'POST',
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+                planTier: selectedPlanTier,
+                billingCycle: selectedCycle,
+              }),
+            });
+
+            if (verifyRes?.tenant) {
+              onUpdated?.(user, { ...tenant, ...verifyRes.tenant });
+            }
+            const okMsg = `Payment verified! Plan upgraded to ${selectedPlanTier} (${selectedCycle.toLowerCase()}).`;
+            setStatusMessage(okMsg);
+            toast.success('Subscription Active', okMsg);
+          } catch (err: any) {
+            const msg = err?.message || 'Payment verification failed.';
+            setErrorMessage(msg);
+            toast.error('Verification Failed', msg);
+          } finally {
+            setInitiatingCheckout(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setInitiatingCheckout(false);
+            setErrorMessage('Payment was cancelled before completion.');
+            toast.error('Payment Cancelled', 'Checkout window closed.');
+          },
+        },
+      });
+
+      rzp.on('payment.failed', (failedEvent: any) => {
+        setInitiatingCheckout(false);
+        const msg =
+          failedEvent?.error?.description ||
+          failedEvent?.error?.reason ||
+          'Razorpay payment failed. Please try again.';
+        setErrorMessage(msg);
+        toast.error('Payment Failed', msg);
+      });
+
+      rzp.open();
     } catch (err: any) {
       const msg = err?.message || 'Could not initiate subscription payment.';
       setErrorMessage(msg);
       toast.error('Billing Error', msg);
-    } finally {
       setInitiatingCheckout(false);
     }
   };
@@ -617,7 +690,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   Plan Staff Allocation ({currentTier})
                 </span>
                 <span className="font-extrabold text-[#4338CA] tabular-nums">
-                  {activeStaffCount} / {currentTier === 'PRO' || maxStaffCount >= 999 ? 'Unlimited' : maxStaffCount} active staff
+                  {activeStaffCount} /{' '}
+                  {currentTier === 'PRO' || maxStaffCount >= 999 ? 'Unlimited' : maxStaffCount} active
+                  staff
                 </span>
               </div>
 
@@ -778,11 +853,15 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div>
                   <p className="font-bold text-slate-900">
-                    Current Plan: <span className="text-[#4F46E5]">{currentTier}</span> ({currentSubStatus})
+                    Current Plan: <span className="text-[#4F46E5]">{currentTier}</span> (
+                    {currentSubStatus})
                   </p>
                   <p className="text-slate-500 mt-0.5">
-                    WhatsApp Quota: {Number(tenant?.waUsedCurrent ?? 0)} / {Number(tenant?.waQuotaMonthly ?? 150)}
-                    {activeExpiry ? ` · Valid until ${new Date(activeExpiry).toLocaleDateString('en-IN')}` : ''}
+                    WhatsApp Quota: {Number(tenant?.waUsedCurrent ?? 0)} /{' '}
+                    {Number(tenant?.waQuotaMonthly ?? 150)}
+                    {activeExpiry
+                      ? ` · Valid until ${new Date(activeExpiry).toLocaleDateString('en-IN')}`
+                      : ''}
                   </p>
                 </div>
 
