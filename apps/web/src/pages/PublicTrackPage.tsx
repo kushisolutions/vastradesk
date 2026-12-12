@@ -12,6 +12,9 @@ import {
 import { apiFetch } from '../lib/apiClient';
 import { OrderStepper } from '../components/OrderStepper';
 import { UpiQrCode } from '../components/UpiQrCode';
+import { GarmentIcon } from '../components/GarmentIcon';
+import { LanguageSwitch, pickLabel, useLanguage } from '../lib/useLanguage';
+import { tr } from '../lib/i18n';
 
 interface PublicTrackPageProps {
   token?: string;
@@ -31,6 +34,7 @@ function extractItemCustomNote(rawNotes?: string | null): string {
 }
 
 export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavigate }) => {
+  const { lang, setLang } = useLanguage();
   const resolvedToken =
     token || window.location.pathname.replace(/^\/track\//, '').split('/')[0];
 
@@ -136,22 +140,25 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-indigo-600"
             >
               <ArrowLeft className="w-4 h-4" />
-              Back to Store Dashboard
+              {tr('Back to Store Dashboard', lang)}
             </a>
           ) : (
             <span className="text-xs font-medium text-slate-400">
-              Official Digital Receipt
+              {tr('Official Digital Receipt', lang)}
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shadow-sm"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Print / Save PDF
-          </button>
+          <div className="flex items-center gap-2">
+            <LanguageSwitch lang={lang} onChange={setLang} compact />
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {tr('Print / Save PDF', lang)}
+            </button>
+          </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 sm:p-7 shadow-sm space-y-6">
@@ -167,7 +174,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                   {tenant.name}
                 </h1>
                 <p className="text-xs text-slate-500">
-                  Customer Digital Receipt
+                  {tr('Customer Digital Receipt', lang)}
                   {tenant.gstEnabled && tenant.gstin ? ` · GSTIN: ${tenant.gstin}` : ''}
                 </p>
               </div>
@@ -178,7 +185,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                 {isExpressOrder && (
                   <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1">
                     <Zap className="w-3 h-3" />
-                    Express Delivery
+                    {tr('Express Delivery', lang)}
                   </span>
                 )}
                 <p className="text-base font-semibold text-indigo-600 dark:text-indigo-400">
@@ -186,7 +193,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                 </p>
               </div>
               <p className="text-xs text-slate-500">
-                Expected Date of Delivery:{' '}
+                {tr('Expected Date of Delivery:', lang)}{' '}
                 <strong className="font-medium text-slate-700 dark:text-slate-300">
                   {new Date(order.expectedDeliveryAt).toLocaleDateString('en-IN')}
                 </strong>
@@ -200,7 +207,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
 
           <div className="space-y-3">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Garments for {customer.name}
+              {tr('Garments for', lang)} {customer.name}
             </p>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -210,6 +217,12 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                   item.service?.name ||
                   'Garment'
                 ).replace(/^\[ARCHIVED\]\s*/, '');
+                const displayGarment = pickLabel(garmentName, item.service?.nameTe, lang);
+                const displayService = pickLabel(
+                  item.service?.serviceType || item.service?.category,
+                  item.service?.serviceTypeTe,
+                  lang,
+                );
                 const lineAmount =
                   Number(item.lineTotal || 0) > 0
                     ? Number(item.lineTotal)
@@ -217,18 +230,21 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                 const customNote = extractItemCustomNote(item.itemNotes);
                 return (
                   <div key={item.id} className="py-3 flex items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-slate-900 dark:text-white tabular-nums">
-                        {item.quantity} × {garmentName}
-                      </p>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {item.service?.serviceType || item.service?.category} · ₹{item.unitPrice} per item
-                      </p>
-                      {customNote && (
-                        <p className="inline-block px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-medium text-amber-800 dark:text-amber-300">
-                          Note: {customNote}
+                    <div className="flex items-start gap-3">
+                      <GarmentIcon name={garmentName} imageUrl={item.service?.imageUrl} size="sm" />
+                      <div className="space-y-1">
+                        <p className="text-sm font-medium text-slate-900 dark:text-white tabular-nums">
+                          {item.quantity} × {displayGarment}
                         </p>
-                      )}
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {displayService} · ₹{item.unitPrice} per item
+                        </p>
+                        {customNote && (
+                          <p className="inline-block px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                            Note: {customNote}
+                          </p>
+                        )}
+                      </div>
                     </div>
                     <p className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">
                       ₹{lineAmount}
@@ -263,7 +279,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                         {photo.note || `Garment Photo #${idx + 1}`}
                       </p>
                       <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                        <span>View Photo</span>
+                        <span>{tr('View Photo', lang)}</span>
                         <ExternalLink className="w-3 h-3" />
                       </span>
                       <p className="text-[10px] text-slate-400 truncate hidden print:block">
@@ -279,7 +295,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 space-y-2 text-sm tabular-nums">
             {isExpressOrder && (
               <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                <span>Express Delivery Fee</span>
+                <span>{tr('Express Delivery', lang)} Fee</span>
                 <span className="font-medium text-amber-600">+₹{expressFee}</span>
               </div>
             )}
@@ -290,26 +306,26 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
               </div>
             )}
             <div className="flex justify-between text-slate-600 dark:text-slate-300">
-              <span>Total Bill</span>
+              <span>{tr('Total Bill', lang)}</span>
               <span className="font-semibold text-slate-900 dark:text-white">
                 ₹{order.totalAmount}
               </span>
             </div>
             <div className="flex justify-between text-slate-600 dark:text-slate-300">
               <span>
-                Advance / Paid
+                {tr('Advance / Paid', lang)}
                 {paymentModeLabel ? ` (${paymentModeLabel})` : ''}
               </span>
               <span className="font-semibold text-emerald-600">₹{order.paidAmount}</span>
             </div>
             <div className="flex justify-between text-slate-600 dark:text-slate-300">
-              <span>Payment Mode</span>
+              <span>{tr('Payment Mode', lang)}</span>
               <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {paymentModeLabel || (Number(order.paidAmount || 0) > 0 ? 'CASH / UPI' : 'Unpaid (Pay on Pickup)')}
+                {paymentModeLabel || (Number(order.paidAmount || 0) > 0 ? 'CASH / UPI' : tr('Unpaid (Pay on Pickup)', lang))}
               </span>
             </div>
             <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex justify-between text-base font-semibold">
-              <span className="text-slate-900 dark:text-white">Balance Due</span>
+              <span className="text-slate-900 dark:text-white">{tr('Balance Due', lang)}</span>
               <span className={dueAmount > 0 ? 'text-amber-600' : 'text-emerald-600'}>
                 ₹{dueAmount}
               </span>

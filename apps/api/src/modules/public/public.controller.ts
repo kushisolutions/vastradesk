@@ -1,15 +1,137 @@
 import {
   Controller,
   Get,
+  Post,
   Param,
+  Body,
   Res,
+  Inject,
+  Optional,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { EVENT_BUS } from '../../common/events/event-bus.interface';
+import { WhatsAppWorker, OrderWaEvent } from '../notifications/whatsapp.worker';
+
+function toIstDateKey(value: Date | string): string {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  }
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function getIstDayBounds(dateKey: string): { start: Date; end: Date } {
+  return {
+    start: new Date(`${dateKey}T00:00:00.000+05:30`),
+    end: new Date(`${dateKey}T23:59:59.999+05:30`),
+  };
+}
+
+function addDaysToDateKey(baseKey: string, days: number): string {
+  const dt = new Date(`${baseKey}T12:00:00.000+05:30`);
+  dt.setDate(dt.getDate() + days);
+  return toIstDateKey(dt);
+}
+
+function normalizeIndianMobile(raw: string): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
 
 @Controller('api/v1/public')
 export class PublicController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly whatsAppWorker?: WhatsAppWorker,
+    @Optional() @Inject(EVENT_BUS) private readonly eventBus?: any,
+  ) {}
+
+  private async dispatchOrderWhatsApp(
+    tenantId: string,
+    orderId: string,
+    event: OrderWaEvent,
+  ): Promise<void> {
+    if (this.whatsAppWorker) {
+      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event);
+      return;
+    }
+    if (this.eventBus && typeof this.eventBus.publish === 'function') {
+      await this.eventBus.publish(event, { tenantId, orderId });
+    }
+  }
+
+  private async buildDeliverySlots(tenant: any, days = 14) {
+    const totalDays = Math.min(31, Math.max(1, days));
+    const startKey = toIstDateKey(new Date());
+    const endKey = addDaysToDateKey(startKey, totalDays - 1);
+    const { start } = getIstDayBounds(startKey);
+    const { end } = getIstDayBounds(endKey);
+
+    const existingOrders = await this.prisma.order.findMany({
+      where: {
+        tenantId: tenant.id,
+        status: { not: 'CANCELLED' } as any,
+        expectedDeliveryAt: {
+          gte: start,
+          lte: end,
+        },
+      },
+      select: {
+        expectedDeliveryAt: true,
+        expressDelivery: true,
+        expressFee: true,
+      } as any,
+    });
+
+    const totalLimit = Math.max(0, Number(tenant.dailyDeliverySlotLimit || 0));
+    const expressLimit = Math.max(0, Number(tenant.dailyExpressSlotLimit || 0));
+    const countsByDate = new Map<string, { total: number; express: number }>();
+
+    for (const ord of existingOrders as any[]) {
+      const key = toIstDateKey(ord.expectedDeliveryAt);
+      const curr = countsByDate.get(key) || { total: 0, express: 0 };
+      curr.total += 1;
+      if (Boolean(ord.expressDelivery) || Number(ord.expressFee || 0) > 0) {
+        curr.express += 1;
+      }
+      countsByDate.set(key, curr);
+    }
+
+    const slots = [];
+    for (let i = 0; i < totalDays; i++) {
+      const dateKey = addDaysToDateKey(startKey, i);
+      const bucket = countsByDate.get(dateKey) || { total: 0, express: 0 };
+      const totalRemaining = totalLimit > 0 ? Math.max(0, totalLimit - bucket.total) : null;
+      const expressRemaining =
+        expressLimit > 0 ? Math.max(0, expressLimit - bucket.express) : null;
+      const isFull = totalLimit > 0 && bucket.total >= totalLimit;
+      const isExpressFull =
+        isFull || (expressLimit > 0 && bucket.express >= expressLimit);
+
+      slots.push({
+        date: dateKey,
+        totalBooked: bucket.total,
+        expressBooked: bucket.express,
+        totalLimit,
+        expressLimit,
+        totalRemaining,
+        expressRemaining,
+        isFull,
+        isExpressFull,
+      });
+    }
+
+    return {
+      totalLimit,
+      expressLimit,
+      slots,
+    };
+  }
 
   @Get('media/:id')
   async getMedia(@Param('id') id: string, @Res() res: any) {
@@ -23,6 +145,423 @@ export class PublicController {
     res.setHeader('Content-Type', asset.mimeType || 'image/jpeg');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.send(Buffer.from(asset.data));
+  }
+
+  @Get('stores')
+  async listPublicStores() {
+    const tenants = await this.prisma.tenant.findMany({
+      where: { status: { not: 'SUSPENDED' } },
+      orderBy: { name: 'asc' },
+      select: {
+        id: true,
+        name: true,
+        storeCode: true,
+        phone: true,
+        address: true,
+        expressFee: true,
+        gstEnabled: true,
+        gstRate: true,
+        gstInclusive: true,
+      },
+    });
+
+    return tenants.map((t) => ({
+      id: t.id,
+      name: t.name,
+      storeCode: t.storeCode,
+      phone: t.phone || '',
+      address: t.address || '',
+      expressFee: Number(t.expressFee ?? 40),
+      gstEnabled: Boolean(t.gstEnabled),
+      gstRate: Number(t.gstRate ?? 18),
+      gstInclusive: Boolean(t.gstInclusive),
+    }));
+  }
+
+  @Get('stores/:storeCode/catalog')
+  async getStorePublicCatalog(@Param('storeCode') storeCode: string) {
+    const tenant = await this.prisma.tenant.findFirst({
+      where: {
+        storeCode: { equals: storeCode.trim(), mode: 'insensitive' },
+        status: { not: 'SUSPENDED' },
+      },
+    });
+
+    if (!tenant) {
+      throw new NotFoundException(`Store "${storeCode}" was not found or is inactive.`);
+    }
+
+    const garmentSettingDelegate = (this.prisma as any).storeGarmentSetting;
+
+    const [categories, services, serviceSettings, garmentTypes, garmentSettings, rates, slotSummary] =
+      await Promise.all([
+        this.prisma.garmentCategory.findMany({
+          where: { isActive: true },
+          orderBy: { sortOrder: 'asc' },
+        }),
+        this.prisma.garmentService.findMany({
+          where: { isActive: true },
+          orderBy: { sortOrder: 'asc' },
+        }),
+        this.prisma.storeServiceSetting.findMany({
+          where: { tenantId: tenant.id },
+        }),
+        this.prisma.garmentType.findMany({
+          where: { isActive: true },
+          orderBy: { sortOrder: 'asc' },
+        }),
+        garmentSettingDelegate
+          ? garmentSettingDelegate.findMany({ where: { tenantId: tenant.id } })
+          : Promise.resolve([]),
+        this.prisma.storeServiceRate.findMany({
+          where: { tenantId: tenant.id, isVisibleInPos: true },
+          include: {
+            category: { select: { id: true, name: true, nameTe: true, slug: true } },
+            garmentType: {
+              select: {
+                id: true,
+                name: true,
+                nameTe: true,
+                slug: true,
+                imageUrl: true,
+                isPopular: true,
+                defaultTurnaroundDays: true,
+                sortOrder: true,
+              },
+            },
+            service: {
+              select: { id: true, name: true, nameTe: true, slug: true, sortOrder: true },
+            },
+          },
+          orderBy: [
+            { garmentType: { sortOrder: 'asc' } },
+            { service: { sortOrder: 'asc' } },
+          ],
+        }),
+        this.buildDeliverySlots(tenant, 14),
+      ]);
+
+    const svcSettingMap = new Map(serviceSettings.map((s) => [s.serviceId, s.isEnabled]));
+    const enabledServices = services
+      .filter((s) => svcSettingMap.get(s.id) ?? true)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        nameTe: (s as any).nameTe || null,
+        slug: s.slug,
+        sortOrder: s.sortOrder,
+      }));
+    const enabledServiceIds = new Set(enabledServices.map((s) => s.id));
+
+    const garmentSettingMap = new Map<string, any>(
+      (garmentSettings as any[]).map((g) => [g.garmentTypeId, g]),
+    );
+    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+
+    const ratesByGarment = new Map<string, any[]>();
+    for (const r of rates as any[]) {
+      if (!enabledServiceIds.has(r.serviceId)) continue;
+      const list = ratesByGarment.get(r.garmentTypeId) || [];
+      list.push({
+        rateId: r.id,
+        serviceId: r.serviceId,
+        serviceName: r.service.name,
+        serviceNameTe: r.service.nameTe || null,
+        serviceSlug: r.service.slug,
+        basePrice: Number(r.basePrice),
+      });
+      ratesByGarment.set(r.garmentTypeId, list);
+    }
+
+    const garments = garmentTypes
+      .map((g: any) => {
+        const override = garmentSettingMap.get(g.id);
+        const isEnabled = override ? Boolean(override.isEnabled) : true;
+        if (!isEnabled) return null;
+        const cat = categoryMap.get(g.categoryId);
+        if (!cat) return null;
+        const garmentRates = ratesByGarment.get(g.id) || [];
+        if (garmentRates.length === 0) return null;
+
+        return {
+          id: g.id,
+          categoryId: cat.id,
+          categoryName: cat.name,
+          categoryNameTe: (cat as any).nameTe || null,
+          categorySlug: cat.slug,
+          name: g.name,
+          nameTe: g.nameTe || null,
+          slug: g.slug,
+          imageUrl: override?.customImageUrl || g.imageUrl || null,
+          isPopular: override ? Boolean(override.isPopular) : Boolean(g.isPopular),
+          defaultTurnaroundDays: g.defaultTurnaroundDays,
+          rates: garmentRates,
+        };
+      })
+      .filter(Boolean);
+
+    return {
+      store: {
+        id: tenant.id,
+        name: tenant.name,
+        storeCode: tenant.storeCode,
+        phone: (tenant as any).phone || '',
+        address: (tenant as any).address || '',
+        upiId: (tenant as any).upiVpa || '',
+        gstEnabled: Boolean((tenant as any).gstEnabled),
+        gstRate: Number((tenant as any).gstRate ?? 18),
+        gstInclusive: Boolean((tenant as any).gstInclusive),
+        expressFee: Number((tenant as any).expressFee ?? 40),
+        dailyDeliverySlotLimit: Number((tenant as any).dailyDeliverySlotLimit ?? 0),
+        dailyExpressSlotLimit: Number((tenant as any).dailyExpressSlotLimit ?? 0),
+      },
+      categories: categories.map((c: any) => ({
+        id: c.id,
+        name: c.name,
+        nameTe: c.nameTe || null,
+        slug: c.slug,
+        sortOrder: c.sortOrder,
+      })),
+      services: enabledServices,
+      garments,
+      deliverySlots: slotSummary,
+    };
+  }
+
+  @Post('stores/:storeCode/orders')
+  async createPublicOrder(
+    @Param('storeCode') storeCode: string,
+    @Body()
+    body: {
+      customerPhone?: string;
+      customerName?: string;
+      expectedDeliveryAt?: string;
+      expressDelivery?: boolean;
+      notes?: string;
+      items?: Array<{
+        rateId: string;
+        quantity: number;
+        itemNotes?: string;
+      }>;
+    },
+  ) {
+    const tenant = await this.prisma.tenant.findFirst({
+      where: {
+        storeCode: { equals: storeCode.trim(), mode: 'insensitive' },
+        status: { not: 'SUSPENDED' },
+      },
+    });
+    if (!tenant) {
+      throw new NotFoundException(`Store "${storeCode}" was not found or is inactive.`);
+    }
+
+    const phone = normalizeIndianMobile(body.customerPhone || '');
+    const customerName = (body.customerName || '').trim();
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+
+    if (phone.length < 10) {
+      throw new BadRequestException('Please enter a valid 10-digit mobile number.');
+    }
+    if (!customerName) {
+      throw new BadRequestException('Please enter your name.');
+    }
+    if (rawItems.length === 0) {
+      throw new BadRequestException('Please add at least one garment to your order.');
+    }
+
+    const rateIds = Array.from(new Set(rawItems.map((i) => i.rateId).filter(Boolean)));
+    const [storeRates, existingOrderCount, existingCustomer] = await Promise.all([
+      this.prisma.storeServiceRate.findMany({
+        where: {
+          tenantId: tenant.id,
+          id: { in: rateIds },
+          isVisibleInPos: true,
+        },
+        include: {
+          category: { select: { name: true } },
+          garmentType: { select: { name: true } },
+          service: { select: { name: true } },
+        },
+      }),
+      this.prisma.order.count({ where: { tenantId: tenant.id } }),
+      this.prisma.customer.findFirst({
+        where: { tenantId: tenant.id, phone },
+      }),
+    ]);
+
+    const rateMap = new Map(storeRates.map((r) => [r.id, r]));
+    const orderNumber = `${tenant.storeCode}-${String(existingOrderCount + 1).padStart(4, '0')}`;
+
+    const orderItemsData: Array<{
+      tenantId: string;
+      serviceId: string;
+      quantity: number;
+      unitPrice: number;
+      tagCode: string;
+      itemNotes?: string;
+    }> = [];
+
+    let itemsSubtotal = 0;
+    let hasExpressItem = false;
+
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const item = rawItems[idx];
+      const rateRow = rateMap.get(item.rateId);
+      if (!rateRow) {
+        throw new BadRequestException('One or more selected garment services are unavailable.');
+      }
+
+      const garmentName = rateRow.garmentType?.name || 'Garment';
+      const serviceName = rateRow.service?.name || 'Dry Clean';
+      const categoryName = rateRow.category?.name || 'General';
+      const unitPrice = Math.max(0, Number(rateRow.basePrice ?? 0));
+
+      const svc =
+        (await this.prisma.service.findFirst({
+          where: {
+            tenantId: tenant.id,
+            itemName: garmentName,
+            serviceType: serviceName,
+          },
+        })) ||
+        (await this.prisma.service.create({
+          data: {
+            tenantId: tenant.id,
+            itemName: garmentName,
+            serviceType: serviceName,
+            category: categoryName,
+            basePrice: unitPrice,
+            isActive: true,
+          },
+        }));
+
+      const qty = Math.max(1, Math.round(Number(item.quantity || 1)));
+      if (serviceName.toLowerCase().includes('express')) {
+        hasExpressItem = true;
+      }
+
+      itemsSubtotal += unitPrice * qty;
+      const combinedNote = [item.itemNotes?.trim(), idx === 0 ? body.notes?.trim() : undefined]
+        .filter(Boolean)
+        .join(' | ');
+
+      orderItemsData.push({
+        tenantId: tenant.id,
+        serviceId: svc.id,
+        quantity: qty,
+        unitPrice,
+        tagCode: `${orderNumber}-${idx + 1}`,
+        ...(combinedNote ? { itemNotes: combinedNote } : {}),
+      });
+    }
+
+    const isExpress = Boolean(body.expressDelivery) || hasExpressItem;
+    const configuredExpressFee = Math.max(0, Number((tenant as any).expressFee ?? 40));
+    const expressFee = isExpress ? configuredExpressFee : 0;
+
+    const preTaxAmount = itemsSubtotal + expressFee;
+    const gstEnabled = Boolean((tenant as any).gstEnabled);
+    const gstRate = Math.min(28, Math.max(0, Number((tenant as any).gstRate ?? 18)));
+    const gstInclusive = Boolean((tenant as any).gstInclusive);
+
+    let gstAmount = 0;
+    let totalAmount = preTaxAmount;
+    if (gstEnabled && gstRate > 0 && preTaxAmount > 0) {
+      if (gstInclusive) {
+        gstAmount = Number((preTaxAmount - preTaxAmount / (1 + gstRate / 100)).toFixed(2));
+        totalAmount = Number(preTaxAmount.toFixed(2));
+      } else {
+        gstAmount = Number(((preTaxAmount * gstRate) / 100).toFixed(2));
+        totalAmount = Number((preTaxAmount + gstAmount).toFixed(2));
+      }
+    }
+
+    const expectedDelivery = body.expectedDeliveryAt
+      ? new Date(body.expectedDeliveryAt)
+      : new Date(Date.now() + (isExpress ? 2 : 3) * 86400000);
+
+    const deliveryDateKey = toIstDateKey(expectedDelivery);
+    const { start: dayStart, end: dayEnd } = getIstDayBounds(deliveryDateKey);
+    const totalLimit = Math.max(0, Number((tenant as any).dailyDeliverySlotLimit || 0));
+    const expressLimit = Math.max(0, Number((tenant as any).dailyExpressSlotLimit || 0));
+
+    if (totalLimit > 0 || (isExpress && expressLimit > 0)) {
+      const sameDateOrders = await this.prisma.order.findMany({
+        where: {
+          tenantId: tenant.id,
+          status: { not: 'CANCELLED' } as any,
+          expectedDeliveryAt: { gte: dayStart, lte: dayEnd },
+        },
+        select: { expressDelivery: true, expressFee: true } as any,
+      });
+
+      if (totalLimit > 0 && sameDateOrders.length >= totalLimit) {
+        throw new BadRequestException(
+          `All delivery slots for ${deliveryDateKey} are full. Please choose another date.`,
+        );
+      }
+
+      if (isExpress && expressLimit > 0) {
+        const expressCount = (sameDateOrders as any[]).filter(
+          (o) => Boolean(o.expressDelivery) || Number(o.expressFee || 0) > 0,
+        ).length;
+        if (expressCount >= expressLimit) {
+          throw new BadRequestException(
+            `Express slots for ${deliveryDateKey} are full. Please choose another date.`,
+          );
+        }
+      }
+    }
+
+    let customer = existingCustomer;
+    if (customer) {
+      if (customer.name !== customerName) {
+        customer = await this.prisma.customer.update({
+          where: { id: customer.id },
+          data: { name: customerName },
+        });
+      }
+    } else {
+      customer = await this.prisma.customer.create({
+        data: {
+          tenantId: tenant.id,
+          name: customerName,
+          phone,
+        },
+      });
+    }
+
+    const created = await this.prisma.order.create({
+      data: {
+        tenantId: tenant.id,
+        customerId: customer.id,
+        orderNumber,
+        publicToken: randomUUID(),
+        status: 'RECEIVED',
+        expressDelivery: isExpress,
+        expressFee,
+        gstAmount,
+        totalAmount,
+        paidAmount: 0,
+        paymentStatus: totalAmount === 0 ? 'PAID' : 'UNPAID',
+        paymentMode: null,
+        expectedDeliveryAt: expectedDelivery,
+        items: {
+          create: orderItemsData,
+        },
+      } as any,
+      select: {
+        id: true,
+        orderNumber: true,
+        publicToken: true,
+        totalAmount: true,
+        expectedDeliveryAt: true,
+      },
+    });
+
+    this.dispatchOrderWhatsApp(tenant.id, created.id, 'ORDER_CREATED').catch(() => {});
+
+    return created;
   }
 
   @Get('track/:token')
@@ -47,6 +586,39 @@ export class PublicController {
     const garmentPhotos = Array.isArray((order as any).garmentPhotos)
       ? (order as any).garmentPhotos
       : [];
+
+    const itemNames = Array.from(
+      new Set(
+        order.items
+          .map((it) => it.service.itemName.replace(/^\[ARCHIVED\]\s*/, '').trim())
+          .filter(Boolean),
+      ),
+    );
+    const serviceNames = Array.from(
+      new Set(order.items.map((it) => (it.service.serviceType || '').trim()).filter(Boolean)),
+    );
+
+    const [garmentMeta, serviceMeta] = await Promise.all([
+      itemNames.length > 0
+        ? this.prisma.garmentType.findMany({
+            where: { name: { in: itemNames } },
+            select: { name: true, nameTe: true, imageUrl: true },
+          })
+        : Promise.resolve([]),
+      serviceNames.length > 0
+        ? this.prisma.garmentService.findMany({
+            where: { name: { in: serviceNames } },
+            select: { name: true, nameTe: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const garmentMetaMap = new Map(
+      garmentMeta.map((g: any) => [g.name.toLowerCase(), g]),
+    );
+    const serviceMetaMap = new Map(
+      serviceMeta.map((s: any) => [s.name.toLowerCase(), s]),
+    );
 
     return {
       order: {
@@ -84,6 +656,8 @@ export class PublicController {
       },
       items: order.items.map((item) => {
         const cleanName = item.service.itemName.replace(/^\[ARCHIVED\]\s*/, '');
+        const gm = garmentMetaMap.get(cleanName.toLowerCase());
+        const sm = serviceMetaMap.get((item.service.serviceType || '').toLowerCase());
         return {
           id: item.id,
           quantity: item.quantity,
@@ -94,8 +668,11 @@ export class PublicController {
           damagePhotoUrl: item.damagePhotoUrl,
           service: {
             name: cleanName,
+            nameTe: gm?.nameTe || null,
+            imageUrl: gm?.imageUrl || null,
             itemName: cleanName,
             serviceType: item.service.serviceType,
+            serviceTypeTe: sm?.nameTe || null,
             category: item.service.serviceType || item.service.category,
           },
         };

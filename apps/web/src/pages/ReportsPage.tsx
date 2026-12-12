@@ -22,6 +22,8 @@ import {
   Lock,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
+import { useLanguage } from '../lib/useLanguage';
+import { tr, useCatalogTranslator } from '../lib/i18n';
 import { OrderDatePeriod, OrderStatusFilter } from './OrdersPage';
 import {
   exportReportCsv,
@@ -62,6 +64,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   tenant,
   onJumpToOrders,
 }) => {
+  const { lang } = useLanguage();
+  const tCat = useCatalogTranslator(lang);
   const [orders, setOrders] = useState<any[]>([]);
   const [serverCounts, setServerCounts] = useState<Record<string, number> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -403,11 +407,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   }, [orders, serverCounts, tenant, datePeriod, customFrom, customTo]);
 
   const periodTabs: Array<{ key: OrderDatePeriod; label: string }> = [
-    { key: 'ALL', label: 'All Time' },
-    { key: 'WEEKLY', label: 'Weekly' },
-    { key: 'MONTHLY', label: 'Monthly' },
-    { key: 'YEARLY', label: 'Yearly' },
-    { key: 'CUSTOM', label: 'Custom Range' },
+    { key: 'ALL', label: tr('All Time', lang) },
+    { key: 'WEEKLY', label: tr('Weekly', lang) },
+    { key: 'MONTHLY', label: tr('Monthly', lang) },
+    { key: 'YEARLY', label: tr('Yearly', lang) },
+    { key: 'CUSTOM', label: tr('Custom Range', lang) },
   ];
 
   const queueShortcuts: Array<{
@@ -443,15 +447,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   ];
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-7 py-6 space-y-6 print:px-2 print:py-2">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-6 space-y-5 sm:space-y-6 print:px-2 print:py-2 overflow-x-hidden">
       {/* Header, Period Selector & Export Controls */}
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
-            Reports &amp; Insights
+            {tr('Reports & Insights', lang)}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5 tabular-nums">
-            Revenue, cash flow, turnaround &amp; growth intelligence
+            {tr('Revenue, cash flow, turnaround & growth intelligence', lang)}
             {tenant?.name ? ` · ${tenant.name}` : ''}
             {lastSyncedAt ? ` · Synced ${lastSyncedAt}` : ''}
           </p>
@@ -488,7 +492,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 className="px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 shadow-2xs transition"
               >
                 <Download className="w-3.5 h-3.5 text-[#4F46E5]" />
-                <span>Export</span>
+                <span>{tr('Export', lang)}</span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
                     exportMenuOpen ? 'rotate-180' : ''
@@ -499,7 +503,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               {exportMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40"
+                  className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40"
                 >
                   <button
                     type="button"
@@ -511,7 +515,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
                   >
                     <FileText className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Download CSV (.csv)</span>
+                    <span>{tr('Download CSV (.csv)', lang)}</span>
                   </button>
 
                   <button
@@ -524,7 +528,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5 text-[#4F46E5]" />
-                    <span>Download Excel (.xls)</span>
+                    <span>{tr('Download Excel (.xls)', lang)}</span>
                   </button>
 
                   <div className="my-1 border-t border-slate-100" />
@@ -539,7 +543,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
                   >
                     <Printer className="w-3.5 h-3.5 text-slate-600" />
-                    <span>Print / Save as PDF</span>
+                    <span>{tr('Print / Save as PDF', lang)}</span>
                   </button>
                 </div>
               )}
@@ -553,7 +557,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             className="px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 shadow-2xs transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
+            <span>{tr('Refresh', lang)}</span>
           </button>
         </div>
       </div>
@@ -561,7 +565,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       {hasFullAnalytics && datePeriod === 'CUSTOM' && (
         <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-start sm:justify-end gap-3 text-xs shadow-2xs print:hidden">
           <label className="flex items-center gap-2 font-semibold text-slate-700">
-            <span>From</span>
+            <span>{tr('From', lang)}</span>
             <input
               type="date"
               value={customFrom}
@@ -570,7 +574,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             />
           </label>
           <label className="flex items-center gap-2 font-semibold text-slate-700">
-            <span>To</span>
+            <span>{tr('To', lang)}</span>
             <input
               type="date"
               value={customTo}
@@ -592,7 +596,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 tabular-nums">
           <div className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs flex flex-col justify-between space-y-3">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-              <span>Gross Order Value</span>
+              <span>{tr('Gross Order Value', lang)}</span>
               <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-[#4F46E5] flex items-center justify-center">
                 <IndianRupee className="w-4 h-4" />
               </div>
@@ -602,14 +606,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 {formatInr(analytics.grossRevenue)}
               </p>
               <p className="text-[11px] text-slate-500 mt-1">
-                {analytics.totalGarments} garments · Avg {formatInr(analytics.avgOrderValue)}/order
+                {analytics.totalGarments} {tr('garments', lang)} · {tr('Avg', lang)} {formatInr(analytics.avgOrderValue)}/{tr('order', lang)}
               </p>
             </div>
           </div>
 
           <div className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs flex flex-col justify-between space-y-3">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-              <span>Collected Payments</span>
+              <span>{tr('Collected Payments', lang)}</span>
               <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
                 <CheckCircle2 className="w-4 h-4" />
               </div>
@@ -620,13 +624,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   {formatInr(analytics.collectedAmount)}
                 </p>
                 <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
-                  {analytics.collectionRate}% collected
+                  {analytics.collectionRate}% {tr('collected', lang)}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-[11px] text-slate-500 mt-1.5">
                 <span className="inline-flex items-center gap-1 font-medium">
                   <Banknote className="w-3.5 h-3.5 text-slate-400" />
-                  Cash {formatInr(analytics.cashCollected)}
+                  {tr('Cash', lang)} {formatInr(analytics.cashCollected)}
                 </span>
                 <span className="inline-flex items-center gap-1 font-medium">
                   <Smartphone className="w-3.5 h-3.5 text-slate-400" />
@@ -638,7 +642,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
           <div className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs flex flex-col justify-between space-y-3">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-              <span>Pending Dues</span>
+              <span>{tr('Pending Dues', lang)}</span>
               <div className="w-9 h-9 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
                 <Clock className="w-4 h-4" />
               </div>
@@ -649,14 +653,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               </p>
               <p className="text-[11px] text-slate-500 mt-1">
                 {analytics.ordersWithDueCount}{' '}
-                {analytics.ordersWithDueCount === 1 ? 'order' : 'orders'} collectable at pickup
+                {analytics.ordersWithDueCount === 1 ? tr('order collectable at pickup', lang) : tr('orders collectable at pickup', lang)}
               </p>
             </div>
           </div>
 
           <div className="bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs flex flex-col justify-between space-y-3">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-              <span>Active Orders</span>
+              <span>{tr('Active Orders', lang)}</span>
               <div className="w-9 h-9 rounded-2xl bg-slate-100 text-slate-700 flex items-center justify-center">
                 <ShoppingBag className="w-4 h-4" />
               </div>
@@ -666,7 +670,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 {analytics.activeOrdersCount}
               </p>
               <p className="text-[11px] text-slate-500 mt-1">
-                {analytics.inProcessCount} in process · {analytics.readyCount} ready on rack
+                {analytics.inProcessCount} {tr('in process', lang)} · {analytics.readyCount} {tr('ready on rack', lang)}
               </p>
             </div>
           </div>
@@ -677,7 +681,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       {onJumpToOrders && (
         <div className="bg-white border border-slate-200/80 rounded-2xl px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3 tabular-nums">
           <span className="text-xs font-bold text-slate-700">
-            Jump to Orders Queue:
+            {tr('Jump to Orders Queue:', lang)}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             {queueShortcuts.map((q) => (
@@ -722,10 +726,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 </div>
                 <div>
                   <h2 className="text-sm font-extrabold text-slate-900">
-                    Owner Action Signals
+                    {tr('Owner Action Signals', lang)}
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Key levers for cash collection, counter speed, and service mix
+                    {tr('Key levers for cash collection, counter speed, and service mix', lang)}
                   </p>
                 </div>
               </div>
@@ -746,7 +750,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                         onClick={() => onJumpToOrders(ins.actionFilter!)}
                         className="self-start text-[11px] font-bold text-[#4F46E5] hover:text-indigo-800 inline-flex items-center gap-1"
                       >
-                        <span>Review queue</span>
+                        <span>{tr('Review queue', lang)}</span>
                         <ArrowUpRight className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -762,10 +766,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-base font-extrabold text-slate-900">
-                    Service Mix &amp; Revenue Contribution
+                    {tr('Service Mix & Revenue Contribution', lang)}
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Garment volume, revenue share, and average rate per item
+                    {tr('Garment volume, revenue share, and average rate per item', lang)}
                   </p>
                 </div>
                 <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-[#4F46E5] flex items-center justify-center">
@@ -775,7 +779,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
               {analytics.serviceBreakdown.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">
-                  No billed garments in the selected date range yet.
+                  {tr('No billed garments in the selected date range yet.', lang)}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -787,15 +791,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                       svc.garments > 0 ? Math.round(svc.revenue / svc.garments) : 0;
                     return (
                       <div key={svc.name} className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-bold text-slate-800 truncate">{svc.name}</span>
+                            <span className="font-bold text-slate-800 truncate">{tCat(svc.name)}</span>
                             <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
-                              {sharePct}% share
+                              {sharePct}% {tr('share', lang)}
                             </span>
                           </div>
                           <span className="text-slate-600 font-semibold shrink-0">
-                            {svc.garments} {svc.garments === 1 ? 'item' : 'items'} · Avg{' '}
+                            {svc.garments} {svc.garments === 1 ? tr('item', lang) : tr('items', lang)} · {tr('Avg', lang)}{' '}
                             {formatInr(avgItemPrice)} ·{' '}
                             <strong className="text-slate-900">{formatInr(svc.revenue)}</strong>
                           </span>
@@ -817,10 +821,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-base font-extrabold text-slate-900">
-                    Operations, UPI &amp; Retention
+                    {tr('Operations, UPI & Retention', lang)}
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Channel mix, rack readiness, and repeat customer share
+                    {tr('Channel mix, rack readiness, and repeat customer share', lang)}
                   </p>
                 </div>
                 <div className="w-9 h-9 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
@@ -832,7 +836,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
                   <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
                     <Users className="w-4 h-4 text-indigo-600" />
-                    Repeat Customers ({analytics.repeatRate}%)
+                    {tr('Repeat Customers', lang)} ({analytics.repeatRate}%)
                   </span>
                   <span className="font-extrabold text-slate-900">
                     {analytics.repeatCustomers} / {analytics.uniqueCustomers}
@@ -842,17 +846,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
                   <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
                     <Smartphone className="w-4 h-4 text-emerald-600" />
-                    UPI vs. Cash Share
+                    {tr('UPI vs. Cash Share', lang)}
                   </span>
                   <span className="font-extrabold text-slate-900">
-                    UPI {analytics.upiSharePct}% · Cash {analytics.cashSharePct}%
+                    UPI {analytics.upiSharePct}% · {tr('Cash', lang)} {analytics.cashSharePct}%
                   </span>
                 </div>
 
                 <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
                   <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
                     <Zap className="w-4 h-4 text-amber-500" />
-                    Express Orders &amp; Fees
+                    {tr('Express Orders & Fees', lang)}
                   </span>
                   <span className="font-extrabold text-slate-900">
                     {analytics.expressOrdersCount} ({formatInr(analytics.expressRevenue)})
@@ -862,7 +866,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] px-4 py-3 flex items-center justify-between">
                   <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
                     <PackageCheck className="w-4 h-4 text-[#4F46E5]" />
-                    Active Orders Awaiting Rack
+                    {tr('Active Orders Awaiting Rack', lang)}
                   </span>
                   <span className="font-extrabold text-slate-900">
                     {analytics.unassignedRackCount}

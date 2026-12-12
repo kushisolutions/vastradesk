@@ -1,5 +1,7 @@
 import React from 'react';
 import { Check, Sparkles, PackageCheck, Truck, XCircle } from 'lucide-react';
+import { useLanguage } from '../lib/useLanguage';
+import { tr } from '../lib/i18n';
 
 interface OrderStepperProps {
   status: string;
@@ -12,13 +14,14 @@ export const OrderStepper: React.FC<OrderStepperProps> = ({
   rackLocation,
   compact = false,
 }) => {
+  const { lang } = useLanguage();
   const normalized = (status || 'RECEIVED').toUpperCase();
 
   if (normalized === 'CANCELLED') {
     return (
       <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-xs font-semibold">
         <XCircle className="w-4 h-4" />
-        Order Cancelled
+        {tr('Order Cancelled', lang)}
       </div>
     );
   }
@@ -26,30 +29,34 @@ export const OrderStepper: React.FC<OrderStepperProps> = ({
   const currentStep =
     normalized === 'DELIVERED' ? 3 : normalized === 'READY' ? 2 : 1;
 
+  const readyLabel = rackLocation
+    ? `${tr('Ready', lang)} · ${tr('Rack', lang)} ${rackLocation}`
+    : tr('Ready on Rack', lang);
+
   const steps = [
     {
       step: 1,
-      label: 'In Process',
-      sublabel: 'Washing & pressing',
+      label: tr('In Process', lang),
+      sublabel: tr('Washing & pressing', lang),
       icon: Sparkles,
     },
     {
       step: 2,
-      label: rackLocation ? `Ready · Rack ${rackLocation}` : 'Ready on Rack',
-      sublabel: 'Awaiting pickup',
+      label: readyLabel,
+      sublabel: tr('Awaiting pickup', lang),
       icon: PackageCheck,
     },
     {
       step: 3,
-      label: 'Delivered',
-      sublabel: 'Handed over',
+      label: tr('Delivered', lang),
+      sublabel: tr('Handed over', lang),
       icon: Truck,
     },
   ];
 
   return (
     <div className="w-full">
-      <div className="flex items-center justify-between gap-2">
+      <div className="grid grid-cols-3 gap-2 sm:flex sm:items-center sm:justify-between">
         {steps.map((item, idx) => {
           const Icon = item.icon;
           const isCompleted = currentStep > item.step;
@@ -57,7 +64,7 @@ export const OrderStepper: React.FC<OrderStepperProps> = ({
 
           return (
             <React.Fragment key={item.step}>
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex flex-col sm:flex-row items-center sm:items-center gap-1.5 sm:gap-2.5 min-w-0 text-center sm:text-left">
                 <div
                   className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-all ${
                     isCompleted
@@ -78,9 +85,9 @@ export const OrderStepper: React.FC<OrderStepperProps> = ({
                   )}
                 </div>
 
-                <div className="min-w-0">
+                <div className="min-w-0 w-full sm:w-auto">
                   <p
-                    className={`text-xs font-semibold truncate ${
+                    className={`text-[11px] sm:text-xs font-semibold truncate ${
                       isCurrent
                         ? 'text-slate-900 dark:text-white'
                         : isCompleted
@@ -91,7 +98,7 @@ export const OrderStepper: React.FC<OrderStepperProps> = ({
                     {item.label}
                   </p>
                   {!compact && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate hidden sm:block">
                       {item.sublabel}
                     </p>
                   )}
@@ -100,7 +107,7 @@ export const OrderStepper: React.FC<OrderStepperProps> = ({
 
               {idx < steps.length - 1 && (
                 <div
-                  className={`flex-1 h-0.5 rounded-full min-w-[16px] ${
+                  className={`hidden sm:block flex-1 h-0.5 rounded-full min-w-[16px] ${
                     currentStep > item.step
                       ? 'bg-emerald-500'
                       : 'bg-slate-200 dark:bg-slate-800'
