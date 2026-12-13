@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { runtimeCache } from '../../common/cache/runtime-cache';
 import { AP_TS_GARMENTS_BY_CATEGORY } from '../../data/ap-ts-garment-catalog';
 
 export interface BulkRateInput {
@@ -48,8 +49,54 @@ function toSlug(raw: string): string {
 }
 
 @Injectable()
-export class StoreService {
+export class StoreService implements OnApplicationBootstrap {
   constructor(private readonly prisma: PrismaService) {}
+
+  onApplicationBootstrap(): void {
+    setTimeout(() => {
+      void this.warmGlobalCatalog().catch(() => {});
+    }, 600);
+  }
+
+  async warmGlobalCatalog() {
+    await runtimeCache.getOrLoad('catalog:global:all', 300_000, async () => {
+      const [categories, garmentTypes, services] = await Promise.all([
+        this.prisma.garmentCategory.findMany({
+          where: { isActive: true },
+          select: { id: true, name: true, nameTe: true, slug: true, sortOrder: true, isActive: true } as any,
+          orderBy: { sortOrder: 'asc' },
+        }),
+        this.prisma.garmentType.findMany({
+          where: { isActive: true },
+          select: {
+            id: true,
+            categoryId: true,
+            name: true,
+            nameTe: true,
+            slug: true,
+            imageUrl: true,
+            isPopular: true,
+            sortOrder: true,
+            defaultTurnaroundDays: true,
+            isActive: true,
+          } as any,
+          orderBy: { sortOrder: 'asc' },
+        }),
+        this.prisma.garmentService.findMany({
+          select: {
+            id: true,
+            name: true,
+            nameTe: true,
+            slug: true,
+            sortOrder: true,
+            isActive: true,
+          } as any,
+          orderBy: { sortOrder: 'asc' },
+        }),
+      ]);
+      return { categories, garmentTypes, services };
+    });
+  }
 
   private get storeServiceSettingDelegate() {
     const delegate = (this.prisma as unknown as {
@@ -122,6 +169,8 @@ export class StoreService {
         });
       }
 
+      runtimeCache.invalidateTenant(tenantId);
+
       return {
         ...target,
         name: cleanName || target.name,
@@ -129,10 +178,12 @@ export class StoreService {
       };
     }
 
-    return this.prisma.garmentService.update({
+    const updatedGlobal = await this.prisma.garmentService.update({
       where: { id: target.id },
       data: { isActive: nextEnabled },
     });
+    runtimeCache.invalidateCatalogGlobal();
+    return updatedGlobal;
   }
 
   async saveConfiguration(tenantId: string, input: SaveConfigurationInput) {
@@ -184,6 +235,8 @@ export class StoreService {
         });
       }
     }
+
+    runtimeCache.invalidateTenant(tenantId);
 
     return {
       ...rateResult,
@@ -260,6 +313,18 @@ export class StoreService {
     }
 
     let processed = 0;
+    const pendingUpdates = new Map<string, { id: string; basePrice: number; isVisibleInPos: boolean }>();
+    const pendingCreates = new Map<
+      string,
+      {
+        tenantId: string;
+        categoryId: string;
+        garmentTypeId: string;
+        serviceId: string;
+        basePrice: number;
+        isVisibleInPos: boolean;
+      }
+    >();
 
     for (const item of rateList) {
       const catName = String(item.categoryName || '').trim();
@@ -324,28 +389,51 @@ export class StoreService {
         const currentPrice = Number(existingRate.basePrice ?? 0);
         const currentVisible = Boolean(existingRate.isVisibleInPos);
         if (currentPrice !== basePrice || currentVisible !== isVisibleInPos) {
-          const updated = await this.prisma.storeServiceRate.update({
-            where: { id: existingRate.id },
-            data: { basePrice, isVisibleInPos },
-          });
-          rateByTuple.set(rateKey, updated);
-          processed++;
-        }
-      } else {
-        const created = await this.prisma.storeServiceRate.create({
-          data: {
-            tenantId,
-            categoryId: category.id,
-            garmentTypeId: garment.id,
-            serviceId: service.id,
+          pendingUpdates.set(existingRate.id, {
+            id: existingRate.id,
             basePrice,
             isVisibleInPos,
-          },
+          });
+          rateByTuple.set(rateKey, {
+            ...existingRate,
+            basePrice: basePrice as any,
+            isVisibleInPos,
+          });
+        }
+      } else {
+        pendingCreates.set(rateKey, {
+          tenantId,
+          categoryId: category.id,
+          garmentTypeId: garment.id,
+          serviceId: service.id,
+          basePrice,
+          isVisibleInPos,
         });
-        rateByTuple.set(rateKey, created);
-        processed++;
       }
     }
+
+    const createRows = Array.from(pendingCreates.values());
+    for (let i = 0; i < createRows.length; i += 250) {
+      await this.prisma.storeServiceRate.createMany({
+        data: createRows.slice(i, i + 250),
+        skipDuplicates: true,
+      });
+    }
+    processed += createRows.length;
+
+    const updateRows = Array.from(pendingUpdates.values());
+    for (let i = 0; i < updateRows.length; i += 20) {
+      const chunk = updateRows.slice(i, i + 20);
+      await Promise.all(
+        chunk.map((row) =>
+          this.prisma.storeServiceRate.update({
+            where: { id: row.id },
+            data: { basePrice: row.basePrice, isVisibleInPos: row.isVisibleInPos },
+          }),
+        ),
+      );
+    }
+    processed += updateRows.length;
 
     for (const [svcKey, isEnabled] of explicitServiceActive.entries()) {
       const svcId = serviceIdByKey.get(svcKey) || serviceByName.get(svcKey)?.id;
@@ -379,6 +467,7 @@ export class StoreService {
       }
     }
 
+    runtimeCache.invalidateTenant(tenantId);
     return { updated: processed, total: rateList.length };
   }
 
@@ -397,7 +486,7 @@ export class StoreService {
     });
     if (!existing) return null;
 
-    return (this.prisma as any).storeGarmentSetting.upsert({
+    const saved = await (this.prisma as any).storeGarmentSetting.upsert({
       where: {
         tenantId_garmentTypeId: { tenantId, garmentTypeId },
       },
@@ -418,6 +507,8 @@ export class StoreService {
           : {}),
       },
     });
+    runtimeCache.invalidateTenant(tenantId);
+    return saved;
   }
 
   async createCustomGarment(
@@ -506,6 +597,8 @@ export class StoreService {
       })),
     );
 
+    runtimeCache.invalidateCatalogGlobal();
+    runtimeCache.invalidateTenant(tenantId);
     return { garment, category, ...rateResult };
   }
 

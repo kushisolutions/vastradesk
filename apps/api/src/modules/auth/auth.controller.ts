@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { runtimeCache } from '../../common/cache/runtime-cache';
 import {
   getJwtSecret,
   verifyRequestSession,
@@ -322,32 +323,36 @@ export class AuthController {
   @Get('me')
   async me(@Req() req: any, @Headers('authorization') authHeader?: string) {
     const claims = this.assertActiveClaims(req, authHeader);
-    const user = await this.prisma.user.findUnique({
-      where: { id: claims.sub },
-      include: { tenant: true },
+    const cacheKey = `auth:me:${claims.sub}:${claims.tenantId ?? 'self'}`;
+    return runtimeCache.getOrLoad(cacheKey, 20_000, async () => {
+      const user = await this.prisma.user.findUnique({
+        where: { id: claims.sub },
+        include: { tenant: true },
+      });
+
+      if (!user || !user.isActive) {
+        throw new UnauthorizedException('Session expired. Please sign in again.');
+      }
+
+      const activeTenantId =
+        claims.tenantId !== undefined ? claims.tenantId : user.tenantId;
+      const rawTenant =
+        activeTenantId && activeTenantId !== user.tenantId
+          ? await this.prisma.tenant.findUnique({ where: { id: activeTenantId } })
+          : user.tenant;
+      const activeTenant = await this.syncTenantSubscriptionState(rawTenant);
+
+      const isAdminPreview =
+        String(user.role || '').toUpperCase() === 'SUPER_ADMIN' &&
+        Boolean(activeTenantId) &&
+        activeTenantId !== user.tenantId;
+
+      return {
+        user: { ...this.serializeUser(user), tenantId: activeTenantId ?? null },
+        tenant: this.serializeTenant(activeTenant),
+        isAdminPreview,
+      };
     });
-
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException('Session expired. Please sign in again.');
-    }
-
-    const activeTenantId =
-      claims.tenantId !== undefined ? claims.tenantId : user.tenantId;
-    const rawTenant = activeTenantId
-      ? await this.prisma.tenant.findUnique({ where: { id: activeTenantId } })
-      : user.tenant;
-    const activeTenant = await this.syncTenantSubscriptionState(rawTenant);
-
-    const isAdminPreview =
-      String(user.role || '').toUpperCase() === 'SUPER_ADMIN' &&
-      Boolean(activeTenantId) &&
-      activeTenantId !== user.tenantId;
-
-    return {
-      user: { ...this.serializeUser(user), tenantId: activeTenantId ?? null },
-      tenant: this.serializeTenant(activeTenant),
-      isAdminPreview,
-    };
   }
 
   @Patch('profile')
@@ -410,6 +415,9 @@ export class AuthController {
         });
       }
     }
+
+    runtimeCache.invalidatePrefix(`auth:me:${claims.sub}:`);
+    if (user.tenantId) runtimeCache.invalidateTenant(user.tenantId);
 
     return {
       user: this.serializeUser(updatedUser),

@@ -136,55 +136,6 @@ interface CreatedOrderSlipSnapshot {
   garmentPhotos: OrderPhotoProof[];
 }
 
-const GARMENT_IMAGE_CACHE_NAME = 'vastradesk-garment-images-v1';
-const cachedGarmentImageUrls = new Map<string, string>();
-const inFlightGarmentImageLoads = new Map<string, Promise<string>>();
-
-async function getCachedGarmentImage(rawUrl?: string): Promise<string> {
-  const cleanUrl = String(rawUrl || '').trim();
-  if (!cleanUrl) return '';
-
-  const memHit = cachedGarmentImageUrls.get(cleanUrl);
-  if (memHit) return memHit;
-
-  const inflight = inFlightGarmentImageLoads.get(cleanUrl);
-  if (inflight) return inflight;
-
-  const task = (async () => {
-    try {
-      if (typeof window !== 'undefined' && 'caches' in window) {
-        const cache = await window.caches.open(GARMENT_IMAGE_CACHE_NAME);
-        const existing = await cache.match(cleanUrl);
-        if (existing) {
-          const blob = await existing.blob();
-          const objectUrl = URL.createObjectURL(blob);
-          cachedGarmentImageUrls.set(cleanUrl, objectUrl);
-          return objectUrl;
-        }
-
-        const resp = await fetch(cleanUrl, { cache: 'force-cache' });
-        if (resp.ok) {
-          await cache.put(cleanUrl, resp.clone());
-          const blob = await resp.blob();
-          const objectUrl = URL.createObjectURL(blob);
-          cachedGarmentImageUrls.set(cleanUrl, objectUrl);
-          return objectUrl;
-        }
-      }
-    } catch {
-      // Fallback to original URL if browser CacheStorage or CORS blob read is restricted
-    }
-
-    cachedGarmentImageUrls.set(cleanUrl, cleanUrl);
-    return cleanUrl;
-  })().finally(() => {
-    inFlightGarmentImageLoads.delete(cleanUrl);
-  });
-
-  inFlightGarmentImageLoads.set(cleanUrl, task);
-  return task;
-}
-
 const CachedGarmentTileVisual: React.FC<{
   garmentName: string;
   categoryName: string;
@@ -192,35 +143,21 @@ const CachedGarmentTileVisual: React.FC<{
   slug?: string | null;
 }> = ({ garmentName, categoryName, imageUrl, slug }) => {
   const cleanUrl = resolveGarmentImageUrl(garmentName, imageUrl, slug);
-  const [resolvedSrc, setResolvedSrc] = useState<string>(
-    () => (cleanUrl && cachedGarmentImageUrls.get(cleanUrl)) || cleanUrl,
-  );
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (!cleanUrl) return;
-    const hit = cachedGarmentImageUrls.get(cleanUrl);
-    if (hit) {
-      setResolvedSrc(hit);
-      return;
-    }
-    let cancelled = false;
-    void getCachedGarmentImage(cleanUrl).then((src) => {
-      if (!cancelled && src) setResolvedSrc(src);
-    });
-    return () => {
-      cancelled = true;
-    };
+    setFailed(false);
   }, [cleanUrl]);
 
-  if (resolvedSrc) {
+  if (cleanUrl && !failed) {
     return (
       <img
-        src={resolvedSrc}
+        src={cleanUrl}
         alt={garmentName}
-        loading="eager"
+        loading="lazy"
         decoding="async"
-        className="w-full h-full object-contain p-2 select-none"
-        onError={() => setResolvedSrc('')}
+        className="w-full h-full object-contain select-none"
+        onError={() => setFailed(true)}
       />
     );
   }
@@ -230,7 +167,7 @@ const CachedGarmentTileVisual: React.FC<{
       garmentName={garmentName}
       categoryName={categoryName}
       size="xl"
-      className="w-full h-full border-0 bg-transparent rounded-2xl"
+      className="w-full h-full border-0 bg-white rounded-2xl"
     />
   );
 };
@@ -542,12 +479,6 @@ export const PosPage: React.FC<PosPageProps> = ({
       setEnabledServices(svcList);
       setCatalogGarmentsSeed(Array.from(garmentSeedMap.values()));
       setCategories(['Popular', 'All', 'Recent', ...uniqueCats]);
-
-      for (const seed of garmentSeedMap.values()) {
-        if (seed.imageUrl) {
-          void getCachedGarmentImage(seed.imageUrl);
-        }
-      }
     },
     [],
   );
@@ -1563,7 +1494,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                             : 'border-slate-200/90 bg-white hover:border-slate-300'
                         }`}
                       >
-                        <div className="w-full h-28 sm:h-32 rounded-2xl bg-[#F4F6FA] flex items-center justify-center overflow-hidden">
+                        <div className="w-full h-28 sm:h-32 rounded-2xl bg-white flex items-center justify-center overflow-hidden">
                           <CachedGarmentTileVisual
                             garmentName={g.garmentName}
                             categoryName={g.categoryName}

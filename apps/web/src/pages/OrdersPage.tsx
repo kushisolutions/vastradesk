@@ -289,6 +289,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const lastInitialFilterRef = useRef<OrderStatusFilter>(initialStatusFilter);
+  const hasLoadedOrdersRef = useRef(false);
+  hasLoadedOrdersRef.current = orders.length > 0;
 
   useEffect(() => {
     if (lastInitialFilterRef.current !== initialStatusFilter) {
@@ -336,7 +338,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     } = {}) => {
       if (append) {
         setLoadingMore(true);
-      } else if (manual) {
+      } else if (manual || hasLoadedOrdersRef.current) {
         setRefreshing(true);
       } else {
         setLoading(true);

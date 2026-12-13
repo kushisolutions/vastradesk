@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
+import { runtimeCache } from '../../common/cache/runtime-cache';
 import {
   StoreService,
   BulkRateInput,
@@ -125,11 +126,13 @@ export class StoreController {
       return null;
     }
 
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
+    return runtimeCache.getOrLoad(`store:profile:${tenantId}`, 300_000, async () => {
+      const tenant = await this.prisma.tenant.findUnique({
+        where: { id: tenantId },
+      });
+      if (!tenant) throw new NotFoundException('Store not found.');
+      return this.serializeStoreProfile(tenant);
     });
-    if (!tenant) throw new NotFoundException('Store not found.');
-    return this.serializeStoreProfile(tenant);
   }
 
   @Patch('profile')
@@ -197,6 +200,7 @@ export class StoreController {
       where: { id: tenantId! },
       data: patch,
     });
+    runtimeCache.invalidateTenant(tenantId!);
     return this.serializeStoreProfile(updated);
   }
 
@@ -256,6 +260,8 @@ export class StoreController {
       billingRules: body?.billingRules,
     });
 
+    runtimeCache.invalidateTenant(targetTenantId);
+
     return {
       ...result,
       billingRules: result.tenant ? this.serializeStoreProfile(result.tenant) : undefined,
@@ -280,11 +286,13 @@ export class StoreController {
 
     const targetTenantId = this.resolveTargetTenantId(claims, body?.tenantId)!;
 
-    return this.storeService.bulkUpsertRates(
+    const res = await this.storeService.bulkUpsertRates(
       targetTenantId,
       body?.rates || [],
       body?.serviceStates || [],
     );
+    runtimeCache.invalidateTenant(targetTenantId);
+    return res;
   }
 
   private get storeGarmentSettingDelegate() {
@@ -319,7 +327,7 @@ export class StoreController {
     if (!body?.garmentName?.trim()) {
       throw new BadRequestException('Garment name is required.');
     }
-    return this.storeService.createCustomGarment(claims.tenantId, {
+    const created = await this.storeService.createCustomGarment(claims.tenantId, {
       categoryName: body.categoryName || "Men's Wear",
       garmentName: body.garmentName.trim(),
       garmentNameTe: body.garmentNameTe,
@@ -328,6 +336,9 @@ export class StoreController {
       defaultTurnaroundDays: body.defaultTurnaroundDays,
       rates: Array.isArray(body.rates) ? body.rates : [],
     });
+    runtimeCache.invalidateCatalogGlobal();
+    runtimeCache.invalidateTenant(claims.tenantId);
+    return created;
   }
 
   @Patch('garments/:garmentTypeId')
@@ -352,6 +363,7 @@ export class StoreController {
       body || {},
     );
     if (!updated) throw new NotFoundException('Garment type not found.');
+    runtimeCache.invalidateTenant(claims.tenantId);
     return updated;
   }
 
@@ -362,36 +374,32 @@ export class StoreController {
   ) {
     const claims = verifyRequestSession(req, authHeader);
     const tenantId = this.resolveTargetTenantId(claims)!;
-    const [catalogServices, storeSettings] = await Promise.all([
-      this.prisma.garmentService.findMany({
-        select: {
-          id: true,
-          name: true,
-          nameTe: true,
-          slug: true,
-          sortOrder: true,
-          isActive: true,
-        } as any,
-        orderBy: { sortOrder: 'asc' },
-      }),
-      this.storeServiceSettingDelegate.findMany({
+    return runtimeCache.getOrLoad(`store:services:${tenantId}`, 300_000, async () => {
+      await this.storeService.warmGlobalCatalog();
+      const globalCatalog = await runtimeCache.getOrLoad('catalog:global:all', 300_000, async () => ({
+        categories: [] as any[],
+        garmentTypes: [] as any[],
+        services: [] as any[],
+      }));
+      const catalogServices = globalCatalog.services;
+      const storeSettings = await this.storeServiceSettingDelegate.findMany({
         where: { tenantId },
         select: {
           serviceId: true,
           isEnabled: true,
         },
-      }),
-    ]);
+      });
 
-    const isNewTenant = storeSettings.length === 0;
-    const enabledByServiceId = new Map<string, boolean>(
-      storeSettings.map((row) => [row.serviceId, Boolean(row.isEnabled)]),
-    );
+      const isNewTenant = storeSettings.length === 0;
+      const enabledByServiceId = new Map<string, boolean>(
+        storeSettings.map((row) => [row.serviceId, Boolean(row.isEnabled)]),
+      );
 
-    return (catalogServices as any[]).map((svc) => ({
-      ...svc,
-      isActive: isNewTenant ? true : Boolean(enabledByServiceId.get(svc.id) ?? false),
-    }));
+      return (catalogServices as any[]).map((svc) => ({
+        ...svc,
+        isActive: isNewTenant ? true : Boolean(enabledByServiceId.get(svc.id) ?? false),
+      }));
+    });
   }
 
   @Get('rates')
@@ -401,67 +409,78 @@ export class StoreController {
   ) {
     const claims = verifyRequestSession(req, authHeader);
     const tenantId = this.resolveTargetTenantId(claims)!;
-    const [storeRates, garmentSettings] = await Promise.all([
-      this.prisma.storeServiceRate.findMany({
-        where: { tenantId },
-        select: {
-          id: true,
-          tenantId: true,
-          categoryId: true,
-          garmentTypeId: true,
-          serviceId: true,
-          basePrice: true,
-          isVisibleInPos: true,
-          category: { select: { name: true, nameTe: true } as any },
-          garmentType: {
-            select: {
-              name: true,
-              nameTe: true,
-              slug: true,
-              imageUrl: true,
-              isPopular: true,
-              defaultTurnaroundDays: true,
-            } as any,
+    return runtimeCache.getOrLoad(`store:rates:${tenantId}`, 300_000, async () => {
+      await this.storeService.warmGlobalCatalog();
+      const globalCatalog = await runtimeCache.getOrLoad('catalog:global:all', 300_000, async () => ({
+        categories: [] as any[],
+        garmentTypes: [] as any[],
+        services: [] as any[],
+      }));
+
+      const [storeRates, garmentSettings] = await Promise.all([
+        this.prisma.storeServiceRate.findMany({
+          where: { tenantId },
+          select: {
+            id: true,
+            tenantId: true,
+            categoryId: true,
+            garmentTypeId: true,
+            serviceId: true,
+            basePrice: true,
+            isVisibleInPos: true,
+            createdAt: true,
           },
-          service: { select: { name: true, nameTe: true } as any },
-        },
-        orderBy: [{ garmentType: { sortOrder: 'asc' } }, { createdAt: 'asc' }],
-      }),
-      this.storeGarmentSettingDelegate.findMany({
-        where: { tenantId },
-      }),
-    ]);
+          orderBy: { createdAt: 'asc' },
+        }),
+        this.storeGarmentSettingDelegate.findMany({
+          where: { tenantId },
+        }),
+      ]);
 
-    const gSettingMap = new Map<string, any>(
-      (garmentSettings as any[]).map((s) => [s.garmentTypeId, s]),
-    );
+      const catMap = new Map<string, any>((globalCatalog.categories as any[]).map((c) => [c.id, c]));
+      const gtMap = new Map<string, any>((globalCatalog.garmentTypes as any[]).map((g) => [g.id, g]));
+      const svcMap = new Map<string, any>((globalCatalog.services as any[]).map((s) => [s.id, s]));
+      const gSettingMap = new Map<string, any>(
+        (garmentSettings as any[]).map((s) => [s.garmentTypeId, s]),
+      );
 
-    return (storeRates as any[]).map((r) => {
-      const gs = gSettingMap.get(r.garmentTypeId);
-      const isGarmentEnabled = gs ? Boolean(gs.isEnabled) : true;
-      return {
-        id: r.id,
-        tenantId: r.tenantId,
-        categoryId: r.categoryId,
-        categoryName: r.category?.name || '',
-        categoryNameTe: r.category?.nameTe || '',
-        garmentTypeId: r.garmentTypeId,
-        garmentTypeName: r.garmentType?.name || '',
-        garmentTypeNameTe: r.garmentType?.nameTe || '',
-        garmentSlug: r.garmentType?.slug || '',
-        imageUrl: gs?.customImageUrl || r.garmentType?.imageUrl || '',
-        isPopular:
-          gs?.isPopular !== null && gs?.isPopular !== undefined
-            ? Boolean(gs.isPopular)
-            : Boolean(r.garmentType?.isPopular),
-        isGarmentEnabled,
-        defaultTurnaroundDays: r.garmentType?.defaultTurnaroundDays ?? 2,
-        serviceId: r.serviceId,
-        serviceName: r.service?.name || '',
-        serviceNameTe: r.service?.nameTe || '',
-        basePrice: Number(r.basePrice ?? 0),
-        isVisibleInPos: Boolean(r.isVisibleInPos) && isGarmentEnabled,
-      };
+      return (storeRates as any[])
+        .sort((a, b) => {
+          const sa = gtMap.get(a.garmentTypeId)?.sortOrder ?? 9999;
+          const sb = gtMap.get(b.garmentTypeId)?.sortOrder ?? 9999;
+          if (sa !== sb) return sa - sb;
+          return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+        })
+        .map((r) => {
+          const cat = catMap.get(r.categoryId);
+          const gt = gtMap.get(r.garmentTypeId);
+          const svc = svcMap.get(r.serviceId);
+          const gs = gSettingMap.get(r.garmentTypeId);
+          const isGarmentEnabled = gs ? Boolean(gs.isEnabled) : true;
+          return {
+            id: r.id,
+            tenantId: r.tenantId,
+            categoryId: r.categoryId,
+            categoryName: cat?.name || '',
+            categoryNameTe: cat?.nameTe || '',
+            garmentTypeId: r.garmentTypeId,
+            garmentTypeName: gt?.name || '',
+            garmentTypeNameTe: gt?.nameTe || '',
+            garmentSlug: gt?.slug || '',
+            imageUrl: gs?.customImageUrl || gt?.imageUrl || '',
+            isPopular:
+              gs?.isPopular !== null && gs?.isPopular !== undefined
+                ? Boolean(gs.isPopular)
+                : Boolean(gt?.isPopular),
+            isGarmentEnabled,
+            defaultTurnaroundDays: gt?.defaultTurnaroundDays ?? 2,
+            serviceId: r.serviceId,
+            serviceName: svc?.name || '',
+            serviceNameTe: svc?.nameTe || '',
+            basePrice: Number(r.basePrice ?? 0),
+            isVisibleInPos: Boolean(r.isVisibleInPos) && isGarmentEnabled,
+          };
+        });
     });
   }
 
@@ -471,52 +490,40 @@ export class StoreController {
     @Headers('authorization') authHeader?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const [categories, garmentTypes, garmentSettings] = await Promise.all([
-      this.prisma.garmentCategory.findMany({
-        where: { isActive: true },
-        select: { id: true, name: true, nameTe: true, slug: true, sortOrder: true, isActive: true } as any,
-        orderBy: { sortOrder: 'asc' },
-      }),
-      this.prisma.garmentType.findMany({
-        where: { isActive: true },
-        select: {
-          id: true,
-          categoryId: true,
-          name: true,
-          nameTe: true,
-          slug: true,
-          imageUrl: true,
-          isPopular: true,
-          sortOrder: true,
-          defaultTurnaroundDays: true,
-          isActive: true,
-        } as any,
-        orderBy: { sortOrder: 'asc' },
-      }),
-      this.storeGarmentSettingDelegate.findMany({
-        where: { tenantId: claims.tenantId },
-      }),
-    ]);
+    const tenantId = this.resolveTargetTenantId(claims) || claims.tenantId;
+    return runtimeCache.getOrLoad(`store:meta:${tenantId}`, 300_000, async () => {
+      await this.storeService.warmGlobalCatalog();
+      const globalCatalog = await runtimeCache.getOrLoad('catalog:global:all', 300_000, async () => ({
+        categories: [] as any[],
+        garmentTypes: [] as any[],
+        services: [] as any[],
+      }));
+      const categories = globalCatalog.categories;
+      const garmentTypes = globalCatalog.garmentTypes;
+      const garmentSettings = await this.storeGarmentSettingDelegate.findMany({
+        where: { tenantId },
+      });
 
-    const gSettingMap = new Map<string, any>(
-      (garmentSettings as any[]).map((s) => [s.garmentTypeId, s]),
-    );
+      const gSettingMap = new Map<string, any>(
+        (garmentSettings as any[]).map((s) => [s.garmentTypeId, s]),
+      );
 
-    return {
-      categories,
-      garmentTypes: (garmentTypes as any[]).map((gt) => {
-        const gs = gSettingMap.get(gt.id);
-        return {
-          ...gt,
-          imageUrl: gs?.customImageUrl || gt.imageUrl || '',
-          isPopular:
-            gs?.isPopular !== null && gs?.isPopular !== undefined
-              ? Boolean(gs.isPopular)
-              : Boolean(gt.isPopular),
-          isEnabled: gs ? Boolean(gs.isEnabled) : true,
-        };
-      }),
-    };
+      return {
+        categories,
+        garmentTypes: (garmentTypes as any[]).map((gt) => {
+          const gs = gSettingMap.get(gt.id);
+          return {
+            ...gt,
+            imageUrl: gs?.customImageUrl || gt.imageUrl || '',
+            isPopular:
+              gs?.isPopular !== null && gs?.isPopular !== undefined
+                ? Boolean(gs.isPopular)
+                : Boolean(gt.isPopular),
+            isEnabled: gs ? Boolean(gs.isEnabled) : true,
+          };
+        }),
+      };
+    });
   }
 
   @Get('catalog-hierarchy')
@@ -524,18 +531,22 @@ export class StoreController {
     @Req() req: any,
     @Headers('authorization') authHeader?: string,
   ) {
-    const [meta, services, rates] = await Promise.all([
-      this.getCatalogMeta(req, authHeader),
-      this.getServicesCatalog(req, authHeader),
-      this.getStoreRatesSection(req, authHeader),
-    ]);
+    const claims = verifyRequestSession(req, authHeader);
+    const tenantId = this.resolveTargetTenantId(claims) || claims.tenantId;
+    return runtimeCache.getOrLoad(`store:hierarchy:${tenantId}`, 300_000, async () => {
+      const [meta, services, rates] = await Promise.all([
+        this.getCatalogMeta(req, authHeader),
+        this.getServicesCatalog(req, authHeader),
+        this.getStoreRatesSection(req, authHeader),
+      ]);
 
-    return {
-      categories: meta.categories,
-      garmentTypes: meta.garmentTypes,
-      services,
-      rates,
-    };
+      return {
+        categories: meta.categories,
+        garmentTypes: meta.garmentTypes,
+        services,
+        rates,
+      };
+    });
   }
 
   @Get('services')
@@ -610,6 +621,9 @@ export class StoreController {
       },
     });
 
+    runtimeCache.invalidateCatalogGlobal();
+    runtimeCache.invalidateTenant(tenantId);
+
     return {
       ...garmentService,
       name: garmentService.name,
@@ -637,6 +651,7 @@ export class StoreController {
       tenantId,
     );
     if (!updated) throw new NotFoundException('Garment service not found.');
+    runtimeCache.invalidateTenant(tenantId);
     return updated;
   }
 
@@ -677,6 +692,7 @@ export class StoreController {
       }
       if (body.isActive !== undefined) patch.isActive = Boolean(body.isActive);
       const updated = await this.prisma.service.update({ where: { id }, data: patch });
+      runtimeCache.invalidateTenant(tenantId);
       return this.mapServiceDto(updated);
     }
 
@@ -704,6 +720,8 @@ export class StoreController {
       },
     });
 
+    runtimeCache.invalidateTenant(tenantId);
+
     return {
       ...garmentSvc,
       name: targetName,
@@ -726,6 +744,7 @@ export class StoreController {
     const usageCount = await this.prisma.orderItem.count({ where: { serviceId: id } });
     if (usageCount === 0) {
       await this.prisma.service.delete({ where: { id } });
+      runtimeCache.invalidateTenant(tenantId);
       return { deleted: true, archived: false };
     }
     await this.prisma.service.update({
@@ -737,6 +756,7 @@ export class StoreController {
           : `[ARCHIVED] ${existing.itemName}`,
       },
     });
+    runtimeCache.invalidateTenant(tenantId);
     return {
       deleted: true,
       archived: true,
