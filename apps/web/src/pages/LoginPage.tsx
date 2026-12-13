@@ -11,6 +11,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
+import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
 
 interface LoginPageProps {
   onLoginSuccess: (payload: { user: any; tenant: any }) => void;
@@ -127,8 +128,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             className="w-11 h-11 rounded-2xl object-contain shrink-0 border border-slate-200/80 dark:border-slate-800 bg-white p-1"
           />
           <div>
-            <h1 className="text-xl font-semibold text-slate-900 dark:text-white tracking-tight">
-              VastraDesk
+            <h1 className="text-xl tracking-tight">
+              <VastraDeskWordmark />
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Garment Billing, Rack Tracking &amp; WhatsApp Receipts

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
+import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
 import { LanguageSwitch, pickLabel, useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
 import { toast } from '../components/Toast';
@@ -419,7 +420,7 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
             </button>
             <div>
               <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
-                {storeInfo?.name || 'VastraDesk'}
+                {storeInfo?.name || <VastraDeskWordmark />}
                 {storeInfo?.storeCode && (
                   <span className="ml-2 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold">
                     {storeInfo.storeCode}

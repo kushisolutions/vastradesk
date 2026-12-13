@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { VastraDeskWordmark } from './VastraDeskWordmark';
 import { ClipboardList, Layers, BarChart3, Sparkles, Stamp } from 'lucide-react';
 
 export type StorePortalTab = 'pos' | 'orders' | 'pricing' | 'reports';
@@ -49,8 +50,8 @@ export const StoreTopNav: React.FC<StoreTopNavProps> = ({
             />
           )}
           <div className="leading-tight">
-            <p className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
-              VastraDesk
+            <p className="text-sm tracking-tight">
+              <VastraDeskWordmark />
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {storeName} · {storeCode}
