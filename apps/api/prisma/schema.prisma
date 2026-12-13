@@ -201,6 +201,7 @@ model StoreServiceSetting {
   tenantId  String
   serviceId String
   isEnabled Boolean  @default(true)
+  isHidden  Boolean  @default(false)
   updatedAt DateTime @updatedAt
 
   tenant  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)

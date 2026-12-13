@@ -654,12 +654,10 @@ export class OrdersController {
     }
 
     const isExpress = Boolean(body.expressDelivery) || hasExpressItem;
-    const configuredExpressFee = Number((tenant as any).expressFee ?? 40);
-    const expressFee = isExpress
-      ? body.expressFee !== undefined && !Number.isNaN(Number(body.expressFee))
-        ? Math.max(0, Number(body.expressFee))
-        : Math.max(0, configuredExpressFee)
-      : 0;
+    const totalPieces = orderItemsData.reduce((sum, item) => sum + item.quantity, 0);
+    const expressSlabs = totalPieces > 0 ? Math.ceil(totalPieces / 10) : 0;
+    const configuredExpressFee = Math.max(0, Number((tenant as any).expressFee ?? 40));
+    const expressFee = isExpress ? configuredExpressFee * expressSlabs : 0;
 
     const preTaxAmount = itemsSubtotal + expressFee;
     const gstEnabled = Boolean((tenant as any).gstEnabled);
@@ -753,6 +751,24 @@ export class OrdersController {
             `Express slots for ${deliveryDateKey} (${expressLimit}/${expressLimit}) are full. Please choose another date or disable Express Priority.`,
           );
         }
+      }
+    }
+
+    if (isExpress && existingCustomer) {
+      const existingUserExpress = await this.prisma.order.findFirst({
+        where: {
+          tenantId,
+          customerId: existingCustomer.id,
+          status: { not: 'CANCELLED' } as any,
+          expectedDeliveryAt: { gte: dayStart, lte: dayEnd },
+          OR: [{ expressDelivery: true }, { expressFee: { gt: 0 } }],
+        } as any,
+        select: { id: true, orderNumber: true },
+      });
+      if (existingUserExpress) {
+        throw new BadRequestException(
+          `Express Priority limit: Mobile ${phone} already has Express order ${existingUserExpress.orderNumber} for ${deliveryDateKey}. Only 1 Express order per registered mobile number per day is allowed.`,
+        );
       }
     }
 

@@ -93,6 +93,7 @@ const EN_TO_TE: Record<string, string> = {
   'Bill Receipt': 'బిల్లు రసీదు',
   'Customer': 'కస్టమర్',
   'Expected Delivery': 'డెలివరీ తేదీ',
+  'Expected Date': 'డెలివరీ తేదీ',
   'Payment Mode': 'చెల్లింపు విధానం',
   'Unpaid (Pay on Pickup)': 'చెల్లించలేదు (పికప్ వద్ద చెల్లించండి)',
 
