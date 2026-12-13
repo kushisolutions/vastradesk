@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
+import { getPlanTierVisual } from '../lib/planTierTheme';
 import {
   ShieldCheck,
   Store,
@@ -798,6 +799,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
               {(['TRIAL', 'STARTER', 'GROWTH', 'PRO'] as AdminPlanTier[]).map((tier) => {
                 const info = PLAN_PRESETS[tier];
+                const tv = getPlanTierVisual(tier);
                 const selected = planTier === tier;
                 const priceBadge = formatPlanPriceBadge(tier, billingCycle);
                 return (
@@ -806,26 +808,23 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     type="button"
                     onClick={() => setPlanTier(tier)}
                     className={`text-left p-4 rounded-2xl border transition flex flex-col justify-between gap-2 ${
-                      selected
-                        ? 'border-[#4F46E5] bg-indigo-50/70 dark:bg-indigo-950/50 ring-2 ring-[#4F46E5]/20'
-                        : 'border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800/40 hover:border-slate-300 dark:hover:border-slate-600'
+                      selected ? tv.cardSelectedClass : tv.cardClass
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                        {info.name}
+                      <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                        {tv.emoji && <span>{tv.emoji}</span>}
+                        <span>{info.name}</span>
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums ${
-                          selected
-                            ? 'bg-[#4F46E5] text-white'
-                            : 'bg-white dark:bg-slate-900 text-[#4338CA] dark:text-indigo-300 border border-slate-200 dark:border-slate-700'
+                          selected ? tv.buttonClass : tv.badgeClass
                         }`}
                       >
                         {priceBadge}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                    <p className="text-[11px] text-slate-700 tabular-nums">
                       {info.waQuotaMonthly.toLocaleString('en-IN')} WA/mo · {info.staffLabel}
                     </p>
                   </button>
@@ -965,8 +964,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                               <span className="px-2.5 py-0.5 rounded-lg bg-[#EEF2FF] dark:bg-indigo-950 text-[#4338CA] dark:text-indigo-300 text-[11px] font-extrabold tabular-nums">
                                 {owner.storeCode}
                               </span>
-                              <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-extrabold">
-                                {activePlan}
+                              <span className={`px-2.5 py-0.5 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 ${getPlanTierVisual(activePlan).badgeClass}`}>
+                                {getPlanTierVisual(activePlan).emoji && (
+                                  <span>{getPlanTierVisual(activePlan).emoji}</span>
+                                )}
+                                <span>{activePlan}</span>
                               </span>
                               <span
                                 className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${getSubscriptionBadgeClass(
@@ -981,7 +983,12 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                               {owner.name}
                             </h3>
                             <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                              <strong>{owner.storeName}</strong> ·{' '}
+                              <strong>
+                                {getPlanTierVisual(activePlan).emoji
+                                  ? `${getPlanTierVisual(activePlan).emoji} `
+                                  : ''}
+                                {owner.storeName}
+                              </strong>{' '}·{' '}
                               <span className="text-slate-500">{owner.phone}</span>
                             </p>
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">

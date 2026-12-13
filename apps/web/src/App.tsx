@@ -10,6 +10,7 @@ import {
 } from './components/ProfileSettingsModal';
 import { PosPage } from './pages/PosPage';
 import { VastraDeskWordmark } from './components/VastraDeskWordmark';
+import { getPlanTierVisual } from './lib/planTierTheme';
 import type { OrderStatusFilter } from './pages/OrdersPage';
 import { LoginPage } from './pages/LoginPage';
 import { PublicSitePage } from './pages/PublicSitePage';
@@ -441,6 +442,14 @@ function AppInner() {
         <header className="w-full bg-white border-b border-slate-200/80 px-4 sm:px-6 h-16 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-2">
+              {getPlanTierVisual(tenant.planTier).emoji && (
+                <span
+                  title={getPlanTierVisual(tenant.planTier).title}
+                  className="text-sm leading-none shrink-0 select-none"
+                >
+                  {getPlanTierVisual(tenant.planTier).emoji}
+                </span>
+              )}
               <span className="text-[15px] font-extrabold text-slate-900">
                 {(tenant.name || tenant.storeCode || 'VastraDesk Store').trim()}
               </span>
@@ -483,21 +492,23 @@ function AppInner() {
                   and customer notifications.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
-                  <div className="rounded-xl border border-slate-200 p-3">
-                    <p className="font-bold text-slate-900">Starter</p>
-                    <p className="text-base font-extrabold text-[#4F46E5] mt-0.5">₹999/mo</p>
-                    <p className="text-slate-500 mt-1">800 WA · 1 Staff</p>
-                  </div>
-                  <div className="rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/50 p-3">
-                    <p className="font-bold text-slate-900">Growth</p>
-                    <p className="text-base font-extrabold text-[#4338CA] mt-0.5">₹1,499/mo</p>
-                    <p className="text-slate-600 mt-1">2,500 WA · Photo Proof</p>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 p-3">
-                    <p className="font-bold text-slate-900">Pro</p>
-                    <p className="text-base font-extrabold text-[#4F46E5] mt-0.5">₹2,499/mo</p>
-                    <p className="text-slate-500 mt-1">6,000 WA · Multi-Staff</p>
-                  </div>
+                  {[
+                    { tier: 'STARTER' as const, name: 'Starter', price: '₹999/mo', sub: '800 WA · 1 Staff' },
+                    { tier: 'GROWTH' as const, name: 'Growth', price: '₹1,499/mo', sub: '2,500 WA · Photo Proof' },
+                    { tier: 'PRO' as const, name: 'Pro', price: '₹2,499/mo', sub: '6,000 WA · Multi-Staff' },
+                  ].map((item) => {
+                    const tv = getPlanTierVisual(item.tier);
+                    return (
+                      <div key={item.tier} className={`rounded-xl border p-3 ${tv.cardClass}`}>
+                        <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <span>{tv.emoji}</span>
+                          <span>{item.name}</span>
+                        </p>
+                        <p className={`text-base font-extrabold mt-0.5 ${tv.priceClass}`}>{item.price}</p>
+                        <p className="text-slate-600 mt-1">{item.sub}</p>
+                      </div>
+                    );
+                  })}
                 </div>
                 <div className="pt-2 flex items-center justify-end gap-3">
                   <button
@@ -543,6 +554,7 @@ function AppInner() {
         storeId={tenant.storeCode || tenant.id}
         staffName={currentUser.name}
         storeCode={tenant.storeCode}
+        planTier={tenant.planTier}
         isOnline={true}
         userName={currentUser.name}
         isStoreOwner={isStoreOwner}

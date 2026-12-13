@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ExternalLink,
   MapPin,
-  Phone,
   Loader2,
   Printer,
   Zap,
@@ -13,6 +12,7 @@ import { apiFetch } from '../lib/apiClient';
 import { OrderStepper } from '../components/OrderStepper';
 import { UpiQrCode } from '../components/UpiQrCode';
 import { GarmentIcon } from '../components/GarmentIcon';
+import { getPlanTierVisual } from '../lib/planTierTheme';
 import { LanguageSwitch, pickLabel, useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
 
@@ -170,8 +170,16 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                 className="w-11 h-11 rounded-2xl object-contain shrink-0 border border-slate-200/80 dark:border-slate-800 bg-white p-1"
               />
               <div>
-                <h1 className="text-lg font-semibold text-slate-900 dark:text-white">
-                  {tenant.name}
+                <h1 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  {getPlanTierVisual(tenant.planTier).emoji && (
+                    <span
+                      title={getPlanTierVisual(tenant.planTier).title}
+                      className="leading-none shrink-0 select-none"
+                    >
+                      {getPlanTierVisual(tenant.planTier).emoji}
+                    </span>
+                  )}
+                  <span>{tenant.name}</span>
                 </h1>
                 <p className="text-xs text-slate-500">
                   {tr('Customer Digital Receipt', lang)}
@@ -346,20 +354,12 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
             </div>
           )}
 
-          {(tenant.phone || tenant.address) && (
+          {tenant.address && (
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-              {tenant.address && (
-                <span className="inline-flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" />
-                  {tenant.address}
-                </span>
-              )}
-              {tenant.phone && (
-                <a href={`tel:${tenant.phone}`} className="inline-flex items-center gap-1">
-                  <Phone className="w-3.5 h-3.5" />
-                  {tenant.phone}
-                </a>
-              )}
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5" />
+                {tenant.address}
+              </span>
             </div>
           )}
         </div>
