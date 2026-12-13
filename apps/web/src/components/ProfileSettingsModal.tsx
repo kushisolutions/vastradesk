@@ -631,11 +631,11 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4 overflow-hidden overscroll-contain"
+      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden overscroll-contain"
     >
-      <div className="bg-white text-slate-900 border border-slate-200 rounded-3xl max-w-2xl w-full max-h-[90dvh] overflow-hidden overscroll-contain shadow-2xl flex flex-col">
+      <div className="bg-white text-slate-900 border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-2xl w-full max-h-[92dvh] overflow-hidden overscroll-contain shadow-2xl flex flex-col">
         {/* Title Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900">
               {tr(SECTION_TITLES[section], lang)}
@@ -656,7 +656,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         </div>
 
         {/* Form Body */}
-        <div className="p-6 overflow-y-auto overscroll-contain space-y-4 bg-white flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-4 bg-white flex-1">
           {statusMessage && (
             <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1323,7 +1323,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         </div>
 
         {/* Bottom-Right Actions Footer */}
-        <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom,0px))] border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
             <button
               type="button"
               onClick={onClose}

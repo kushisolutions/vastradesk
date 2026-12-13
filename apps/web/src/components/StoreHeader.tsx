@@ -106,7 +106,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
   return (
     <header className="sticky top-0 z-40 w-full bg-white border-b border-slate-200/80 text-slate-900">
       {/* Row 1: Brand + Desktop Nav + Global Language Switch + Profile */}
-      <div className="w-full px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="w-full px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))]">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 md:flex-initial">
           {faviconFailed ? (
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#4F46E5] text-white flex items-center justify-center shadow-xs shrink-0">
@@ -168,7 +168,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <nav
             aria-label="Primary Store Navigation"
-            className="hidden md:flex items-center gap-1.5 flex-nowrap py-1"
+            className="hidden lg:flex items-center gap-1.5 flex-nowrap py-1"
           >
             {visibleTabs.map((tab) => {
               const Icon = tab.icon;
@@ -314,27 +314,52 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
         </div>
       </div>
 
-      {/* Row 2 (Mobile & Tablet < md): Clean Horizontally Scrollable Navigation Tabs */}
+      {/* Mobile & Tablet (< lg): Native-style Fixed Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Store Navigation"
-        className="flex md:hidden items-center gap-1.5 px-3 py-2 border-t border-slate-100 bg-slate-50/70 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
+        className={`lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-6px_24px_rgba(15,23,42,0.07)] grid ${
+          visibleTabs.length === 4
+            ? 'grid-cols-4'
+            : visibleTabs.length === 3
+              ? 'grid-cols-3'
+              : 'grid-cols-2'
+        } gap-1 px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom,0px))] pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))]`}
       >
         {visibleTabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeRoute === tab.id;
+          const shortLabel =
+            tab.id === 'pos'
+              ? lang === 'te'
+                ? 'బిల్లింగ్'
+                : 'Billing'
+              : tab.id === 'orders'
+                ? lang === 'te'
+                  ? 'ఆర్డర్లు'
+                  : 'Orders'
+                : tab.id === 'pricing'
+                  ? lang === 'te'
+                    ? 'ధరలు'
+                    : 'Pricing'
+                  : lang === 'te'
+                    ? 'నివేదికలు'
+                    : 'Reports';
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => onNavigate(tab.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+              aria-current={active ? 'page' : undefined}
+              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition ${
                 active
-                  ? 'bg-[#EEF2FF] text-[#4338CA] border border-[#C7D2FE]'
-                  : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
+                  ? 'bg-[#EEF2FF] text-[#4338CA]'
+                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
               }`}
             >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>{tr(tab.label, lang)}</span>
+              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#4F46E5]' : ''}`} />
+              <span className="text-[10px] font-bold leading-tight truncate max-w-full">
+                {shortLabel}
+              </span>
             </button>
           );
         })}

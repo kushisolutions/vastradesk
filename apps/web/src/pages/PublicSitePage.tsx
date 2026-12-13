@@ -561,38 +561,66 @@ const HeroProductSection: React.FC<{
           onMouseEnter={() => setPaused(true)}
           onMouseLeave={() => setPaused(false)}
         >
-          <div className="bg-white border border-slate-200/90 rounded-3xl shadow-lg shadow-slate-200/40 overflow-hidden">
-            {/* Window Top Bar */}
-            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-400 shrink-0" />
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" />
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
-                <span className="text-[11px] font-semibold text-slate-400 ml-2 truncate">
-                  vastradesk.co.in
-                </span>
+          <div className="bg-white border border-slate-200/90 rounded-3xl shadow-xl shadow-indigo-500/10 ring-1 ring-slate-900/5 overflow-hidden">
+            {/* Interactive App Preview Switcher Header */}
+            <div className="px-4 py-3 bg-white border-b border-slate-200/80 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Live Preview</span>
+                  </span>
+                  <span className="text-xs tracking-tight truncate">
+                    <VastraDeskWordmark />
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handlePrevSlide}
+                    aria-label="Previous preview screen"
+                    className="w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center justify-center transition"
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNextSlide}
+                    aria-label="Next preview screen"
+                    className="w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold inline-flex items-center justify-center transition"
+                  >
+                    ›
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[11px] font-semibold text-indigo-300 px-2 py-0.5 rounded-md bg-white/10">
-                  {activeSlide.badge}
-                </span>
-                <button
-                  type="button"
-                  onClick={handlePrevSlide}
-                  aria-label="Previous preview screen"
-                  className="w-6 h-6 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center justify-center transition"
-                >
-                  ‹
-                </button>
-                <button
-                  type="button"
-                  onClick={handleNextSlide}
-                  aria-label="Next preview screen"
-                  className="w-6 h-6 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center justify-center transition"
-                >
-                  ›
-                </button>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {CAROUSEL_SLIDES.map((s, idx) => {
+                  const isCurrent = idx === slideIndex;
+                  const shortName =
+                    s.id === 'pos'
+                      ? 'Counter POS'
+                      : s.id === 'whatsapp'
+                        ? 'WhatsApp'
+                        : s.id === 'racks'
+                          ? 'Orders & Racks'
+                          : 'Rate Card';
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setSlideIndex(idx)}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 transition ${
+                        isCurrent
+                          ? 'bg-[#4F46E5] text-white shadow-xs'
+                          : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+                      }`}
+                    >
+                      {shortName}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

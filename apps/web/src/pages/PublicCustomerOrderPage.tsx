@@ -447,7 +447,7 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
 
           <div className="flex flex-wrap items-center gap-2.5">
             {stores.length > 1 && (
-              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 max-w-full min-w-0">
                 <Store className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                 <select
                   value={selectedStoreCode}
@@ -456,7 +456,7 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
                     setSelectedStoreCode(nextCode);
                     onNavigate(`/order/${nextCode}`);
                   }}
-                  className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none"
+                  className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none max-w-[170px] sm:max-w-none truncate"
                 >
                   {stores.map((s) => (
                     <option key={s.id} value={s.storeCode}>
@@ -472,7 +472,7 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
         </div>
       </header>
 
-      <main className="max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6 grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start overflow-x-hidden">
+      <main className="max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 lg:pb-8 grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start overflow-x-clip">
         {/* Left: Catalogue Explorer */}
         <div className="lg:col-span-8 space-y-4">
           {/* Search + Category Pills */}
@@ -569,7 +569,7 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-3.5">
                 {visibleGarments.map((g) => {
                   const chosenRateId = cardSelectedRateId[g.id] || g.rates[0]?.rateId;
                   const chosenRate =
@@ -732,8 +732,9 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
 
         {/* Right: Order Cart & Checkout */}
         <form
+          id="customer-order-cart"
           onSubmit={handleSubmitOrder}
-          className="lg:col-span-4 bg-white border border-slate-200/80 rounded-3xl p-5 shadow-2xs space-y-4 lg:sticky lg:top-20"
+          className="lg:col-span-4 bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 shadow-2xs space-y-4 lg:sticky lg:top-20 scroll-mt-20"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
@@ -921,6 +922,23 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
           </button>
         </form>
       </main>
+
+      {cart.length > 0 && (
+        <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-white via-white/95 to-transparent">
+          <button
+            type="button"
+            onClick={() => {
+              document.getElementById('customer-order-cart')?.scrollIntoView({ behavior: 'smooth' });
+            }}
+            className="w-full py-3 px-4 rounded-2xl bg-[#4F46E5] hover:bg-indigo-700 text-white shadow-xl flex items-center justify-between text-xs font-extrabold tabular-nums"
+          >
+            <span>
+              {totals.totalPieces} {lang === 'te' ? 'వస్త్రాలు' : 'pcs'} · ₹{totals.grandTotal}
+            </span>
+            <span>{lang === 'te' ? 'కార్ట్ చూడండి ↓' : 'View Cart & Checkout ↓'}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };
