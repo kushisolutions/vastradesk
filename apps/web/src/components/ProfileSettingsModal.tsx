@@ -16,7 +16,7 @@ import { UpiQrCode } from './UpiQrCode';
 import { toast } from './Toast';
 import { useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
-import { getPlanTierVisual } from '../lib/planTierTheme';
+import { getPlanTierVisual, getStorePlanSummary } from '../lib/planTierTheme';
 
 export type SettingsSection = 'profile' | 'upi' | 'password' | 'staff' | 'billing';
 
@@ -54,6 +54,7 @@ const PLAN_OPTIONS: Array<{
   waQuota: number;
   staffLimitLabel: string;
   maxStaff: number;
+  popular?: boolean;
 }> = [
   {
     tier: 'STARTER',
@@ -72,6 +73,7 @@ const PLAN_OPTIONS: Array<{
     waQuota: 2500,
     staffLimitLabel: 'Up to 5 Staff',
     maxStaff: 5,
+    popular: true,
   },
   {
     tier: 'PRO',
@@ -123,6 +125,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [pendingDeleteStaff, setPendingDeleteStaff] = useState<any | null>(null);
   const [sharedCredential, setSharedCredential] = useState<{
     name: string;
     phone: string;
@@ -143,26 +146,20 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const role = String(user?.role || 'OWNER').toUpperCase();
   const isStoreOwner = role === 'OWNER' || role === 'SUPER_ADMIN';
 
-  const currentTier = String(tenant?.planTier || 'TRIAL').toUpperCase();
+  const planSummary = getStorePlanSummary(tenant);
+  const currentTier = planSummary.tier;
+  const isTrialAccount = planSummary.isTrial;
+  const planVisual = planSummary.visual;
+
   const currentCycle: 'MONTHLY' | 'ANNUAL' =
     String(tenant?.billingCycle || '').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
-  const currentSubStatus = String(
-    tenant?.subscriptionStatus || (currentTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
-  ).toUpperCase();
-  const activeExpiry =
-    currentTier === 'TRIAL' ? tenant?.trialEndsAt : tenant?.currentPeriodEnd;
+  const activeExpiry = planSummary.endsAt;
   const expiryMs = activeExpiry ? new Date(activeExpiry).getTime() : NaN;
   const remainingMs = !Number.isNaN(expiryMs) ? expiryMs - Date.now() : Infinity;
 
-  const isPeriodExpired =
-    currentSubStatus === 'EXPIRED' ||
-    currentSubStatus === 'HALTED' ||
-    currentSubStatus === 'CANCELLED' ||
-    (!Number.isNaN(expiryMs) && remainingMs <= 0);
-
+  const isPeriodExpired = planSummary.accessState === 'EXPIRED';
   const isActivePaidSubscription =
-    currentSubStatus === 'ACTIVE' && !isPeriodExpired && currentTier !== 'TRIAL';
-
+    !isTrialAccount && planSummary.accessState === 'ACTIVE';
   const isWithin7DayRenewalWindow =
     isActivePaidSubscription && remainingMs <= SEVEN_DAYS_MS;
 
@@ -214,9 +211,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     currentCycle === selectedCycle &&
     isWithin7DayRenewalWindow;
 
-  const maxStaffCount = Number(
-    tenant?.maxStaffCount ?? (currentTier === 'PRO' ? 999 : currentTier === 'GROWTH' ? 5 : 1),
-  );
+  const maxStaffCount = planSummary.maxStaff;
   const activeStaffCount = staffList.filter((m) => m.isActive !== false).length;
   const staffCapReached =
     currentTier !== 'PRO' && maxStaffCount < 999 && activeStaffCount >= maxStaffCount;
@@ -237,29 +232,24 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setErrorMessage(null);
     setSharedCredential(null);
     setEditingMemberId(null);
+    setPendingDeleteStaff(null);
 
     if (section === 'billing') {
-      const rawTier = String(tenant?.planTier || 'TRIAL').toUpperCase();
+      const summary = getStorePlanSummary(tenant);
+      const effectiveTier = summary.tier;
       const initialTier: 'STARTER' | 'GROWTH' | 'PRO' = ['STARTER', 'GROWTH', 'PRO'].includes(
-        rawTier,
+        effectiveTier,
       )
-        ? (rawTier as 'STARTER' | 'GROWTH' | 'PRO')
+        ? (effectiveTier as 'STARTER' | 'GROWTH' | 'PRO')
         : 'GROWTH';
 
-      const tierRankVal = TIER_RANK[initialTier] || 0;
-      const subStat = String(
-        tenant?.subscriptionStatus || (rawTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
-      ).toUpperCase();
-      const expRaw = rawTier === 'TRIAL' ? tenant?.trialEndsAt : tenant?.currentPeriodEnd;
+      const tierRankVal = TIER_RANK[effectiveTier] || 0;
+      const expRaw = summary.endsAt;
       const expTime = expRaw ? new Date(expRaw).getTime() : NaN;
       const remTime = !Number.isNaN(expTime) ? expTime - Date.now() : Infinity;
-      const expired =
-        subStat === 'EXPIRED' ||
-        subStat === 'HALTED' ||
-        subStat === 'CANCELLED' ||
-        (!Number.isNaN(expTime) && remTime <= 0);
+      const paidActive = !summary.isTrial && summary.accessState === 'ACTIVE';
 
-      if (!expired && subStat === 'ACTIVE' && rawTier !== 'TRIAL') {
+      if (paidActive) {
         const within7Days = remTime <= SEVEN_DAYS_MS;
         if (within7Days) {
           setSelectedPlanTier(initialTier);
@@ -431,7 +421,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (staffCapReached) {
-      const capMsg = `Your ${currentTier} plan allows up to ${maxStaffCount} active staff login(s). Upgrade plan to add more staff.`;
+      const capMsg = `Your ${planVisual.shortLabel} plan allows up to ${maxStaffCount} active staff login(s). Upgrade plan to add more staff.`;
       setErrorMessage(capMsg);
       toast.error('Staff Limit Reached', capMsg);
       return;
@@ -602,10 +592,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     }
   };
 
-  const handleDeleteStaff = async (member: any) => {
-    if (!window.confirm(`Remove "${member.name}" from counter staff?`)) return;
+  const handleConfirmDeleteStaff = async () => {
+    if (!pendingDeleteStaff) return;
+    const member = pendingDeleteStaff;
     try {
       await apiFetch(`/api/v1/auth/team/${member.id}`, { method: 'DELETE' });
+      setPendingDeleteStaff(null);
       await loadStaff();
       toast.success('Staff Removed', `${member.name} removed.`);
     } catch (err: any) {
@@ -703,7 +695,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 </div>
               </div>
 
-              {isStoreOwner && (
+              {isStoreOwner && tenant && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -838,7 +830,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             <div className="space-y-4">
               <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-700">
-                  Plan Staff Allocation ({currentTier})
+                  Plan Staff Allocation ({planVisual.shortLabel})
                 </span>
                 <span className="font-extrabold text-[#4338CA] tabular-nums">
                   {activeStaffCount} /{' '}
@@ -861,6 +853,30 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                     {copiedCred ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedCred ? 'Copied' : 'Copy'}</span>
                   </button>
+                </div>
+              )}
+
+              {pendingDeleteStaff && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-rose-900">
+                    Remove <strong>{pendingDeleteStaff.name}</strong> from counter staff?
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteStaff(null)}
+                      className="px-3 py-1 rounded-lg bg-white border border-slate-200 font-semibold text-slate-700"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmDeleteStaff}
+                      className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold"
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -979,7 +995,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteStaff(member)}
+                              onClick={() => setPendingDeleteStaff(member)}
                               className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50"
                               title="Remove staff"
                             >
@@ -1002,17 +1018,19 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               className="space-y-4"
             >
               {/* Current Active Plan Banner */}
-              <div className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${getPlanTierVisual(currentTier).bannerClass}`}>
+              <div
+                className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${planVisual.bannerClass}`}
+              >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-700">Current Plan:</span>
-                    <span className={`px-2.5 py-0.5 rounded-full font-extrabold inline-flex items-center gap-1 ${getPlanTierVisual(currentTier).badgeClass}`}>
-                      {getPlanTierVisual(currentTier).emoji && (
-                        <span>{getPlanTierVisual(currentTier).emoji}</span>
-                      )}
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full font-extrabold inline-flex items-center gap-1 ${planVisual.badgeClass}`}
+                    >
+                      {planVisual.emoji && <span>{planVisual.emoji}</span>}
                       <span>
-                        {currentTier}
-                        {currentTier !== 'TRIAL'
+                        {planVisual.shortLabel}
+                        {!isTrialAccount
                           ? ` · ${currentCycle === 'ANNUAL' ? 'Annual' : 'Monthly'}`
                           : ''}
                       </span>
@@ -1030,7 +1048,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                         ? 'EXPIRED'
                         : isWithin7DayRenewalWindow
                           ? 'RENEWAL DUE'
-                          : currentSubStatus}
+                          : planSummary.stateLabel.toUpperCase()}
                     </span>
                   </div>
                   <p className="text-slate-600 tabular-nums">
@@ -1042,8 +1060,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                     ) : null}
                     Monthly WhatsApp Quota:{' '}
                     <strong className="text-slate-900">
-                      {Number(tenant?.waUsedCurrent ?? 0)} /{' '}
-                      {Number(tenant?.waQuotaMonthly ?? 150)}
+                      {Number(tenant?.waUsedCurrent ?? 0)} / {planSummary.waQuota}
                     </strong>{' '}
                     <span className="text-slate-400">(resets monthly)</span>
                   </p>
@@ -1086,7 +1103,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-stretch pt-1">
                 {PLAN_OPTIONS.map((opt) => {
                   const selectable = isPlanSelectable(opt.tier);
                   const chosen = selectedPlanTier === opt.tier && selectable;
@@ -1111,7 +1128,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       type="button"
                       disabled={!selectable}
                       onClick={() => selectable && setSelectedPlanTier(opt.tier)}
-                      className={`text-left p-4 rounded-2xl border transition flex flex-col justify-between gap-2 ${
+                      className={`text-left rounded-2xl border transition overflow-hidden flex flex-col justify-between ${
                         !selectable
                           ? `${tv.cardClass} opacity-65 cursor-not-allowed`
                           : chosen
@@ -1119,204 +1136,216 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                             : tv.cardClass
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <p className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                          <span>{tv.emoji}</span>
-                          <span>{opt.name}</span>
+                      {opt.popular ? (
+                        <div className="w-full py-1 px-2 bg-[#3F3F46] text-white text-[10px] font-bold tracking-wide text-center">
+                          Most Popular
+                        </div>
+                      ) : null}
+
+                      <div
+                        className={`p-4 flex-1 flex flex-col justify-between gap-2 ${
+                          !opt.popular ? 'pt-6' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <p className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                            <span>{tv.emoji}</span>
+                            <span>{opt.name}</span>
+                          </p>
+                          {canSwitchToAnnualHere ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                              Switch to Annual
+                            </span>
+                          ) : canRenewEarlyHere ? (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                              Renew Early
+                            </span>
+                          ) : isCurrentTierCard ? (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${tv.buttonClass}`}
+                            >
+                              Current Plan
+                            </span>
+                          ) : isLowerOrCurrentLocked ? (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">
+                              Included
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className={`text-lg font-extrabold tabular-nums ${tv.priceClass}`}>
+                          ₹{price.toLocaleString('en-IN')}
+                          <span className="text-[11px] font-medium text-slate-500">
+                            /{selectedCycle === 'ANNUAL' ? 'yr' : 'mo'}
+                          </span>
                         </p>
-                        {canSwitchToAnnualHere ? (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
-                            Switch to Annual
-                          </span>
-                        ) : canRenewEarlyHere ? (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
-                            Renew Early
-                          </span>
-                        ) : isCurrentTierCard ? (
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${tv.buttonClass}`}>
-                            Current Plan
-                          </span>
-                        ) : isLowerOrCurrentLocked ? (
-                          <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">
-                            Included
-                          </span>
-                        ) : null}
+                        <p className="text-[11px] text-slate-600 tabular-nums">
+                          {opt.waQuota.toLocaleString('en-IN')} WA/mo · {opt.staffLimitLabel}
+                        </p>
                       </div>
-                      <p className={`text-lg font-extrabold tabular-nums ${tv.priceClass}`}>
-                        ₹{price.toLocaleString('en-IN')}
-                        <span className="text-[11px] font-medium text-slate-500">
-                          /{selectedCycle === 'ANNUAL' ? 'yr' : 'mo'}
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-slate-600 tabular-nums">
-                        {opt.waQuota.toLocaleString('en-IN')} WA/mo · {opt.staffLimitLabel}
-                      </p>
                     </button>
                   );
                 })}
               </div>
 
-              {/* Accepted Payment Method Icons below Starter / Growth / Pro */}
+              {/* Accepted Payment Methods */}
               <div
-                className="flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-slate-100"
+                className="pt-2.5 border-t border-slate-100 space-y-1.5"
                 aria-label="Accepted payment methods"
               >
-                {/* Visa */}
-                <span
-                  title="Visa"
-                  aria-label="Visa"
-                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
-                >
-                  <svg viewBox="0 0 48 16" className="w-9 h-4" aria-hidden="true">
-                    <text
-                      x="24"
-                      y="13"
-                      textAnchor="middle"
-                      fill="#1A1F71"
-                      fontFamily="Arial, sans-serif"
-                      fontWeight="900"
-                      fontStyle="italic"
-                      fontSize="13"
-                      letterSpacing="0.5"
-                    >
-                      VISA
-                    </text>
-                  </svg>
-                </span>
-
-                {/* Mastercard */}
-                <span
-                  title="Mastercard"
-                  aria-label="Mastercard"
-                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
-                >
-                  <svg viewBox="0 0 36 22" className="w-7 h-5" aria-hidden="true">
-                    <circle cx="13" cy="11" r="8.5" fill="#EB001B" />
-                    <circle cx="23" cy="11" r="8.5" fill="#F79E1B" fillOpacity="0.9" />
-                  </svg>
-                </span>
-
-                {/* RuPay */}
-                <span
-                  title="RuPay"
-                  aria-label="RuPay"
-                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
-                >
-                  <svg viewBox="0 0 60 18" className="w-11 h-4" aria-hidden="true">
-                    <text
-                      x="25"
-                      y="13.5"
-                      textAnchor="middle"
-                      fill="#1E3A8A"
-                      fontFamily="Arial, sans-serif"
-                      fontWeight="800"
-                      fontStyle="italic"
-                      fontSize="11.5"
-                    >
-                      RuPay
-                    </text>
-                    <polygon points="48,3 54,9 48,15 50.5,9" fill="#F97316" />
-                    <polygon points="52.5,3 58.5,9 52.5,15 55,9" fill="#16A34A" />
-                  </svg>
-                </span>
-
-                {/* American Express */}
-                <span
-                  title="American Express"
-                  aria-label="American Express"
-                  className="h-8 px-2 rounded-lg bg-[#006FCF] border border-[#005BB0] inline-flex items-center justify-center shadow-2xs"
-                >
-                  <svg viewBox="0 0 42 16" className="w-9 h-4" aria-hidden="true">
-                    <text
-                      x="21"
-                      y="12"
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontFamily="Arial, sans-serif"
-                      fontWeight="900"
-                      fontSize="10"
-                      letterSpacing="0.4"
-                    >
-                      AMEX
-                    </text>
-                  </svg>
-                </span>
-
-                {/* UPI */}
-                <span
-                  title="UPI"
-                  aria-label="UPI"
-                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
-                >
-                  <svg viewBox="0 0 46 18" className="w-9 h-4" aria-hidden="true">
-                    <text
-                      x="17"
-                      y="13.5"
-                      textAnchor="middle"
-                      fill="#334155"
-                      fontFamily="Arial, sans-serif"
-                      fontWeight="900"
-                      fontStyle="italic"
-                      fontSize="12"
-                    >
-                      UPI
-                    </text>
-                    <polygon points="32,3 38,9 32,15 34.5,9" fill="#F97316" />
-                    <polygon points="36.5,3 42.5,9 36.5,15 39,9" fill="#16A34A" />
-                  </svg>
-                </span>
-
-                {/* PhonePe */}
-                <span
-                  title="PhonePe"
-                  aria-label="PhonePe"
-                  className="h-8 px-2.5 rounded-lg bg-[#5F259F] inline-flex items-center gap-1 justify-center shadow-2xs"
-                >
-                  <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" fill="none" aria-hidden="true">
-                    <path
-                      d="M7 7.5h10M13.5 7.5v9M13.5 11.2c0 2-1.4 3.2-3.3 3.2-1.5 0-2.5-.9-2.5-2.3 0-1.3.9-2.2 2.2-2.2h3.6"
-                      stroke="#FFFFFF"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M12.2 5.2l2.3 2.3"
-                      stroke="#FFFFFF"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </span>
-
-                {/* G Pay */}
-                <span
-                  title="Google Pay"
-                  aria-label="Google Pay"
-                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center gap-1 justify-center shadow-2xs"
-                >
-                  <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M20.64 12.2c0-.64-.06-1.25-.16-1.84H12v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 21c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.83.86-3.04.86-2.34 0-4.33-1.58-5.04-3.7H3.95v2.33A9 9 0 0 0 12 21Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M6.96 13.72A5.4 5.4 0 0 1 6.68 12c0-.6.1-1.18.28-1.72V7.95H3.95A9 9 0 0 0 3 12c0 1.45.35 2.82.95 4.05l3.01-2.33Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 6.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C16.46 3.9 14.43 3 12 3a9 9 0 0 0-8.05 4.95l3.01 2.33c.71-2.12 2.7-3.7 5.04-3.7Z"
-                    />
-                  </svg>
-                  <span className="text-[11px] font-bold text-slate-600 tracking-tight leading-none">
-                    Pay
+                <p className="text-[10px] font-semibold tracking-wide text-slate-400 text-center">
+                  All payments accepted
+                </p>
+                <div className="flex flex-nowrap items-center justify-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <span
+                    title="Visa"
+                    aria-label="Visa"
+                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
+                  >
+                    <svg viewBox="0 0 48 16" className="w-6 h-2.5" aria-hidden="true">
+                      <text
+                        x="24"
+                        y="13"
+                        textAnchor="middle"
+                        fill="#1A1F71"
+                        fontFamily="Arial, sans-serif"
+                        fontWeight="900"
+                        fontStyle="italic"
+                        fontSize="13"
+                        letterSpacing="0.5"
+                      >
+                        VISA
+                      </text>
+                    </svg>
                   </span>
-                </span>
+
+                  <span
+                    title="Mastercard"
+                    aria-label="Mastercard"
+                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
+                  >
+                    <svg viewBox="0 0 36 22" className="w-4 h-3" aria-hidden="true">
+                      <circle cx="13" cy="11" r="8.5" fill="#EB001B" />
+                      <circle cx="23" cy="11" r="8.5" fill="#F79E1B" fillOpacity="0.9" />
+                    </svg>
+                  </span>
+
+                  <span
+                    title="RuPay"
+                    aria-label="RuPay"
+                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
+                  >
+                    <svg viewBox="0 0 60 18" className="w-8 h-2.5" aria-hidden="true">
+                      <text
+                        x="25"
+                        y="13.5"
+                        textAnchor="middle"
+                        fill="#1E3A8A"
+                        fontFamily="Arial, sans-serif"
+                        fontWeight="800"
+                        fontStyle="italic"
+                        fontSize="11.5"
+                      >
+                        RuPay
+                      </text>
+                      <polygon points="48,3 54,9 48,15 50.5,9" fill="#F97316" />
+                      <polygon points="52.5,3 58.5,9 52.5,15 55,9" fill="#16A34A" />
+                    </svg>
+                  </span>
+
+                  <span
+                    title="American Express"
+                    aria-label="American Express"
+                    className="h-5 px-1.5 rounded bg-[#006FCF] border border-[#005BB0] inline-flex items-center justify-center shrink-0 shadow-2xs"
+                  >
+                    <svg viewBox="0 0 42 16" className="w-6 h-2.5" aria-hidden="true">
+                      <text
+                        x="21"
+                        y="12"
+                        textAnchor="middle"
+                        fill="#FFFFFF"
+                        fontFamily="Arial, sans-serif"
+                        fontWeight="900"
+                        fontSize="10"
+                        letterSpacing="0.4"
+                      >
+                        AMEX
+                      </text>
+                    </svg>
+                  </span>
+
+                  <span
+                    title="UPI"
+                    aria-label="UPI"
+                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
+                  >
+                    <svg viewBox="0 0 46 18" className="w-6 h-2.5" aria-hidden="true">
+                      <text
+                        x="17"
+                        y="13.5"
+                        textAnchor="middle"
+                        fill="#334155"
+                        fontFamily="Arial, sans-serif"
+                        fontWeight="900"
+                        fontStyle="italic"
+                        fontSize="12"
+                      >
+                        UPI
+                      </text>
+                      <polygon points="32,3 38,9 32,15 34.5,9" fill="#F97316" />
+                      <polygon points="36.5,3 42.5,9 36.5,15 39,9" fill="#16A34A" />
+                    </svg>
+                  </span>
+
+                  <span
+                    title="PhonePe"
+                    aria-label="PhonePe"
+                    className="h-5 px-1.5 rounded bg-[#5F259F] inline-flex items-center justify-center shrink-0 shadow-2xs"
+                  >
+                    <svg viewBox="0 0 24 24" className="w-3 h-3 shrink-0" fill="none" aria-hidden="true">
+                      <path
+                        d="M7 7.5h10M13.5 7.5v9M13.5 11.2c0 2-1.4 3.2-3.3 3.2-1.5 0-2.5-.9-2.5-2.3 0-1.3.9-2.2 2.2-2.2h3.6"
+                        stroke="#FFFFFF"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M12.2 5.2l2.3 2.3"
+                        stroke="#FFFFFF"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </span>
+
+                  <span
+                    title="Google Pay"
+                    aria-label="Google Pay"
+                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center gap-0.5 justify-center shrink-0 shadow-2xs"
+                  >
+                    <svg viewBox="0 0 24 24" className="w-2.5 h-2.5 shrink-0" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M20.64 12.2c0-.64-.06-1.25-.16-1.84H12v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 21c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.83.86-3.04.86-2.34 0-4.33-1.58-5.04-3.7H3.95v2.33A9 9 0 0 0 12 21Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M6.96 13.72A5.4 5.4 0 0 1 6.68 12c0-.6.1-1.18.28-1.72V7.95H3.95A9 9 0 0 0 3 12c0 1.45.35 2.82.95 4.05l3.01-2.33Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 6.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C16.46 3.9 14.43 3 12 3a9 9 0 0 0-8.05 4.95l3.01 2.33c.71-2.12 2.7-3.7 5.04-3.7Z"
+                      />
+                    </svg>
+                    <span className="text-[9px] font-bold text-slate-600 tracking-tight leading-none">
+                      Pay
+                    </span>
+                  </span>
+                </div>
               </div>
             </form>
           )}
@@ -1324,13 +1353,13 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
         {/* Bottom-Right Actions Footer */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 pb-[max(0.875rem,env(safe-area-inset-bottom,0px))] border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Close
-            </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Close
+          </button>
 
           {section === 'profile' && (
             <button

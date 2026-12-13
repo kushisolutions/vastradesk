@@ -4,16 +4,16 @@ import {
   Post,
   Patch,
   Delete,
-  Query,
   Body,
   Param,
+  Query,
   Req,
   Headers,
   BadRequestException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { randomBytes, scryptSync } from 'crypto';
+import { createHash, randomBytes, scryptSync } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { StoreService } from '../store/store.service';
@@ -43,6 +43,9 @@ const PLAN_CONFIG = {
 
 type SupportedPlanTier = keyof typeof PLAN_CONFIG;
 
+const ACTIVATION_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ACTIVATION_TTL_MS = 24 * 60 * 60 * 1000;
+
 let bcryptLib: any = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -57,6 +60,24 @@ function hashPassword(plain: string): string {
   return `scrypt:${salt}:${scryptSync(plain, salt, 64).toString('hex')}`;
 }
 
+function generateEightCharCode(): string {
+  const bytes = randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += ACTIVATION_ALPHABET[bytes[i] % ACTIVATION_ALPHABET.length];
+  }
+  return out;
+}
+
+function hashActivationCode(code: string): string {
+  const normalized = String(code || '').trim().toUpperCase();
+  const pepper =
+    process.env.ACTIVATION_CODE_SECRET ||
+    process.env.JWT_SECRET ||
+    'vastradesk-activation';
+  return createHash('sha256').update(`${pepper}:${normalized}`).digest('hex');
+}
+
 function normalizePhone(raw: string): string {
   const digits = (raw || '').replace(/\D/g, '');
   if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
@@ -64,12 +85,27 @@ function normalizePhone(raw: string): string {
   return digits;
 }
 
-function normalizePlanTier(raw?: string): SupportedPlanTier {
-  const upper = String(raw || 'TRIAL').trim().toUpperCase();
-  if (upper === 'STARTER' || upper === 'GROWTH' || upper === 'PRO' || upper === 'TRIAL') {
+function normalizeUsername(raw?: string | null): string | null {
+  const cleaned = String(raw || '').trim().toLowerCase();
+  return cleaned ? cleaned : null;
+}
+
+function normalizePlanTier(raw?: string | null, legacyStatus?: string | null): SupportedPlanTier {
+  const statusUpper = String(legacyStatus || '').trim().toUpperCase();
+  const upper = String(raw || '').trim().toUpperCase();
+  if (statusUpper === 'TRIALING' || upper === 'TRIAL' || !upper) {
+    return 'TRIAL';
+  }
+  if (upper === 'STARTER' || upper === 'GROWTH' || upper === 'PRO') {
     return upper;
   }
   return 'TRIAL';
+}
+
+function isMissingColumnError(err: any): boolean {
+  const code = String(err?.code || err?.meta?.code || '');
+  const msg = String(err?.message || '');
+  return code === 'P2022' || msg.includes('42703') || /column .* does not exist/i.test(msg);
 }
 
 @Controller(['admin', 'api/v1/admin'])
@@ -85,6 +121,89 @@ export class AdminController {
       throw new ForbiddenException('Super Admin access required.');
     }
     return claims;
+  }
+
+  private async dispatchActivationWhatsApp(params: {
+    phone: string;
+    ownerName: string;
+    storeName: string;
+    code: string;
+    tenantId?: string | null;
+  }): Promise<'SENT' | 'PENDING_SHARE'> {
+    const digits = normalizePhone(params.phone);
+    const e164 = digits.length === 10 ? `91${digits}` : digits;
+    const token = process.env.WHATSAPP_ACCESS_TOKEN || process.env.WA_ACCESS_TOKEN;
+    const phoneNumberId =
+      process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.WA_PHONE_NUMBER_ID;
+    const templateName =
+      process.env.WHATSAPP_ACTIVATION_TEMPLATE || 'vastradesk_owner_activation';
+
+    let status: 'SENT' | 'PENDING_SHARE' = 'PENDING_SHARE';
+    let providerMessageId: string | null = null;
+    let errorMessage: string | null = 'WhatsApp dispatch paused; share code with owner from Admin.';
+
+    if (token && phoneNumberId && typeof fetch === 'function') {
+      try {
+        const resp = await fetch(
+          `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: e164,
+              type: 'template',
+              template: {
+                name: templateName,
+                language: { code: 'en' },
+                components: [
+                  {
+                    type: 'body',
+                    parameters: [
+                      { type: 'text', text: params.ownerName },
+                      { type: 'text', text: params.storeName },
+                      { type: 'text', text: params.code },
+                    ],
+                  },
+                ],
+              },
+            }),
+          },
+        );
+        const json: any = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+          status = 'SENT';
+          providerMessageId = json?.messages?.[0]?.id || null;
+          errorMessage = null;
+        } else {
+          status = 'PENDING_SHARE';
+          errorMessage = json?.error?.message || `HTTP ${resp.status}`;
+        }
+      } catch (err: any) {
+        status = 'PENDING_SHARE';
+        errorMessage = err?.message || 'WhatsApp dispatch failed';
+      }
+    }
+
+    if (params.tenantId) {
+      await (this.prisma as any).whatsAppLog
+        ?.create?.({
+          data: {
+            tenantId: params.tenantId,
+            customerPhone: digits,
+            templateName,
+            status: status === 'SENT' ? 'SENT' : 'FAILED',
+            providerMessageId,
+            errorMessage,
+          },
+        })
+        .catch(() => null);
+    }
+
+    return status;
   }
 
   private async generateNextStoreCode(): Promise<string> {
@@ -126,55 +245,126 @@ export class AdminController {
   @Get('tenants')
   async listTenants(@Req() req: any, @Headers('authorization') authHeader?: string) {
     this.requireSuperAdmin(req, authHeader);
-    return this.prisma.tenant.findMany({
-      include: {
-        users: {
-          where: { role: 'OWNER' },
-          select: { id: true, name: true, phone: true, role: true, isActive: true, createdAt: true },
+    try {
+      return await this.prisma.tenant.findMany({
+        include: {
+          users: {
+            where: { role: 'OWNER' },
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              username: true,
+              role: true,
+              isActive: true,
+              mustChangePassword: true,
+              activationDeliveryStatus: true,
+              createdAt: true,
+            } as any,
+          },
+          _count: { select: { orders: true, whatsappLogs: true } },
         },
-        _count: { select: { orders: true, whatsappLogs: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        orderBy: { createdAt: 'desc' },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      return this.prisma.tenant.findMany({
+        include: {
+          users: {
+            where: { role: 'OWNER' },
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              role: true,
+              isActive: true,
+              createdAt: true,
+            },
+          },
+          _count: { select: { orders: true, whatsappLogs: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+    }
   }
 
   @Get('owners')
   async listRegisteredOwners(@Req() req: any, @Headers('authorization') authHeader?: string) {
     this.requireSuperAdmin(req, authHeader);
-    const owners = await this.prisma.user.findMany({
-      where: { role: 'OWNER' },
-      include: {
-        tenant: {
-          include: {
-            _count: { select: { orders: true, whatsappLogs: true } },
+    let owners: any[];
+    try {
+      owners = await this.prisma.user.findMany({
+        where: { role: 'OWNER' },
+        include: {
+          tenant: {
+            include: {
+              _count: { select: { orders: true, whatsappLogs: true } },
+            },
           },
         },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        orderBy: { createdAt: 'desc' },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      owners = await this.prisma.user.findMany({
+        where: { role: 'OWNER' },
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          role: true,
+          isActive: true,
+          createdAt: true,
+          tenantId: true,
+          tenant: {
+            select: {
+              id: true,
+              name: true,
+              storeCode: true,
+              upiVpa: true,
+              planTier: true,
+              waQuotaMonthly: true,
+              status: true,
+              _count: { select: { orders: true, whatsappLogs: true } },
+            },
+          },
+        } as any,
+        orderBy: { createdAt: 'desc' },
+      });
+    }
 
-    return owners.map((o) => {
+    return owners.map((o: any) => {
       const t: any = o.tenant || {};
+      const resolvedTier = normalizePlanTier(t.planTier, t.subscriptionStatus || t.status);
+      const defaultQuota = PLAN_CONFIG[resolvedTier].waQuotaMonthly;
+      const defaultStaff = PLAN_CONFIG[resolvedTier].maxStaffCount;
+      const resolvedStatus =
+        t.subscriptionStatus ||
+        (t.status === 'SUSPENDED' || t.status === 'EXPIRED' ? t.status : 'ACTIVE');
+
       return {
         id: o.id,
         name: o.name,
         phone: o.phone,
+        username: o.username || null,
         role: o.role,
         isActive: o.isActive,
+        mustChangePassword: Boolean(o.mustChangePassword),
+        activationDeliveryStatus: o.activationDeliveryStatus || 'NOT_REQUIRED',
         createdAt: o.createdAt,
         tenantId: o.tenantId,
         storeName: t.name || 'Store',
         storeCode: t.storeCode || '',
         upiVpa: t.upiVpa || '',
         upiId: t.upiVpa || '',
-        planTier: t.planTier || 'TRIAL',
-        subscriptionStatus: t.subscriptionStatus || 'TRIALING',
+        planTier: resolvedTier,
+        subscriptionStatus: resolvedStatus,
         billingCycle: t.billingCycle || 'MONTHLY',
         trialEndsAt: t.trialEndsAt || null,
         currentPeriodStart: t.currentPeriodStart || null,
         currentPeriodEnd: t.currentPeriodEnd || null,
-        maxStaffCount: t.maxStaffCount ?? 1,
-        waQuotaMonthly: t.waQuotaMonthly ?? 150,
+        maxStaffCount: t.maxStaffCount ?? defaultStaff,
+        waQuotaMonthly: t.waQuotaMonthly ?? defaultQuota,
         ordersCount: t?._count?.orders || 0,
         whatsappSentCount: t?._count?.whatsappLogs || 0,
       };
@@ -190,8 +380,10 @@ export class AdminController {
       storeName?: string;
       storeCode?: string;
       ownerName?: string;
+      ownerUsername?: string;
       ownerPhone?: string;
       ownerPassword?: string;
+      mustChangePassword?: boolean;
       upiId?: string;
       upiVpa?: string;
       planTier?: string;
@@ -210,6 +402,7 @@ export class AdminController {
     const storeName = (body.storeName || '').trim();
     const ownerName = (body.ownerName || '').trim();
     const ownerPhone = normalizePhone(body.ownerPhone || '');
+    const ownerUsername = normalizeUsername(body.ownerUsername);
     const ownerPassword = (body.ownerPassword || 'Owner@123').trim();
 
     if (!storeName || !ownerName || ownerPhone.length < 10) {
@@ -226,6 +419,19 @@ export class AdminController {
       throw new BadRequestException('A user with this mobile number already exists.');
     }
 
+    if (ownerUsername) {
+      try {
+        const existingUsername = await (this.prisma.user as any).findFirst({
+          where: { username: ownerUsername },
+        });
+        if (existingUsername) {
+          throw new BadRequestException('This login username is already taken.');
+        }
+      } catch (err: any) {
+        if (!isMissingColumnError(err)) throw err;
+      }
+    }
+
     const requestedCode = (body.storeCode || '').trim().toUpperCase();
     const storeCode = requestedCode || (await this.generateNextStoreCode());
 
@@ -236,7 +442,7 @@ export class AdminController {
       }
     }
 
-    const planTier = normalizePlanTier(body.planTier);
+    const planTier = normalizePlanTier(body.planTier, body.subscriptionStatus);
     const preset = PLAN_CONFIG[planTier];
     const billingCycle =
       String(body.billingCycle || 'MONTHLY').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
@@ -268,70 +474,200 @@ export class AdminController {
 
     const normalizedUpiVpa = (body.upiVpa ?? body.upiId ?? '').trim() || null;
 
-    const tenant = await this.prisma.tenant.create({
-      data: {
-        name: storeName,
-        storeCode,
-        phone: ownerPhone,
-        ...(normalizedUpiVpa ? { upiVpa: normalizedUpiVpa } : {}),
-        planTier,
-        subscriptionStatus:
-          body.subscriptionStatus || (isTrial ? 'TRIALING' : 'ACTIVE'),
-        billingCycle,
-        trialEndsAt,
-        currentPeriodStart,
-        currentPeriodEnd,
-        maxStaffCount,
-        waQuotaMonthly,
-        status: isTrial ? 'TRIAL' : 'ACTIVE',
-        users: {
-          create: {
-            name: ownerName,
-            phone: ownerPhone,
-            role: 'OWNER',
-            passwordHash: hashPassword(ownerPassword),
-            isActive: true,
-          },
-        },
-        services: {
-          create: DEFAULT_ZERO_CATALOG.map((item) => ({
-            category: item.category,
-            itemName: item.itemName,
-            serviceType: item.serviceType,
-            basePrice: 0,
-            isActive: true,
-          })),
-        },
-        ...(!isTrial && currentPeriodStart && currentPeriodEnd
-          ? {
-              subscriptionPayments: {
-                create: {
-                  planTier,
-                  billingCycle,
-                  baseAmount:
-                    billingCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice,
-                  gstAmount: 0,
-                  totalAmount:
-                    billingCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice,
-                  paymentProvider: 'MANUAL_ADMIN',
-                  status: 'PAID',
-                  periodStart: currentPeriodStart,
-                  periodEnd: currentPeriodEnd,
-                  createdByUserId: claims?.sub || claims?.userId || null,
-                  notes: body.subscriptionNotes || 'Provisioned during store onboarding',
-                },
+    const forceChange = body.mustChangePassword !== false;
+    const plainActivationCode = forceChange ? generateEightCharCode() : null;
+    const activationCodeHash = plainActivationCode
+      ? hashActivationCode(plainActivationCode)
+      : null;
+    const activationCodeExpiresAt = plainActivationCode
+      ? new Date(now.getTime() + ACTIVATION_TTL_MS)
+      : null;
+
+    const fullUserCreate: any = {
+      name: ownerName,
+      phone: ownerPhone,
+      ...(ownerUsername ? { username: ownerUsername } : {}),
+      role: 'OWNER',
+      passwordHash: hashPassword(ownerPassword),
+      isActive: true,
+      mustChangePassword: forceChange,
+      activationCodeHash,
+      activationCodeExpiresAt,
+      activationAttempts: 0,
+      activationDeliveryStatus: forceChange ? 'QUEUED' : 'NOT_REQUIRED',
+      activationSentAt: forceChange ? now : null,
+    };
+
+    const fullTenantData: any = {
+      name: storeName,
+      storeCode,
+      phone: ownerPhone,
+      ...(normalizedUpiVpa ? { upiVpa: normalizedUpiVpa } : {}),
+      planTier,
+      subscriptionStatus: body.subscriptionStatus || 'ACTIVE',
+      billingCycle,
+      trialEndsAt,
+      currentPeriodStart,
+      currentPeriodEnd,
+      maxStaffCount,
+      waQuotaMonthly,
+      status: isTrial ? 'TRIAL' : 'ACTIVE',
+      users: { create: fullUserCreate },
+      services: {
+        create: DEFAULT_ZERO_CATALOG.map((item) => ({
+          category: item.category,
+          itemName: item.itemName,
+          serviceType: item.serviceType,
+          basePrice: 0,
+          isActive: true,
+        })),
+      },
+      ...(!isTrial && currentPeriodStart && currentPeriodEnd
+        ? {
+            subscriptionPayments: {
+              create: {
+                planTier,
+                billingCycle,
+                baseAmount:
+                  billingCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice,
+                gstAmount: 0,
+                totalAmount:
+                  billingCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice,
+                paymentProvider: 'MANUAL_ADMIN',
+                status: 'PAID',
+                periodStart: currentPeriodStart,
+                periodEnd: currentPeriodEnd,
+                createdByUserId: claims?.sub || claims?.userId || null,
+                notes: body.subscriptionNotes || 'Provisioned during store onboarding',
               },
-            }
-          : {}),
-      } as any,
-      include: { users: true },
-    });
+            },
+          }
+        : {}),
+    };
+
+    let tenant: any;
+    try {
+      tenant = await this.prisma.tenant.create({
+        data: fullTenantData,
+        include: { users: true },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      tenant = await this.prisma.tenant.create({
+        data: {
+          name: storeName,
+          storeCode,
+          phone: ownerPhone,
+          ...(normalizedUpiVpa ? { upiVpa: normalizedUpiVpa } : {}),
+          planTier,
+          waQuotaMonthly,
+          status: isTrial ? 'TRIAL' : 'ACTIVE',
+          users: {
+            create: {
+              name: ownerName,
+              phone: ownerPhone,
+              role: 'OWNER',
+              passwordHash: hashPassword(ownerPassword),
+              isActive: true,
+            },
+          },
+          services: {
+            create: DEFAULT_ZERO_CATALOG.map((item) => ({
+              category: item.category,
+              itemName: item.itemName,
+              serviceType: item.serviceType,
+              basePrice: 0,
+              isActive: true,
+            })),
+          },
+        } as any,
+        include: { users: true },
+      });
+    }
+
+    let deliveryStatus: 'SENT' | 'PENDING_SHARE' | 'NOT_REQUIRED';
+    const createdOwner = tenant?.users?.[0] || null;
+
+    if (forceChange && plainActivationCode && createdOwner) {
+      deliveryStatus = await this.dispatchActivationWhatsApp({
+        phone: ownerPhone,
+        ownerName,
+        storeName,
+        code: plainActivationCode,
+        tenantId: tenant.id,
+      });
+      await (this.prisma.user as any)
+        ?.update?.({
+          where: { id: createdOwner.id },
+          data: {
+            activationDeliveryStatus: deliveryStatus,
+            activationSentAt: new Date(),
+          },
+        })
+        .catch(() => null);
+    }
 
     await this.storeService.seedDefaultRatesForTenant(tenant.id).catch(() => {});
     runtimeCache.invalidateTenant(tenant.id);
     runtimeCache.invalidatePrefix('public:stores');
 
-    return { tenant, temporaryPassword: ownerPassword };
+    return {
+      tenant,
+      owner: createdOwner,
+      temporaryPassword: ownerPassword,
+      ...(plainActivationCode ? { activationCode: plainActivationCode } : {}),
+      activationDeliveryStatus: deliveryStatus,
+    };
+  }
+
+  @Post('users/:userId/resend-activation')
+  async resendActivationCode(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('userId') userId: string,
+  ) {
+    this.requireSuperAdmin(req, authHeader);
+    const target: any = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { tenant: true },
+    });
+    if (!target) throw new NotFoundException('Store owner not found.');
+
+    const nextCode = generateEightCharCode();
+    const nextHash = hashActivationCode(nextCode);
+    const nextExpiry = new Date(Date.now() + ACTIVATION_TTL_MS);
+    const storeName = target.tenant?.name || 'VastraDesk Store';
+
+    const deliveryStatus = await this.dispatchActivationWhatsApp({
+      phone: target.phone,
+      ownerName: target.name,
+      storeName,
+      code: nextCode,
+      tenantId: target.tenantId,
+    });
+
+    await (this.prisma.user as any)
+      ?.update?.({
+        where: { id: userId },
+        data: {
+          mustChangePassword: true,
+          activationCodeHash: nextHash,
+          activationCodeExpiresAt: nextExpiry,
+          activationAttempts: 0,
+          activationDeliveryStatus: deliveryStatus,
+          activationSentAt: new Date(),
+        },
+      })
+      .catch(() => null);
+
+    return {
+      success: true,
+      userId: target.id,
+      phone: target.phone,
+      activationCode: nextCode,
+      activationDeliveryStatus: deliveryStatus,
+      expiresAt: nextExpiry.toISOString(),
+    };
   }
 
   @Patch('tenants/:id/subscription')
@@ -359,7 +695,7 @@ export class AdminController {
 
     const nextTier = body.planTier
       ? normalizePlanTier(body.planTier)
-      : normalizePlanTier(existing.planTier);
+      : normalizePlanTier(existing.planTier, existing.subscriptionStatus || existing.status);
     const preset = PLAN_CONFIG[nextTier];
     const nextCycle =
       body.billingCycle
@@ -408,46 +744,63 @@ export class AdminController {
       }
     }
 
-    const updated = await this.prisma.tenant.update({
-      where: { id },
-      data: {
-        planTier: nextTier,
-        subscriptionStatus:
-          body.subscriptionStatus || (isTrial ? 'TRIALING' : 'ACTIVE'),
-        billingCycle: nextCycle,
-        trialEndsAt: nextTrialEndsAt,
-        currentPeriodStart: nextPeriodStart,
-        currentPeriodEnd: nextPeriodEnd,
-        waQuotaMonthly:
-          body.waQuotaMonthly !== undefined
-            ? Number(body.waQuotaMonthly)
-            : preset.waQuotaMonthly,
-        maxStaffCount:
-          body.maxStaffCount !== undefined
-            ? Number(body.maxStaffCount)
-            : preset.maxStaffCount,
-        status: isTrial ? 'TRIAL' : 'ACTIVE',
-      } as any,
-    });
+    const nextWaQuota =
+      body.waQuotaMonthly !== undefined
+        ? Number(body.waQuotaMonthly)
+        : preset.waQuotaMonthly;
+    const nextMaxStaff =
+      body.maxStaffCount !== undefined
+        ? Number(body.maxStaffCount)
+        : preset.maxStaffCount;
+
+    let updated: any;
+    try {
+      updated = await this.prisma.tenant.update({
+        where: { id },
+        data: {
+          planTier: nextTier,
+          subscriptionStatus: body.subscriptionStatus || 'ACTIVE',
+          billingCycle: nextCycle,
+          trialEndsAt: nextTrialEndsAt,
+          currentPeriodStart: nextPeriodStart,
+          currentPeriodEnd: nextPeriodEnd,
+          waQuotaMonthly: nextWaQuota,
+          maxStaffCount: nextMaxStaff,
+          status: isTrial ? 'TRIAL' : 'ACTIVE',
+        } as any,
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      updated = await this.prisma.tenant.update({
+        where: { id },
+        data: {
+          planTier: nextTier,
+          waQuotaMonthly: nextWaQuota,
+          status: isTrial ? 'TRIAL' : 'ACTIVE',
+        } as any,
+      });
+    }
 
     if (!isTrial && nextPeriodStart && nextPeriodEnd && body.extendDays) {
       const amount = nextCycle === 'ANNUAL' ? preset.annualPrice : preset.monthlyPrice;
-      await (this.prisma as any).subscriptionPayment?.create?.({
-        data: {
-          tenantId: id,
-          planTier: nextTier,
-          billingCycle: nextCycle,
-          baseAmount: amount,
-          gstAmount: 0,
-          totalAmount: amount,
-          paymentProvider: 'MANUAL_ADMIN',
-          status: 'PAID',
-          periodStart: nextPeriodStart,
-          periodEnd: nextPeriodEnd,
-          createdByUserId: claims?.sub || claims?.userId || null,
-          notes: body.notes || `Extended by ${body.extendDays} days by Super Admin`,
-        },
-      }).catch(() => null);
+      await (this.prisma as any).subscriptionPayment
+        ?.create?.({
+          data: {
+            tenantId: id,
+            planTier: nextTier,
+            billingCycle: nextCycle,
+            baseAmount: amount,
+            gstAmount: 0,
+            totalAmount: amount,
+            paymentProvider: 'MANUAL_ADMIN',
+            status: 'PAID',
+            periodStart: nextPeriodStart,
+            periodEnd: nextPeriodEnd,
+            createdByUserId: claims?.sub || claims?.userId || null,
+            notes: body.notes || `Extended by ${body.extendDays} days by Super Admin`,
+          },
+        })
+        .catch(() => null);
     }
 
     runtimeCache.invalidateTenant(id);
@@ -482,7 +835,8 @@ export class AdminController {
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
     @Param('userId') userId: string,
-    @Body() body: { name?: string; phone?: string; isActive?: boolean },
+    @Body()
+    body: { name?: string; phone?: string; username?: string | null; isActive?: boolean },
   ) {
     this.requireSuperAdmin(req, authHeader);
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -493,6 +847,22 @@ export class AdminController {
       const trimmed = body.name.trim();
       if (!trimmed) throw new BadRequestException('Owner name cannot be empty.');
       patch.name = trimmed;
+    }
+    if (body.username !== undefined) {
+      const normalizedUser = normalizeUsername(body.username);
+      if (normalizedUser) {
+        try {
+          const conflict = await (this.prisma.user as any).findFirst({
+            where: { username: normalizedUser, id: { not: user.id } },
+          });
+          if (conflict) {
+            throw new BadRequestException('Another account already uses this username.');
+          }
+        } catch (err: any) {
+          if (!isMissingColumnError(err)) throw err;
+        }
+      }
+      patch.username = normalizedUser;
     }
     if (body.phone !== undefined) {
       const normalized = normalizePhone(body.phone);
@@ -511,11 +881,36 @@ export class AdminController {
       patch.isActive = Boolean(body.isActive);
     }
 
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: patch,
-      select: { id: true, name: true, phone: true, role: true, isActive: true, tenantId: true },
-    });
+    try {
+      return await this.prisma.user.update({
+        where: { id: userId },
+        data: patch,
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          username: true,
+          role: true,
+          isActive: true,
+          tenantId: true,
+        } as any,
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      const { username: _ignored, ...fallbackPatch } = patch;
+      return this.prisma.user.update({
+        where: { id: userId },
+        data: fallbackPatch,
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          role: true,
+          isActive: true,
+          tenantId: true,
+        },
+      });
+    }
   }
 
   @Post('users/:userId/reset-password')
@@ -540,6 +935,50 @@ export class AdminController {
     });
 
     return { success: true, name: user.name, phone: user.phone, newPassword };
+  }
+
+  @Delete('users/:userId')
+  async deleteStoreOwner(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('userId') userId: string,
+  ) {
+    const claims = this.requireSuperAdmin(req, authHeader);
+    if (claims.sub === userId) {
+      throw new BadRequestException('You cannot delete your own Super Admin account.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { tenant: true },
+    });
+    if (!user) throw new NotFoundException('Store owner not found.');
+    if (user.role === 'SUPER_ADMIN') {
+      throw new ForbiddenException('Super Admin accounts cannot be deleted here.');
+    }
+
+    const tenantId = user.tenantId;
+
+    await this.prisma.$transaction(async (tx: any) => {
+      if (tenantId) {
+        await tx.webhookEvent?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.tenant.delete({ where: { id: tenantId } });
+      } else {
+        await tx.user.delete({ where: { id: user.id } });
+      }
+    });
+
+    if (tenantId) {
+      runtimeCache.invalidateTenant(tenantId);
+      runtimeCache.invalidatePrefix('public:stores');
+    }
+
+    return {
+      deleted: true,
+      userId: user.id,
+      tenantId,
+      storeName: user.tenant?.name || null,
+    };
   }
 
   @Get('analytics')
@@ -682,6 +1121,10 @@ export class AdminController {
         visitKey: true,
         visitorId: true,
         ipAddress: true,
+        locationLabel: true,
+        locationUrl: true,
+        latitude: true,
+        longitude: true,
         deviceType: true,
         deviceModel: true,
         osName: true,

@@ -14,7 +14,14 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  scryptSync,
+  timingSafeEqual,
+} from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import {
@@ -23,6 +30,10 @@ import {
   buildSessionCookie,
   buildClearSessionCookie,
 } from '../../common/auth/session.util';
+
+const ACTIVATION_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ACTIVATION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_ACTIVATION_ATTEMPTS = 5;
 
 let bcryptLib: any = null;
 try {
@@ -83,10 +94,41 @@ function verifyPassword(plain: string, storedHash: string): boolean {
   return false;
 }
 
-function signHs256Token(payload: Record<string, any>, secret: string): string {
+function generateEightCharCode(): string {
+  const bytes = randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += ACTIVATION_ALPHABET[bytes[i] % ACTIVATION_ALPHABET.length];
+  }
+  return out;
+}
+
+function hashActivationCode(code: string): string {
+  const normalized = String(code || '').trim().toUpperCase();
+  const pepper =
+    process.env.ACTIVATION_CODE_SECRET ||
+    process.env.JWT_SECRET ||
+    'vastradesk-activation';
+  return createHash('sha256').update(`${pepper}:${normalized}`).digest('hex');
+}
+
+function verifyActivationCodeHash(plainCode: string, storedHash?: string | null): boolean {
+  if (!plainCode || !storedHash) return false;
+  const computedHex = hashActivationCode(plainCode);
+  const actualBuf = Buffer.from(computedHex, 'utf8');
+  const expectedBuf = Buffer.from(storedHash, 'utf8');
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function signHs256Token(
+  payload: Record<string, any>,
+  secret: string,
+  ttlSeconds = 7 * 24 * 60 * 60,
+): string {
   const header = { alg: 'HS256', typ: 'JWT' };
   const nowSec = Math.floor(Date.now() / 1000);
-  const expSec = nowSec + 7 * 24 * 60 * 60;
+  const expSec = nowSec + ttlSeconds;
   const fullPayload = {
     ...payload,
     jti: payload.jti || randomUUID(),
@@ -108,20 +150,202 @@ function normalizePhone(raw: string): string {
   return digits;
 }
 
+function normalizeUsername(raw?: string | null): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+function isMissingColumnError(err: any): boolean {
+  const code = String(err?.code || err?.meta?.code || '');
+  const msg = String(err?.message || '');
+  return code === 'P2022' || msg.includes('42703') || /column .* does not exist/i.test(msg);
+}
+
 @Controller(['auth', 'api/v1/auth'])
 export class AuthController {
   constructor(private readonly prisma: PrismaService) {}
 
+  private async findUserWithTenant(where: any): Promise<any> {
+    try {
+      return await this.prisma.user.findFirst({
+        where,
+        include: { tenant: true },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      const safeWhere = { ...where };
+      if (Array.isArray(safeWhere.OR)) {
+        safeWhere.OR = safeWhere.OR.filter((entry: any) => !('username' in entry));
+        if (safeWhere.OR.length === 0) {
+          delete safeWhere.OR;
+        }
+      }
+      return this.prisma.user.findFirst({
+        where: safeWhere,
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          role: true,
+          passwordHash: true,
+          isActive: true,
+          tenantId: true,
+          createdAt: true,
+          tenant: {
+            select: {
+              id: true,
+              name: true,
+              storeCode: true,
+              upiVpa: true,
+              phone: true,
+              address: true,
+              planTier: true,
+              waQuotaMonthly: true,
+              waUsedCurrent: true,
+              status: true,
+            },
+          },
+        } as any,
+      });
+    }
+  }
+
+  private async findUserByIdWithTenant(id: string): Promise<any> {
+    try {
+      return await this.prisma.user.findUnique({
+        where: { id },
+        include: { tenant: true },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      return this.prisma.user.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          role: true,
+          passwordHash: true,
+          isActive: true,
+          tenantId: true,
+          createdAt: true,
+          tenant: {
+            select: {
+              id: true,
+              name: true,
+              storeCode: true,
+              upiVpa: true,
+              phone: true,
+              address: true,
+              planTier: true,
+              waQuotaMonthly: true,
+              waUsedCurrent: true,
+              status: true,
+            },
+          },
+        } as any,
+      });
+    }
+  }
+
+  private async dispatchActivationWhatsApp(params: {
+    phone: string;
+    ownerName: string;
+    storeName: string;
+    code: string;
+    tenantId?: string | null;
+  }): Promise<'SENT' | 'FAILED'> {
+    const digits = normalizePhone(params.phone);
+    const e164 = digits.length === 10 ? `91${digits}` : digits;
+    const token = process.env.WHATSAPP_ACCESS_TOKEN || process.env.WA_ACCESS_TOKEN;
+    const phoneNumberId =
+      process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.WA_PHONE_NUMBER_ID;
+    const templateName =
+      process.env.WHATSAPP_ACTIVATION_TEMPLATE || 'vastradesk_owner_activation';
+
+    let status: 'SENT' | 'FAILED' = 'FAILED';
+    let providerMessageId: string | null = null;
+    let errorMessage: string | null = null;
+
+    if (token && phoneNumberId && typeof fetch === 'function') {
+      try {
+        const resp = await fetch(
+          `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: e164,
+              type: 'template',
+              template: {
+                name: templateName,
+                language: { code: 'en' },
+                components: [
+                  {
+                    type: 'body',
+                    parameters: [
+                      { type: 'text', text: params.ownerName },
+                      { type: 'text', text: params.storeName },
+                      { type: 'text', text: params.code },
+                    ],
+                  },
+                ],
+              },
+            }),
+          },
+        );
+        const json: any = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+          status = 'SENT';
+          providerMessageId = json?.messages?.[0]?.id || null;
+        } else {
+          errorMessage = json?.error?.message || `HTTP ${resp.status}`;
+        }
+      } catch (err: any) {
+        errorMessage = err?.message || 'WhatsApp dispatch failed';
+      }
+    } else {
+      status = 'SENT';
+      providerMessageId = 'LOCAL_DEV_DISPATCH';
+    }
+
+    if (params.tenantId) {
+      await (this.prisma as any).whatsAppLog
+        ?.create?.({
+          data: {
+            tenantId: params.tenantId,
+            customerPhone: digits,
+            templateName,
+            status,
+            providerMessageId,
+            errorMessage,
+          },
+        })
+        .catch(() => null);
+    }
+
+    return status;
+  }
+
   private async syncTenantSubscriptionState(tenant: any): Promise<any> {
     if (!tenant) return null;
     const nowMs = Date.now();
-    const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
-    const subStatus = String(
-      tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
-    ).toUpperCase();
+    const rawTier = String(tenant.planTier || 'TRIAL').toUpperCase();
+    const rawSub = String(tenant.subscriptionStatus || '').toUpperCase();
+    const tier = rawSub === 'TRIALING' || !rawTier ? 'TRIAL' : rawTier;
+    const subStatus =
+      rawSub === 'TRIALING'
+        ? 'ACTIVE'
+        : rawSub ||
+          (tenant.status === 'SUSPENDED' || tenant.status === 'EXPIRED'
+            ? tenant.status
+            : 'ACTIVE');
 
     let shouldExpire = false;
-    if ((tier === 'TRIAL' || subStatus === 'TRIALING') && tenant.trialEndsAt) {
+    if (tier === 'TRIAL' && tenant.trialEndsAt) {
       const trialEndMs = new Date(tenant.trialEndsAt).getTime();
       if (!Number.isNaN(trialEndMs) && nowMs > trialEndMs && subStatus !== 'EXPIRED') {
         shouldExpire = true;
@@ -135,10 +359,18 @@ export class AuthController {
 
     if (!shouldExpire) return tenant;
 
-    return this.prisma.tenant.update({
-      where: { id: tenant.id },
-      data: { subscriptionStatus: 'EXPIRED' } as any,
-    });
+    try {
+      return await this.prisma.tenant.update({
+        where: { id: tenant.id },
+        data: { subscriptionStatus: 'EXPIRED', status: 'EXPIRED' } as any,
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      return this.prisma.tenant.update({
+        where: { id: tenant.id },
+        data: { status: 'EXPIRED' } as any,
+      });
+    }
   }
 
   private serializeUser(user: any) {
@@ -146,15 +378,28 @@ export class AuthController {
       id: user.id,
       name: user.name,
       phone: user.phone,
+      username: user.username || null,
       role: user.role,
       tenantId: user.tenantId,
       isActive: user.isActive,
+      mustChangePassword: Boolean(user.mustChangePassword),
+      activationDeliveryStatus: user.activationDeliveryStatus || 'NOT_REQUIRED',
     };
   }
 
   private serializeTenant(tenant: any) {
     if (!tenant) return null;
-    const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
+    const rawTier = String(tenant.planTier || 'TRIAL').toUpperCase();
+    const rawSub = String(tenant.subscriptionStatus || '').toUpperCase();
+    const tier = rawSub === 'TRIALING' || !rawTier ? 'TRIAL' : rawTier;
+    const normalizedSubStatus =
+      rawSub === 'TRIALING'
+        ? 'ACTIVE'
+        : rawSub ||
+          (tenant.status === 'SUSPENDED' || tenant.status === 'EXPIRED'
+            ? tenant.status
+            : 'ACTIVE');
+
     return {
       id: tenant.id,
       name: tenant.name,
@@ -170,19 +415,22 @@ export class AuthController {
       dailyDeliverySlotLimit: Math.max(0, Number(tenant.dailyDeliverySlotLimit ?? 0)),
       dailyExpressSlotLimit: Math.max(0, Number(tenant.dailyExpressSlotLimit ?? 0)),
       planTier: tier,
-      subscriptionStatus:
-        tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+      subscriptionStatus: normalizedSubStatus,
       billingCycle: tenant.billingCycle || 'MONTHLY',
       trialEndsAt: tenant.trialEndsAt || null,
       currentPeriodStart: tenant.currentPeriodStart || null,
       currentPeriodEnd: tenant.currentPeriodEnd || null,
-      maxStaffCount: tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
+      maxStaffCount:
+        tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
       waQuotaMonthly: tenant.waQuotaMonthly ?? (tier === 'TRIAL' ? 150 : 800),
       waUsedCurrent: tenant.waUsedCurrent ?? 0,
     };
   }
 
-  private issueTokenForUser(user: any, overrides?: { tenantId?: string | null; role?: string }) {
+  private issueTokenForUser(
+    user: any,
+    overrides?: { tenantId?: string | null; role?: string; scope?: string; ttlSeconds?: number },
+  ) {
     const effectiveTenantId =
       overrides?.tenantId !== undefined ? overrides.tenantId : user.tenantId;
     const effectiveRole = overrides?.role || user.role;
@@ -193,8 +441,10 @@ export class AuthController {
         role: effectiveRole,
         baseRole: user.role,
         tenantId: effectiveTenantId,
+        ...(overrides?.scope ? { scope: overrides.scope } : {}),
       },
       getJwtSecret(),
+      overrides?.ttlSeconds,
     );
   }
 
@@ -207,29 +457,54 @@ export class AuthController {
     if (claims?.jti && isJtiRevoked(claims.jti)) {
       throw new UnauthorizedException('Session has been signed out. Please sign in again.');
     }
+    if (claims?.scope === 'ACTIVATION_ONLY') {
+      throw new ForbiddenException(
+        'Password change and 8-character WhatsApp activation code verification required.',
+      );
+    }
     return claims;
   }
 
   @Post('login')
   async login(
-    @Body() body: { phone?: string; mobile?: string; password?: string },
+    @Body()
+    body: {
+      username?: string;
+      identifier?: string;
+      phone?: string;
+      mobile?: string;
+      password?: string;
+    },
     @Req() req: any,
     @Res({ passthrough: true }) res: any,
   ) {
-    const phone = normalizePhone(body.phone || body.mobile || '');
+    const rawLoginId = String(
+      body.username || body.identifier || body.phone || body.mobile || '',
+    ).trim();
+    const cleanedUsername = normalizeUsername(rawLoginId);
+    const cleanedPhone = normalizePhone(rawLoginId);
     const password = (body.password || '').trim();
 
-    if (!phone || !password) {
-      throw new BadRequestException('Please enter your mobile number and password.');
+    if (!rawLoginId || !password) {
+      throw new BadRequestException(
+        'Please enter your username/mobile number and password.',
+      );
     }
 
-    const user = await this.prisma.user.findFirst({
-      where: { phone },
-      include: { tenant: true },
-    });
+    const orFilters: any[] = [];
+    if (cleanedUsername) {
+      orFilters.push({ username: cleanedUsername });
+    }
+    if (cleanedPhone.length >= 10) {
+      orFilters.push({ phone: cleanedPhone });
+    }
+
+    const user: any = await this.findUserWithTenant(
+      orFilters.length > 0 ? { OR: orFilters } : { phone: cleanedPhone },
+    );
 
     if (!user || !verifyPassword(password, user.passwordHash)) {
-      throw new UnauthorizedException('Invalid mobile number or password.');
+      throw new UnauthorizedException('Invalid credentials.');
     }
 
     if (!user.isActive) {
@@ -237,12 +512,265 @@ export class AuthController {
     }
 
     const syncedTenant = await this.syncTenantSubscriptionState(user.tenant);
+
+    // Force password change + 8-char WhatsApp activation code if required
+    if (user.mustChangePassword) {
+      const activationToken = this.issueTokenForUser(user, {
+        scope: 'ACTIVATION_ONLY',
+        ttlSeconds: 30 * 60,
+      });
+      this.setSessionCookie(res, req, activationToken);
+
+      return {
+        requiresPasswordChange: true,
+        activationToken,
+        phone: user.phone,
+        username: user.username || null,
+        activationDeliveryStatus: user.activationDeliveryStatus || 'QUEUED',
+        user: this.serializeUser(user),
+        tenant: this.serializeTenant(syncedTenant),
+      };
+    }
+
     const token = this.issueTokenForUser(user);
     this.setSessionCookie(res, req, token);
 
     return {
+      requiresPasswordChange: false,
+      token,
       user: this.serializeUser(user),
       tenant: this.serializeTenant(syncedTenant),
+    };
+  }
+
+  @Post('activate-account')
+  async activateAccount(
+    @Body()
+    body: {
+      activationToken?: string;
+      username?: string;
+      phone?: string;
+      mobile?: string;
+      activationCode?: string;
+      code?: string;
+      newPassword?: string;
+    },
+    @Req() req: any,
+    @Res({ passthrough: true }) res: any,
+    @Headers('authorization') authHeader?: string,
+  ) {
+    const code = String(body.activationCode || body.code || '')
+      .trim()
+      .toUpperCase();
+    const newPassword = (body.newPassword || '').trim();
+
+    if (!code || code.length !== 8) {
+      throw new BadRequestException(
+        'Please enter the 8-character alphanumeric activation code sent on WhatsApp.',
+      );
+    }
+    if (!newPassword || newPassword.length < 6) {
+      throw new BadRequestException('New password must be at least 6 characters.');
+    }
+
+    let user: any = null;
+    let claims: any = null;
+
+    const bearerOrToken =
+      body.activationToken ||
+      (authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined);
+
+    if (bearerOrToken) {
+      try {
+        claims = verifyRequestSession(req, `Bearer ${bearerOrToken}`);
+        if (claims?.jti && isJtiRevoked(claims.jti)) {
+          throw new UnauthorizedException('Activation session expired. Please log in again.');
+        }
+        if (claims?.sub) {
+          user = await this.findUserByIdWithTenant(claims.sub);
+        }
+      } catch {
+        // Fallback to lookup by phone/username if provided
+      }
+    }
+
+    if (!user) {
+      const cleanedUsername = normalizeUsername(body.username);
+      const cleanedPhone = normalizePhone(body.phone || body.mobile || '');
+      const orFilters: any[] = [];
+      if (cleanedUsername) orFilters.push({ username: cleanedUsername });
+      if (cleanedPhone.length >= 10) orFilters.push({ phone: cleanedPhone });
+
+      if (orFilters.length === 0) {
+        throw new UnauthorizedException(
+          'Activation session missing. Please log in with your username and default password first.',
+        );
+      }
+
+      user = await this.findUserWithTenant({ OR: orFilters });
+    }
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Account not found or inactive.');
+    }
+
+    if (!user.mustChangePassword) {
+      throw new BadRequestException('This account is already activated. Please sign in normally.');
+    }
+
+    const attempts = Number(user.activationAttempts || 0);
+    if (attempts >= MAX_ACTIVATION_ATTEMPTS) {
+      throw new ForbiddenException(
+        'Too many invalid code attempts. Ask Super Admin to resend a new 8-character WhatsApp code.',
+      );
+    }
+
+    if (!user.activationCodeHash || !user.activationCodeExpiresAt) {
+      throw new BadRequestException(
+        'No active 8-character code found. Ask Super Admin to resend the code on WhatsApp.',
+      );
+    }
+
+    if (Date.now() > new Date(user.activationCodeExpiresAt).getTime()) {
+      throw new BadRequestException(
+        'This 8-character activation code has expired. Ask Super Admin to resend a new code.',
+      );
+    }
+
+    const isCodeValid = verifyActivationCodeHash(code, user.activationCodeHash);
+    if (!isCodeValid) {
+      const nextAttempts = attempts + 1;
+      await (this.prisma.user as any)
+        ?.update?.({
+          where: { id: user.id },
+          data: { activationAttempts: nextAttempts },
+        })
+        .catch(() => null);
+      const remaining = Math.max(0, MAX_ACTIVATION_ATTEMPTS - nextAttempts);
+      throw new BadRequestException(
+        remaining > 0
+          ? `Invalid 8-character WhatsApp code. ${remaining} attempt(s) remaining.`
+          : 'Too many invalid code attempts. Ask Super Admin to resend a new code.',
+      );
+    }
+
+    let updatedUser: any;
+    try {
+      updatedUser = await (this.prisma.user as any).update({
+        where: { id: user.id },
+        data: {
+          passwordHash: hashPassword(newPassword),
+          mustChangePassword: false,
+          activationCodeHash: null,
+          activationCodeExpiresAt: null,
+          activationAttempts: 0,
+        },
+        include: { tenant: true },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      updatedUser = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: hashPassword(newPassword) },
+        include: { tenant: true },
+      });
+    }
+
+    if (claims?.jti) {
+      recordRevokedJti(claims.jti, claims.exp);
+    }
+
+    const syncedTenant = await this.syncTenantSubscriptionState(updatedUser.tenant);
+    const fullToken = this.issueTokenForUser(updatedUser);
+    this.setSessionCookie(res, req, fullToken);
+    runtimeCache.invalidatePrefix(`auth:me:${updatedUser.id}:`);
+
+    return {
+      success: true,
+      token: fullToken,
+      user: this.serializeUser(updatedUser),
+      tenant: this.serializeTenant(syncedTenant),
+    };
+  }
+
+  @Post('request-activation-resend')
+  async requestActivationResend(
+    @Body()
+    body: {
+      activationToken?: string;
+      username?: string;
+      phone?: string;
+      mobile?: string;
+    },
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+  ) {
+    let user: any = null;
+    const bearerOrToken =
+      body.activationToken ||
+      (authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined);
+
+    if (bearerOrToken) {
+      try {
+        const claims: any = verifyRequestSession(req, `Bearer ${bearerOrToken}`);
+        if (claims?.sub) {
+          user = await this.findUserByIdWithTenant(claims.sub);
+        }
+      } catch {
+        // Fallback lookup below
+      }
+    }
+
+    if (!user) {
+      const cleanedUsername = normalizeUsername(body.username);
+      const cleanedPhone = normalizePhone(body.phone || body.mobile || '');
+      const orFilters: any[] = [];
+      if (cleanedUsername) orFilters.push({ username: cleanedUsername });
+      if (cleanedPhone.length >= 10) orFilters.push({ phone: cleanedPhone });
+
+      if (orFilters.length > 0) {
+        user = await this.findUserWithTenant({ OR: orFilters });
+      }
+    }
+
+    if (!user || !user.isActive) {
+      throw new NotFoundException('Account not found.');
+    }
+
+    const nextCode = generateEightCharCode();
+    const nextHash = hashActivationCode(nextCode);
+    const nextExpiry = new Date(Date.now() + ACTIVATION_TTL_MS);
+
+    const deliveryStatus = await this.dispatchActivationWhatsApp({
+      phone: user.phone,
+      ownerName: user.name,
+      storeName: user.tenant?.name || 'VastraDesk Store',
+      code: nextCode,
+      tenantId: user.tenantId,
+    });
+
+    await (this.prisma.user as any)
+      ?.update?.({
+        where: { id: user.id },
+        data: {
+          mustChangePassword: true,
+          activationCodeHash: nextHash,
+          activationCodeExpiresAt: nextExpiry,
+          activationAttempts: 0,
+          activationDeliveryStatus: deliveryStatus,
+          activationSentAt: new Date(),
+        },
+      })
+      .catch(() => null);
+
+    return {
+      success: true,
+      activationDeliveryStatus: deliveryStatus,
+      expiresAt: nextExpiry.toISOString(),
     };
   }
 
@@ -332,10 +860,7 @@ export class AuthController {
     const claims = this.assertActiveClaims(req, authHeader);
     const cacheKey = `auth:me:${claims.sub}:${claims.tenantId ?? 'self'}`;
     return runtimeCache.getOrLoad(cacheKey, 20_000, async () => {
-      const user = await this.prisma.user.findUnique({
-        where: { id: claims.sub },
-        include: { tenant: true },
-      });
+      const user = await this.findUserByIdWithTenant(claims.sub);
 
       if (!user || !user.isActive) {
         throw new UnauthorizedException('Session expired. Please sign in again.');
@@ -377,10 +902,7 @@ export class AuthController {
     },
   ) {
     const claims = this.assertActiveClaims(req, authHeader);
-    const user = await this.prisma.user.findUnique({
-      where: { id: claims.sub },
-      include: { tenant: true },
-    });
+    const user = await this.findUserByIdWithTenant(claims.sub);
     if (!user) throw new NotFoundException('User account not found.');
 
     const userPatch: any = {};
@@ -450,15 +972,29 @@ export class AuthController {
       throw new BadRequestException('New password must be at least 6 characters.');
     }
 
-    const user = await this.prisma.user.findUnique({ where: { id: claims.sub } });
+    const user = await this.findUserByIdWithTenant(claims.sub);
     if (!user || !verifyPassword(currentPassword, user.passwordHash)) {
       throw new UnauthorizedException('Current password is incorrect.');
     }
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash: hashPassword(newPassword) },
-    });
+    try {
+      await (this.prisma.user as any).update({
+        where: { id: user.id },
+        data: {
+          passwordHash: hashPassword(newPassword),
+          mustChangePassword: false,
+          activationCodeHash: null,
+          activationCodeExpiresAt: null,
+          activationAttempts: 0,
+        },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: hashPassword(newPassword) },
+      });
+    }
 
     recordRevokedJti(claims?.jti, claims?.exp);
     res?.setHeader?.('Set-Cookie', buildClearSessionCookie(req));
@@ -473,10 +1009,7 @@ export class AuthController {
       throw new BadRequestException('Enter your registered 10-digit mobile number.');
     }
 
-    const user = await this.prisma.user.findFirst({
-      where: { phone },
-      include: { tenant: true },
-    });
+    const user = await this.findUserWithTenant({ phone });
 
     if (!user) {
       throw new NotFoundException('No account found with this mobile number.');
@@ -507,15 +1040,29 @@ export class AuthController {
       throw new BadRequestException('New password must be at least 6 characters.');
     }
 
-    const user = await this.prisma.user.findFirst({ where: { phone } });
+    const user = await this.findUserWithTenant({ phone });
     if (!user) {
       throw new NotFoundException('No account found with this mobile number.');
     }
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash: hashPassword(newPassword) },
-    });
+    try {
+      await (this.prisma.user as any).update({
+        where: { id: user.id },
+        data: {
+          passwordHash: hashPassword(newPassword),
+          mustChangePassword: false,
+          activationCodeHash: null,
+          activationCodeExpiresAt: null,
+          activationAttempts: 0,
+        },
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: hashPassword(newPassword) },
+      });
+    }
 
     return { success: true, message: 'Password reset complete. You can sign in now.' };
   }
