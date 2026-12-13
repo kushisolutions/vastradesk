@@ -442,20 +442,20 @@ function AppInner() {
         <header className="w-full bg-white border-b border-slate-200/80 px-4 sm:px-6 h-16 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-2">
-              {getPlanTierVisual(tenant.planTier).emoji && (
-                <span
-                  title={getPlanTierVisual(tenant.planTier).title}
-                  className="text-sm leading-none shrink-0 select-none"
-                >
-                  {getPlanTierVisual(tenant.planTier).emoji}
-                </span>
-              )}
               <span className="text-[15px] font-extrabold text-slate-900">
                 {(tenant.name || tenant.storeCode || 'VastraDesk Store').trim()}
               </span>
               {(tenant.storeCode || tenant.id) && (
                 <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-700 text-[10px] font-bold">
                   {(tenant.storeCode || tenant.id || '').trim()}
+                </span>
+              )}
+              {getPlanTierVisual(tenant.planTier).emoji && (
+                <span
+                  title={getPlanTierVisual(tenant.planTier).title}
+                  className="text-lg sm:text-xl leading-none shrink-0 select-none"
+                >
+                  {getPlanTierVisual(tenant.planTier).emoji}
                 </span>
               )}
             </div>

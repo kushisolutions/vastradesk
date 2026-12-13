@@ -422,18 +422,18 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
             </button>
             <div>
               <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight flex items-center gap-1.5 flex-wrap">
+                <span>{storeInfo?.name || <VastraDeskWordmark />}</span>
+                {storeInfo?.storeCode && (
+                  <span className="ml-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold">
+                    {storeInfo.storeCode}
+                  </span>
+                )}
                 {getPlanTierVisual(storeInfo?.planTier).emoji && (
                   <span
                     title={getPlanTierVisual(storeInfo?.planTier).title}
-                    className="leading-none shrink-0 select-none"
+                    className="text-lg sm:text-xl leading-none shrink-0 select-none"
                   >
                     {getPlanTierVisual(storeInfo?.planTier).emoji}
-                  </span>
-                )}
-                <span>{storeInfo?.name || <VastraDeskWordmark />}</span>
-                {storeInfo?.storeCode && (
-                  <span className="ml-2 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold">
-                    {storeInfo.storeCode}
                   </span>
                 )}
               </h1>

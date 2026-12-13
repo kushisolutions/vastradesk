@@ -123,15 +123,6 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
 
           <div className="flex flex-col justify-center space-y-0.5 min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-              {tierVisual.emoji && (
-                <span
-                  title={tierVisual.title}
-                  aria-label={tierVisual.title}
-                  className="text-sm sm:text-[15px] leading-none shrink-0 select-none"
-                >
-                  {tierVisual.emoji}
-                </span>
-              )}
               <span className="text-sm sm:text-[15px] font-extrabold text-slate-900 tracking-tight leading-none truncate">
                 {resolvedStoreName}
               </span>
@@ -147,6 +138,15 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
                     }`}
                   />
                   <span>{resolvedStoreId}</span>
+                </span>
+              )}
+              {tierVisual.emoji && (
+                <span
+                  title={tierVisual.title}
+                  aria-label={tierVisual.title}
+                  className="text-lg sm:text-xl leading-none shrink-0 select-none"
+                >
+                  {tierVisual.emoji}
                 </span>
               )}
             </div>
