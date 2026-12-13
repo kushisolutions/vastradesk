@@ -327,7 +327,9 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
   const totals = useMemo(() => {
     const totalPieces = cart.reduce((acc, item) => acc + item.quantity, 0);
     const subtotal = cart.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
-    const expressFee = expressDelivery ? Number(storeInfo?.expressFee ?? 40) : 0;
+    const expressUnit = Math.max(0, Number(storeInfo?.expressFee ?? 40));
+    const expressSlabs = totalPieces > 0 ? Math.ceil(totalPieces / 10) : 0;
+    const expressFee = expressDelivery && totalPieces > 0 ? expressSlabs * expressUnit : 0;
     const preTax = subtotal + expressFee;
     const gstEnabled = Boolean(storeInfo?.gstEnabled);
     const gstRate = Number(storeInfo?.gstRate ?? 18);
@@ -806,7 +808,7 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
             <label className="flex items-center justify-between cursor-pointer">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
                 <Zap className="w-3.5 h-3.5 text-amber-500" />
-                <span>{tr('Express Priority', lang)} (+₹{storeInfo?.expressFee ?? 40})</span>
+                <span>{tr('Express Priority', lang)} (+₹{totals.totalPieces > 0 ? Math.ceil(totals.totalPieces / 10) * Number(storeInfo?.expressFee ?? 40) : Number(storeInfo?.expressFee ?? 40)}) <span className="text-[10px] font-semibold text-slate-500">(₹{storeInfo?.expressFee ?? 40}/10 pcs · 1/mobile/day)</span></span>
               </span>
               <input
                 type="checkbox"

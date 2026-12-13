@@ -387,18 +387,24 @@ export class StoreController {
         select: {
           serviceId: true,
           isEnabled: true,
+          isHidden: true,
         },
       });
 
       const isNewTenant = storeSettings.length === 0;
-      const enabledByServiceId = new Map<string, boolean>(
-        storeSettings.map((row) => [row.serviceId, Boolean(row.isEnabled)]),
+      const settingByServiceId = new Map<string, { isEnabled: boolean; isHidden: boolean }>(
+        storeSettings.map((row: any) => [
+          row.serviceId,
+          { isEnabled: Boolean(row.isEnabled), isHidden: Boolean(row.isHidden) },
+        ]),
       );
 
-      return (catalogServices as any[]).map((svc) => ({
-        ...svc,
-        isActive: isNewTenant ? true : Boolean(enabledByServiceId.get(svc.id) ?? false),
-      }));
+      return (catalogServices as any[])
+        .filter((svc) => !settingByServiceId.get(svc.id)?.isHidden)
+        .map((svc) => ({
+          ...svc,
+          isActive: isNewTenant ? true : Boolean(settingByServiceId.get(svc.id)?.isEnabled ?? false),
+        }));
     });
   }
 
@@ -613,11 +619,12 @@ export class StoreController {
           serviceId: garmentService.id,
         },
       },
-      update: { isEnabled: activeFlag },
+      update: { isEnabled: activeFlag, isHidden: false },
       create: {
         tenantId,
         serviceId: garmentService.id,
         isEnabled: activeFlag,
+        isHidden: false,
       },
     });
 
@@ -729,6 +736,26 @@ export class StoreController {
     };
   }
 
+  @Delete('rates/:id')
+  async deleteStoreRate(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('id') id: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Store Owners can delete pricing items.');
+    }
+    const tenantId = this.resolveTargetTenantId(claims)!;
+    const existingRate = await this.prisma.storeServiceRate.findFirst({
+      where: { id, tenantId },
+    });
+    if (!existingRate) throw new NotFoundException('Pricing item not found.');
+    await this.prisma.storeServiceRate.delete({ where: { id } });
+    runtimeCache.invalidateTenant(tenantId);
+    return { deleted: true };
+  }
+
   @Delete('services/:id')
   async deleteService(
     @Req() req: any,
@@ -740,7 +767,48 @@ export class StoreController {
     const existing = await this.prisma.service.findFirst({
       where: { id, tenantId },
     });
-    if (!existing) throw new NotFoundException('Service item not found.');
+    if (!existing) {
+      const garmentSvc = await this.prisma.garmentService.findUnique({ where: { id } });
+      if (!garmentSvc) throw new NotFoundException('Service item not found.');
+      if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
+        throw new ForbiddenException('Only Store Owners can delete store services.');
+      }
+      const existingSettingsCount = (
+        await this.storeServiceSettingDelegate.findMany({
+          where: { tenantId },
+          select: { serviceId: true },
+        })
+      ).length;
+      if (existingSettingsCount === 0) {
+        const allServices = await this.prisma.garmentService.findMany({
+          where: { isActive: true },
+          select: { id: true },
+        });
+        for (const s of allServices) {
+          await this.storeServiceSettingDelegate.upsert({
+            where: { tenantId_serviceId: { tenantId, serviceId: s.id } },
+            update: {},
+            create: {
+              tenantId,
+              serviceId: s.id,
+              isEnabled: s.id !== id,
+              isHidden: s.id === id,
+            },
+          });
+        }
+      } else {
+        await this.storeServiceSettingDelegate.upsert({
+          where: { tenantId_serviceId: { tenantId, serviceId: id } },
+          update: { isEnabled: false, isHidden: true },
+          create: { tenantId, serviceId: id, isEnabled: false, isHidden: true },
+        });
+      }
+      await this.prisma.storeServiceRate.deleteMany({
+        where: { tenantId, serviceId: id },
+      });
+      runtimeCache.invalidateTenant(tenantId);
+      return { deleted: true, archived: false };
+    }
     const usageCount = await this.prisma.orderItem.count({ where: { serviceId: id } });
     if (usageCount === 0) {
       await this.prisma.service.delete({ where: { id } });

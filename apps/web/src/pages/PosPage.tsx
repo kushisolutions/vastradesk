@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Search,
-  ScanLine,
   Phone,
   User,
   Plus,
@@ -290,7 +289,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [serviceSearch, setServiceSearch] = useState('');
 
   const [selectedGarmentKey, setSelectedGarmentKey] = useState<string | null>(null);
-  const [garmentStageQty, setGarmentStageQty] = useState<Record<string, number>>({});
+  const [activeLineKey, setActiveLineKey] = useState<string | null>(null);
   const [cart, setCart] = useState<CartLineItem[]>([]);
 
   const [showNoteDrawer, setShowNoteDrawer] = useState(false);
@@ -608,11 +607,45 @@ export const PosPage: React.FC<PosPageProps> = ({
     [filteredGarments, visibleTileLimit],
   );
 
+  const garmentCartCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of cart) {
+      if (item.quantity > 0) {
+        map.set(item.garmentKey, (map.get(item.garmentKey) || 0) + item.quantity);
+      }
+    }
+    return map;
+  }, [cart]);
+
+  const garmentTotalRowsMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of cart) {
+      map.set(item.garmentKey, (map.get(item.garmentKey) || 0) + 1);
+    }
+    return map;
+  }, [cart]);
+
+  const activeCartLine = useMemo(() => {
+    if (cart.length === 0) return null;
+    if (activeLineKey) {
+      const found = cart.find((c) => c.lineKey === activeLineKey);
+      if (found) return found;
+    }
+    if (selectedGarmentKey) {
+      return (
+        cart.find((c) => c.garmentKey === selectedGarmentKey && !c.rateId) ||
+        cart.find((c) => c.garmentKey === selectedGarmentKey) ||
+        null
+      );
+    }
+    return null;
+  }, [cart, activeLineKey, selectedGarmentKey]);
+
   const selectedGarment = useMemo(() => {
     if (!selectedGarmentKey) return null;
-    if ((garmentStageQty[selectedGarmentKey] || 0) <= 0) return null;
+    if ((garmentCartCountMap.get(selectedGarmentKey) || 0) <= 0) return null;
     return garmentOptions.find((g) => g.key === selectedGarmentKey) || null;
-  }, [garmentOptions, selectedGarmentKey, garmentStageQty]);
+  }, [garmentOptions, selectedGarmentKey, garmentCartCountMap]);
 
   const filteredEnabledServices = useMemo(() => {
     const q = serviceSearch.trim().toLowerCase();
@@ -665,48 +698,125 @@ export const PosPage: React.FC<PosPageProps> = ({
     };
   }, [customerPhone, customerName]);
 
-  const syncCartQuantityForGarment = (garmentKey: string, nextQty: number) => {
+  const addGarmentUnitToCart = (garment: GarmentOption) => {
+    const validMappedSvcs = enabledServices.filter((svc) =>
+      Boolean(rateLookup.get(`${garment.key}::${svc.name.toLowerCase()}`)),
+    );
+    if (validMappedSvcs.length === 0) {
+      showToast(`No active service price configured for ${garment.garmentName}.`);
+      return;
+    }
+
+    const singleAutoRate =
+      validMappedSvcs.length === 1
+        ? rateLookup.get(`${garment.key}::${validMappedSvcs[0].name.toLowerCase()}`)
+        : undefined;
+    const newLineKey = `${garment.key}::${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
     setCart((prev) => {
-      if (nextQty <= 0) {
-        return prev.filter((item) => item.garmentKey !== garmentKey);
+      const newItem: CartLineItem = {
+        lineKey: newLineKey,
+        rateId: singleAutoRate ? singleAutoRate.id : '',
+        garmentKey: garment.key,
+        garmentName: garment.garmentName,
+        categoryName: garment.categoryName,
+        serviceName: singleAutoRate ? validMappedSvcs[0].name : '',
+        unitPrice: singleAutoRate ? singleAutoRate.basePrice : 0,
+        quantity: 1,
+      };
+      const next = [...prev, newItem];
+      const existingUnassigned = prev.find((c) => c.garmentKey === garment.key && !c.rateId);
+      if (!singleAutoRate) {
+        setActiveLineKey(existingUnassigned ? existingUnassigned.lineKey : newLineKey);
+      } else {
+        setActiveLineKey(newLineKey);
       }
-      return prev.map((item) =>
-        item.garmentKey === garmentKey ? { ...item, quantity: nextQty } : item,
-      );
+      return next;
     });
+    setSelectedGarmentKey(garment.key);
   };
 
   const handleTileTapIncrement = (garment: GarmentOption) => {
     recordRecentGarment(garment.key);
-    const currentQty = garmentStageQty[garment.key] || 0;
-    const nextQty = currentQty + 1;
+    const currentCount = garmentCartCountMap.get(garment.key) || 0;
+    if (currentCount === 0) {
+      addGarmentUnitToCart(garment);
+      return;
+    }
     setSelectedGarmentKey(garment.key);
-    setGarmentStageQty((prev) => ({ ...prev, [garment.key]: nextQty }));
-    syncCartQuantityForGarment(garment.key, nextQty);
+    const preferred =
+      cart.find((c) => c.garmentKey === garment.key && !c.rateId) ||
+      [...cart].reverse().find((c) => c.garmentKey === garment.key);
+    if (preferred) setActiveLineKey(preferred.lineKey);
   };
 
   const handlePlusQty = (garment: GarmentOption) => {
     recordRecentGarment(garment.key);
-    const currentQty = garmentStageQty[garment.key] || 0;
-    const nextQty = currentQty + 1;
-    setSelectedGarmentKey(garment.key);
-    setGarmentStageQty((prev) => ({ ...prev, [garment.key]: nextQty }));
-    syncCartQuantityForGarment(garment.key, nextQty);
+    addGarmentUnitToCart(garment);
   };
 
   const handleMinusQty = (garment: GarmentOption) => {
-    const currentQty = garmentStageQty[garment.key] || 0;
-    const nextQty = Math.max(0, currentQty - 1);
-    setGarmentStageQty((prev) => ({ ...prev, [garment.key]: nextQty }));
-    syncCartQuantityForGarment(garment.key, nextQty);
+    setCart((prev) => {
+      const lastIdx = (() => {
+        for (let i = prev.length - 1; i >= 0; i--) {
+          if (prev[i].garmentKey === garment.key) return i;
+        }
+        return -1;
+      })();
+      if (lastIdx === -1) return prev;
 
-    if (nextQty === 0) {
-      if (selectedGarmentKey === garment.key) {
-        setSelectedGarmentKey(null);
+      const target = prev[lastIdx];
+      let next: CartLineItem[];
+      if (target.quantity > 1) {
+        next = prev.map((item, idx) =>
+          idx === lastIdx ? { ...item, quantity: item.quantity - 1 } : item,
+        );
+      } else {
+        next = prev.filter((_, idx) => idx !== lastIdx);
       }
-    } else {
-      setSelectedGarmentKey(garment.key);
+
+      const remainingForGarment = next.filter((c) => c.garmentKey === garment.key);
+      if (remainingForGarment.length === 0) {
+        if (selectedGarmentKey === garment.key) setSelectedGarmentKey(null);
+        if (activeLineKey === target.lineKey) setActiveLineKey(null);
+      } else if (activeLineKey === target.lineKey) {
+        const nextFocus =
+          remainingForGarment.find((c) => !c.rateId) ||
+          remainingForGarment[remainingForGarment.length - 1];
+        setActiveLineKey(nextFocus.lineKey);
+      }
+      return next;
+    });
+  };
+
+  const handleAssignServiceToLine = (lineKey: string, garmentKey: string, serviceName: string) => {
+    const mappedRate = rateLookup.get(`${garmentKey}::${serviceName.toLowerCase()}`);
+    if (!mappedRate) {
+      showToast(`Price not available for this garment (${serviceName}).`);
+      return;
     }
+    setCart((prev) => {
+      const next = prev.map((item) =>
+        item.lineKey === lineKey
+          ? {
+              ...item,
+              rateId: mappedRate.id,
+              serviceName,
+              unitPrice: mappedRate.basePrice,
+            }
+          : item,
+      );
+      const nextUnassigned =
+        next.find((c) => c.garmentKey === garmentKey && !c.rateId) ||
+        next.find((c) => !c.rateId);
+      if (nextUnassigned) {
+        setActiveLineKey(nextUnassigned.lineKey);
+        setSelectedGarmentKey(nextUnassigned.garmentKey);
+      } else {
+        setActiveLineKey(lineKey);
+      }
+      return next;
+    });
   };
 
   const handleToggleService = (svc: EnabledStoreService) => {
@@ -718,64 +828,66 @@ export const PosPage: React.FC<PosPageProps> = ({
     const mappedRate = rateLookup.get(
       `${selectedGarment.key}::${svc.name.toLowerCase()}`,
     );
-
     if (!mappedRate) {
       showToast(`Price not available for ${selectedGarment.garmentName} (${svc.name}).`);
       return;
     }
 
-    const lineKey = `${selectedGarment.key}::${svc.name.toLowerCase()}`;
-    const stagedQty = garmentStageQty[selectedGarment.key] || 0;
-    const effectiveQty = stagedQty > 0 ? stagedQty : 1;
+    const targetLine =
+      (activeCartLine && activeCartLine.garmentKey === selectedGarment.key
+        ? activeCartLine
+        : null) ||
+      cart.find((c) => c.garmentKey === selectedGarment.key && !c.rateId) ||
+      cart[cart.findIndex((c) => c.garmentKey === selectedGarment.key)];
 
-    if (stagedQty === 0) {
-      setGarmentStageQty((prev) => ({ ...prev, [selectedGarment.key]: 1 }));
-    }
-
-    setCart((prev) => {
-      const alreadyInBill = prev.some((item) => item.lineKey === lineKey);
-      if (alreadyInBill) {
-        return prev.filter((item) => item.lineKey !== lineKey);
-      }
-      return [
+    if (!targetLine) {
+      const newLineKey = `${selectedGarment.key}::${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      setCart((prev) => [
         ...prev,
         {
-          lineKey,
+          lineKey: newLineKey,
           rateId: mappedRate.id,
           garmentKey: selectedGarment.key,
           garmentName: selectedGarment.garmentName,
           categoryName: selectedGarment.categoryName,
           serviceName: svc.name,
           unitPrice: mappedRate.basePrice,
-          quantity: effectiveQty,
+          quantity: 1,
           ...(itemNoteDraft.trim() ? { note: itemNoteDraft.trim() } : {}),
           ...(canAttachConditionPhotos && itemPhotoDraft.trim()
             ? { photoUrl: itemPhotoDraft.trim() }
             : {}),
         },
-      ];
-    });
+      ]);
+      setActiveLineKey(newLineKey);
+      return;
+    }
+
+    handleAssignServiceToLine(targetLine.lineKey, selectedGarment.key, svc.name);
   };
 
   const handleCartItemQtyDelta = (lineKey: string, delta: number) => {
     setCart((prev) => {
       const next: CartLineItem[] = [];
+      let removedGarmentKey: string | null = null;
       for (const item of prev) {
         if (item.lineKey !== lineKey) {
           next.push(item);
           continue;
         }
         const updatedQty = Math.max(0, item.quantity + delta);
-        setGarmentStageQty((qPrev) => ({
-          ...qPrev,
-          [item.garmentKey]: updatedQty,
-        }));
-        if (updatedQty === 0 && selectedGarmentKey === item.garmentKey) {
-          setSelectedGarmentKey(null);
-        }
         if (updatedQty > 0) {
           next.push({ ...item, quantity: updatedQty });
+        } else {
+          removedGarmentKey = item.garmentKey;
         }
+      }
+      if (removedGarmentKey && !next.some((r) => r.garmentKey === removedGarmentKey)) {
+        if (selectedGarmentKey === removedGarmentKey) setSelectedGarmentKey(null);
+      }
+      if (activeLineKey === lineKey && !next.some((r) => r.lineKey === lineKey)) {
+        const fallback = next.find((r) => !r.rateId) || next[next.length - 1] || null;
+        setActiveLineKey(fallback ? fallback.lineKey : null);
       }
       return next;
     });
@@ -788,12 +900,13 @@ export const PosPage: React.FC<PosPageProps> = ({
 
     if (target) {
       const stillHasGarment = remaining.some((r) => r.garmentKey === target.garmentKey);
-      if (!stillHasGarment) {
-        setGarmentStageQty((prev) => ({ ...prev, [target.garmentKey]: 0 }));
-        if (selectedGarmentKey === target.garmentKey) {
-          setSelectedGarmentKey(null);
-        }
+      if (!stillHasGarment && selectedGarmentKey === target.garmentKey) {
+        setSelectedGarmentKey(null);
       }
+    }
+    if (activeLineKey === lineKey) {
+      const fallback = remaining.find((r) => !r.rateId) || remaining[remaining.length - 1] || null;
+      setActiveLineKey(fallback ? fallback.lineKey : null);
     }
   };
 
@@ -885,7 +998,8 @@ export const PosPage: React.FC<PosPageProps> = ({
       itemsSubtotal += item.unitPrice * item.quantity;
     }
 
-    const appliedExpressFee = expressDelivery && cart.length > 0 ? expressFeeUnit : 0;
+    const expressSlabs = totalPieces > 0 ? Math.ceil(totalPieces / 10) : 0;
+    const appliedExpressFee = expressDelivery && totalPieces > 0 ? expressSlabs * expressFeeUnit : 0;
     const preTax = itemsSubtotal + appliedExpressFee;
 
     let gstAmount = 0;
@@ -978,6 +1092,13 @@ export const PosPage: React.FC<PosPageProps> = ({
     }
     if (validItems.length === 0) {
       alert('Select a garment and at least one service to add items to the bill.');
+      return;
+    }
+    const missingSvc = validItems.find((item) => !item.rateId || !item.serviceName);
+    if (missingSvc) {
+      setActiveLineKey(missingSvc.lineKey);
+      setSelectedGarmentKey(missingSvc.garmentKey);
+      alert(`Please select a service for ${missingSvc.garmentName}.`);
       return;
     }
     if (selectedDateBlocked) {
@@ -1085,7 +1206,7 @@ export const PosPage: React.FC<PosPageProps> = ({
 
       setCart([]);
       setSelectedGarmentKey(null);
-      setGarmentStageQty({});
+      setActiveLineKey(null);
       setCustomerPhone('');
       setCustomerName('');
       setCustomerSuggestions([]);
@@ -1445,19 +1566,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGarmentSearch('');
-                    setSelectedCategory('Popular');
-                    setSelectedGarmentKey(null);
-                  }}
-                  title="Reset garment filters"
-                  aria-label="Reset garment filters"
-                  className="p-2.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 shrink-0"
-                >
-                  <ScanLine className="w-4 h-4" />
-                </button>
+
               </div>
 
               <div className="flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0">
@@ -1505,7 +1614,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                 <div className="max-h-[44dvh] sm:max-h-[48dvh] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-contain pr-0.5 space-y-3">
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
                     {visibleFilteredGarments.map((g) => {
-                      const qty = garmentStageQty[g.key] || 0;
+                      const qty = garmentCartCountMap.get(g.key) || 0;
                       const isSelected = selectedGarmentKey === g.key && qty > 0;
                       const mappedRates = Array.from(g.ratesByService.values());
                       const primaryGarmentLabel = pickLabel(g.garmentName, g.garmentNameTe, lang);
@@ -1619,8 +1728,17 @@ export const PosPage: React.FC<PosPageProps> = ({
                   <span className="text-xs text-slate-500">
                     {selectedGarment ? (
                       <>
-                        {tr('Enabled services for', lang)}{' '}
-                        <strong className="text-indigo-700">{pickLabel(selectedGarment.garmentName, selectedGarment.garmentNameTe, lang)}</strong>
+                        {activeCartLine && activeCartLine.garmentKey === selectedGarment.key && !activeCartLine.rateId
+                          ? (lang === 'te' ? 'సేవను ఎంచుకోండి:' : 'Select service for')
+                          : tr('Enabled services for', lang)}{' '}
+                        <strong className="text-indigo-700">
+                          {pickLabel(selectedGarment.garmentName, selectedGarment.garmentNameTe, lang)}
+                          {activeCartLine &&
+                          activeCartLine.garmentKey === selectedGarment.key &&
+                          (garmentTotalRowsMap.get(selectedGarment.key) || 0) > 1
+                            ? ` #${cart.filter((c) => c.garmentKey === selectedGarment.key).findIndex((c) => c.lineKey === activeCartLine.lineKey) + 1}`
+                            : ''}
+                        </strong>
                       </>
                     ) : (
                       tr('Select a garment to see mapped service rates', lang)
@@ -1665,11 +1783,11 @@ export const PosPage: React.FC<PosPageProps> = ({
                       ? rateLookup.get(`${selectedGarment.key}::${svc.name.toLowerCase()}`)
                       : undefined;
                     const isUnmappedForSelected = Boolean(selectedGarment && !mappedRate);
-                    const lineKey = selectedGarment
-                      ? `${selectedGarment.key}::${svc.name.toLowerCase()}`
-                      : '';
                     const isSelectedInBill = Boolean(
-                      selectedGarment && lineKey && cart.some((c) => c.lineKey === lineKey),
+                      selectedGarment &&
+                        activeCartLine &&
+                        activeCartLine.garmentKey === selectedGarment.key &&
+                        activeCartLine.serviceName.toLowerCase() === svc.name.toLowerCase(),
                     );
 
                     return (
@@ -1805,8 +1923,8 @@ export const PosPage: React.FC<PosPageProps> = ({
                     type="button"
                     onClick={() => {
                       setCart([]);
-                      setGarmentStageQty({});
                       setSelectedGarmentKey(null);
+                      setActiveLineKey(null);
                     }}
                     className="text-[11px] font-semibold text-rose-600 hover:underline"
                   >
@@ -1820,59 +1938,121 @@ export const PosPage: React.FC<PosPageProps> = ({
                   {tr('Select a garment and a service to add items to the bill.', lang)}
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
-                  {cart.map((item) => (
-                    <div
-                      key={item.lineKey}
-                      className="py-2.5 flex items-center justify-between gap-2 tabular-nums"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-extrabold text-slate-900 truncate">
-                          {tCat(item.garmentName)} ({tCat(item.serviceName)})
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {item.quantity} {tr('pc', lang)} · ₹{item.unitPrice}
-                          {item.note ? ` · ${item.note}` : ''}
-                          {item.photoUrl ? ' · 📷' : ''}
-                        </p>
-                      </div>
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                  {cart.map((item) => {
+                    const sameGarmentRows = cart.filter((c) => c.garmentKey === item.garmentKey);
+                    const pieceNum = sameGarmentRows.findIndex((c) => c.lineKey === item.lineKey) + 1;
+                    const showPieceNum = sameGarmentRows.length > 1;
+                    const isFocused = activeCartLine?.lineKey === item.lineKey;
+                    const availableServices = enabledServices.filter((svc) =>
+                      Boolean(rateLookup.get(`${item.garmentKey}::${svc.name.toLowerCase()}`)),
+                    );
+                    const needsService = !item.rateId || !item.serviceName;
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white text-xs font-bold">
-                          <button
-                            type="button"
-                            onClick={() => handleCartItemQtyDelta(item.lineKey, -1)}
-                            aria-label={`Decrease bill item ${item.garmentName}`}
-                            className="px-2 py-1 text-slate-600 hover:text-slate-900"
+                    return (
+                      <div
+                        key={item.lineKey}
+                        onClick={() => {
+                          setActiveLineKey(item.lineKey);
+                          setSelectedGarmentKey(item.garmentKey);
+                        }}
+                        className={`rounded-2xl border p-2.5 space-y-2 tabular-nums cursor-pointer transition ${
+                          needsService
+                            ? 'border-amber-300 bg-amber-50/60 ring-1 ring-amber-200'
+                            : isFocused
+                              ? 'border-[#4F46E5] bg-indigo-50/40 ring-1 ring-[#4F46E5]/20'
+                              : 'border-slate-200/80 bg-[#F8FAFC] hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-extrabold text-slate-900 truncate">
+                              {tCat(item.garmentName)}
+                              {showPieceNum ? ` #${pieceNum}` : ''}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {item.quantity} {tr('pc', lang)} · ₹{item.unitPrice}
+                              {item.note ? ` · ${item.note}` : ''}
+                              {item.photoUrl ? ' · 📷' : ''}
+                            </p>
+                          </div>
+
+                          <div
+                            className="flex items-center gap-1.5 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            −
-                          </button>
-                          <span className="px-1.5 text-slate-900">{item.quantity}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCartItemQtyDelta(item.lineKey, 1)}
-                            aria-label={`Increase bill item ${item.garmentName}`}
-                            className="px-2 py-1 text-slate-600 hover:text-slate-900"
-                          >
-                            +
-                          </button>
+                            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white text-xs font-bold">
+                              <button
+                                type="button"
+                                onClick={() => handleCartItemQtyDelta(item.lineKey, -1)}
+                                aria-label={`Decrease bill item ${item.garmentName}`}
+                                className="px-2 py-1 text-slate-600 hover:text-slate-900"
+                              >
+                                −
+                              </button>
+                              <span className="px-1.5 text-slate-900">{item.quantity}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCartItemQtyDelta(item.lineKey, 1)}
+                                aria-label={`Increase bill item ${item.garmentName}`}
+                                className="px-2 py-1 text-slate-600 hover:text-slate-900"
+                              >
+                                +
+                              </button>
+                            </div>
+
+                            <span className="text-xs font-extrabold text-slate-900 w-12 text-right">
+                              ₹{item.unitPrice * item.quantity}
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCartItem(item.lineKey)}
+                              className="p-1 text-slate-400 hover:text-rose-600"
+                              aria-label={`Remove ${item.garmentName}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
 
-                        <span className="text-xs font-extrabold text-slate-900 w-14 text-right">
-                          ₹{item.unitPrice * item.quantity}
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveCartItem(item.lineKey)}
-                          className="p-1 text-slate-400 hover:text-rose-600"
-                          aria-label={`Remove ${item.garmentName} (${item.serviceName})`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div onClick={(e) => e.stopPropagation()}>
+                          <select
+                            value={item.serviceName}
+                            onChange={(e) =>
+                              handleAssignServiceToLine(
+                                item.lineKey,
+                                item.garmentKey,
+                                e.target.value,
+                              )
+                            }
+                            aria-label={`Select service for ${item.garmentName}`}
+                            className={`w-full px-2.5 py-1.5 rounded-xl border text-[11px] font-bold bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 ${
+                              needsService
+                                ? 'border-amber-400 text-amber-800'
+                                : 'border-slate-200 text-slate-800'
+                            }`}
+                          >
+                            <option value="" disabled>
+                              {lang === 'te'
+                                ? 'సేవను ఎంచుకోండి...'
+                                : 'Select service for this item...'}
+                            </option>
+                            {availableServices.map((svc) => {
+                              const mapped = rateLookup.get(
+                                `${item.garmentKey}::${svc.name.toLowerCase()}`,
+                              );
+                              return (
+                                <option key={svc.id} value={svc.name}>
+                                  {pickLabel(svc.name, svc.nameTe, lang)} — ₹{mapped?.basePrice ?? 0}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2095,13 +2275,20 @@ export const PosPage: React.FC<PosPageProps> = ({
               <div>
                 <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
                   <Zap className="w-3.5 h-3.5 text-amber-500" />
-                  <span>{tr('Express Priority', lang)} (+₹{expressFeeUnit})</span>
+                  <span>
+                    {tr('Express Priority', lang)} (+₹
+                    {totals.totalPieces > 0
+                      ? Math.ceil(totals.totalPieces / 10) * expressFeeUnit
+                      : expressFeeUnit}
+                    )
+                  </span>
                 </span>
-                {slotLimits.expressLimit > 0 && selectedDateSlot && (
-                  <p className="text-[10px] font-semibold text-slate-500 mt-0.5 tabular-nums">
-                    {selectedDateSlot.expressRemaining ?? 0} of {slotLimits.expressLimit} Express slots left on {deliveryDate}
-                  </p>
-                )}
+                <p className="text-[10px] font-semibold text-slate-500 mt-0.5 tabular-nums">
+                  ₹{expressFeeUnit} / 10 pcs · 1 Express order/mobile/day
+                  {slotLimits.expressLimit > 0 && selectedDateSlot
+                    ? ` · ${selectedDateSlot.expressRemaining ?? 0}/${slotLimits.expressLimit} slots left`
+                    : ''}
+                </p>
               </div>
               <button
                 type="button"

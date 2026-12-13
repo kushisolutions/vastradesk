@@ -946,7 +946,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       )}
                       <span className="inline-flex items-center gap-1 tabular-nums">
                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                        {tr('Due', lang)}: {formatShortDate(order.expectedDeliveryAt)}
+                        {tr('Expected Date', lang)}: {formatShortDate(order.expectedDeliveryAt)}
                       </span>
                     </div>
 
