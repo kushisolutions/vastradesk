@@ -14,8 +14,10 @@ import {
   Pencil,
   Trash2,
   Power,
+  Sparkles,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
+import { getPlanTierVisual } from '../lib/planTierTheme';
 import { UpiQrCode } from './UpiQrCode';
 import { toast } from './Toast';
 
@@ -25,6 +27,15 @@ interface ProfileModalProps {
   user: any;
   tenant: any;
   onUpdated: (nextUser: any, nextTenant: any) => void;
+}
+
+function resolveEffectivePlanTier(rawTier: unknown, subStatus: unknown): string {
+  const statusUpper = String(subStatus || '').trim().toUpperCase();
+  const tierUpper = String(rawTier || '').trim().toUpperCase();
+  if (statusUpper === 'TRIALING' || !tierUpper || tierUpper === 'TRIAL') {
+    return 'TRIAL';
+  }
+  return tierUpper;
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
@@ -79,6 +90,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [resetPwdInput, setResetPwdInput] = useState('Welcome@123');
   const [resettingPwd, setResettingPwd] = useState(false);
 
+  const [confirmDeleteMember, setConfirmDeleteMember] = useState<any | null>(null);
+
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
   const [sharedCredential, setSharedCredential] = useState<{
     name: string;
@@ -90,6 +103,24 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const role = String(user?.role || '').trim().toUpperCase();
   const isStoreOwner = role === 'OWNER';
   const isSuperAdmin = role === 'SUPER_ADMIN';
+
+  const effectivePlanTier = resolveEffectivePlanTier(
+    tenant?.planTier,
+    tenant?.subscriptionStatus,
+  );
+  const effectiveSubStatus = String(
+    tenant?.subscriptionStatus || (effectivePlanTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+  ).toUpperCase();
+  const planVisual = getPlanTierVisual(effectivePlanTier);
+  const defaultWaQuota =
+    tenant?.waQuotaMonthly ??
+    (effectivePlanTier === 'TRIAL'
+      ? 150
+      : effectivePlanTier === 'GROWTH'
+        ? 2500
+        : effectivePlanTier === 'PRO'
+          ? 6000
+          : 800);
 
   useEffect(() => {
     if (!open) return;
@@ -113,6 +144,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setSharedCredential(null);
     setEditingMemberId(null);
     setResetTargetMember(null);
+    setConfirmDeleteMember(null);
   }, [open, user, tenant]);
 
   const loadTeam = async () => {
@@ -267,6 +299,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setEditName(member.name);
     setEditPhone(member.phone);
     setResetTargetMember(null);
+    setConfirmDeleteMember(null);
     setTeamError(null);
   };
 
@@ -313,16 +346,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
   };
 
-  const handleDeleteMember = async (member: any) => {
-    if (!window.confirm(`Remove staff member "${member.name}" (${member.phone}) from your store?`)) {
-      return;
-    }
+  const handleConfirmDeleteMember = async () => {
+    if (!confirmDeleteMember) return;
+    const member = confirmDeleteMember;
     setBusyMemberId(member.id);
     setTeamError(null);
     try {
       await apiFetch(`/api/v1/auth/team/${member.id}`, { method: 'DELETE' });
       if (editingMemberId === member.id) setEditingMemberId(null);
       if (resetTargetMember?.id === member.id) setResetTargetMember(null);
+      setConfirmDeleteMember(null);
       toast.success('Staff Removed', `${member.name} (${member.phone}) removed.`);
       await loadTeam();
     } catch (err: any) {
@@ -384,7 +417,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   : 'My Account Settings'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {user?.name} · {role} {tenant?.storeCode && !isSuperAdmin ? `· ${tenant.storeCode}` : ''}
+              {user?.name} · {isSuperAdmin ? 'SUPER ADMIN' : role}{' '}
+              {tenant?.storeCode && !isSuperAdmin ? `· ${tenant.storeCode}` : ''}
             </p>
           </div>
           <button
@@ -456,6 +490,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
               )}
 
+              {isSuperAdmin && (
+                <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/30 p-3.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-indigo-950 dark:text-indigo-200">
+                    <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span>Platform Super Admin Account (Not bound to any store plan)</span>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold shrink-0">
+                    SUPER ADMIN
+                  </span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -482,6 +528,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   />
                 </div>
               </div>
+
+              {tenant && !isSuperAdmin && (
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${planVisual.badgeClass}`}
+                    >
+                      {planVisual.emoji && <span>{planVisual.emoji}</span>}
+                      <span>{effectivePlanTier === 'TRIAL' ? 'FREE TRIAL' : effectivePlanTier}</span>
+                    </span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      Status: {effectiveSubStatus}
+                    </span>
+                  </div>
+                  <span className="text-slate-500 tabular-nums">
+                    WA Quota: <strong>{Number(defaultWaQuota).toLocaleString('en-IN')}/mo</strong>
+                  </span>
+                </div>
+              )}
 
               {tenant && isStoreOwner && (
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
@@ -815,6 +880,40 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </form>
               )}
 
+              {confirmDeleteMember && (
+                <div className="p-4 rounded-2xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs tabular-nums">
+                    <p className="font-bold text-rose-900 dark:text-rose-200">
+                      Remove staff member "{confirmDeleteMember.name}" ({confirmDeleteMember.phone})?
+                    </p>
+                    <p className="text-rose-700 dark:text-rose-300 mt-0.5">
+                      They will immediately lose counter login access.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyMemberId === confirmDeleteMember.id}
+                      onClick={() => setConfirmDeleteMember(null)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyMemberId === confirmDeleteMember.id}
+                      onClick={handleConfirmDeleteMember}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      {busyMemberId === confirmDeleteMember.id && (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      )}
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {loadingTeam ? (
                 <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
                   <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
@@ -906,6 +1005,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                                   setResetTargetMember(member);
                                   setResetPwdInput('Welcome@123');
                                   setEditingMemberId(null);
+                                  setConfirmDeleteMember(null);
                                 }}
                                 className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
                                 title="Reset Staff Password"
@@ -945,7 +1045,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => handleDeleteMember(member)}
+                                onClick={() => {
+                                  setConfirmDeleteMember(member);
+                                  setResetTargetMember(null);
+                                  setEditingMemberId(null);
+                                }}
                                 className="p-1.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-600 hover:bg-rose-50"
                                 title="Delete Staff Member"
                               >

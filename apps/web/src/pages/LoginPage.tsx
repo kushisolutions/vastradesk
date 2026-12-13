@@ -9,6 +9,8 @@ import {
   X,
   Eye,
   EyeOff,
+  Send,
+  LockKeyhole,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
@@ -18,7 +20,7 @@ interface LoginPageProps {
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
-  const [mode, setMode] = useState<'login' | 'forgot'>('login');
+  const [mode, setMode] = useState<'login' | 'activate' | 'forgot'>('login');
 
   // Pure in-memory login state (no localStorage or sessionStorage)
   const [identifier, setIdentifier] = useState('');
@@ -26,6 +28,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Forced first-login activation (8-char WhatsApp code + new password)
+  const [activationToken, setActivationToken] = useState<string | null>(null);
+  const [activationIdentifier, setActivationIdentifier] = useState('');
+  const [activationCode, setActivationCode] = useState('');
+  const [activationNewPassword, setActivationNewPassword] = useState('');
+  const [activationConfirmPassword, setActivationConfirmPassword] = useState('');
+  const [activating, setActivating] = useState(false);
+  const [resendingCode, setResendingCode] = useState(false);
+  const [activationNotice, setActivationNotice] = useState<string | null>(null);
+  const [activationError, setActivationError] = useState<string | null>(null);
 
   // Forgot username/password state
   const [lookupInput, setLookupInput] = useState('');
@@ -42,22 +55,110 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     const cleanId = identifier.trim();
     const cleanPwd = password.trim();
     if (!cleanId || !cleanPwd) {
-      setError('Please enter your mobile number or username and password.');
+      setError('Please enter your username or mobile number and password.');
       return;
     }
 
     setLoading(true);
     setError(null);
+    setActivationError(null);
+    setActivationNotice(null);
+
     try {
       const data = await apiFetch('/api/v1/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ phone: cleanId, password: cleanPwd }),
+        body: JSON.stringify({
+          username: cleanId,
+          phone: cleanId,
+          password: cleanPwd,
+        }),
       });
+
+      if (data?.requiresPasswordChange) {
+        setActivationToken(data.activationToken || null);
+        setActivationIdentifier(data.username || data.phone || cleanId);
+        setActivationCode('');
+        setActivationNewPassword('');
+        setActivationConfirmPassword('');
+        setActivationNotice(
+          'For security, you must change your default password using the 8-character alphanumeric code sent to your WhatsApp.',
+        );
+        setMode('activate');
+        return;
+      }
+
       onLoginSuccess(data);
     } catch (err: any) {
       setError(err?.message || 'Unable to sign in. Check your credentials.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleActivateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = activationCode.trim().toUpperCase();
+    const cleanNewPwd = activationNewPassword.trim();
+    const cleanConfirmPwd = activationConfirmPassword.trim();
+
+    if (cleanCode.length !== 8) {
+      setActivationError('Please enter the 8-character alphanumeric code sent on WhatsApp.');
+      return;
+    }
+    if (cleanNewPwd.length < 6) {
+      setActivationError('New password must be at least 6 characters.');
+      return;
+    }
+    if (cleanNewPwd !== cleanConfirmPwd) {
+      setActivationError('New password and confirm password do not match.');
+      return;
+    }
+
+    setActivating(true);
+    setActivationError(null);
+    try {
+      const data = await apiFetch('/api/v1/auth/activate-account', {
+        method: 'POST',
+        body: JSON.stringify({
+          activationToken: activationToken || undefined,
+          username: activationIdentifier,
+          phone: activationIdentifier,
+          activationCode: cleanCode,
+          newPassword: cleanNewPwd,
+        }),
+      });
+      onLoginSuccess(data);
+    } catch (err: any) {
+      setActivationError(
+        err?.message || 'Could not verify the 8-character code or update password.',
+      );
+    } finally {
+      setActivating(false);
+    }
+  };
+
+  const handleResendActivationCode = async () => {
+    setResendingCode(true);
+    setActivationError(null);
+    setActivationNotice(null);
+    try {
+      await apiFetch('/api/v1/auth/request-activation-resend', {
+        method: 'POST',
+        body: JSON.stringify({
+          activationToken: activationToken || undefined,
+          username: activationIdentifier,
+          phone: activationIdentifier,
+        }),
+      });
+      setActivationNotice(
+        'A fresh 8-character alphanumeric code has been sent to your WhatsApp number.',
+      );
+    } catch (err: any) {
+      setActivationError(
+        err?.message || 'Unable to resend WhatsApp code right now. Ask Super Admin to resend.',
+      );
+    } finally {
+      setResendingCode(false);
     }
   };
 
@@ -137,12 +238,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           </div>
         </div>
 
-        {mode === 'login' ? (
+        {mode === 'login' && (
           <div onKeyDown={handleKeyDown} className="space-y-4">
-            <div>
-          
-            </div>
-
             {error && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium">
                 {error}
@@ -151,7 +248,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Mobile Number or Username
+                Username or Mobile Number
               </label>
               <div className="relative">
                 <input
@@ -161,7 +258,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   spellCheck={false}
                   data-lpignore="true"
                   data-form-type="other"
-                  placeholder="Enter mobile number or username"
+                  placeholder="Enter username or mobile number"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   className="w-full pl-4 pr-9 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -232,7 +329,122 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               </button>
             </div>
           </div>
-        ) : (
+        )}
+
+        {mode === 'activate' && (
+          <form onSubmit={handleActivateAccount} className="space-y-4">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setPassword('');
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-white"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Sign In
+            </button>
+
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 flex items-center justify-center shrink-0 mt-0.5">
+                <LockKeyhole className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Set New Password &amp; Verify Code
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Account: <strong className="text-slate-800 dark:text-slate-200">{activationIdentifier}</strong>
+                </p>
+              </div>
+            </div>
+
+            {activationNotice && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-medium">
+                {activationNotice}
+              </div>
+            )}
+
+            {activationError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium">
+                {activationError}
+              </div>
+            )}
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  8-Character WhatsApp Code
+                </label>
+                <button
+                  type="button"
+                  disabled={resendingCode}
+                  onClick={handleResendActivationCode}
+                  className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 disabled:opacity-50"
+                >
+                  {resendingCode ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Send className="w-3 h-3" />
+                  )}
+                  <span>{resendingCode ? 'Sending...' : 'Missed code? Resend'}</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                required
+                maxLength={8}
+                placeholder="e.g. A7K9M2P4"
+                value={activationCode}
+                onChange={(e) =>
+                  setActivationCode(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8))
+                }
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800 text-sm font-extrabold tracking-[0.2em] uppercase tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                New Password (min 6 characters)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="Choose a strong new password"
+                value={activationNewPassword}
+                onChange={(e) => setActivationNewPassword(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Confirm New Password
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="Re-enter your new password"
+                value={activationConfirmPassword}
+                onChange={(e) => setActivationConfirmPassword(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={activating}
+              className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm inline-flex items-center justify-center gap-2 transition disabled:opacity-60"
+            >
+              {activating && <Loader2 className="w-4 h-4 animate-spin" />}
+              {activating ? 'Verifying & Updating...' : 'Verify Code & Set Password'}
+            </button>
+          </form>
+        )}
+
+        {mode === 'forgot' && (
           <div className="space-y-4">
             <button
               type="button"

@@ -13,6 +13,13 @@ enum UserRole {
   STAFF
 }
 
+enum ActivationDeliveryStatus {
+  NOT_REQUIRED
+  QUEUED
+  SENT
+  FAILED
+}
+
 enum OrderStatus {
   RECEIVED
   IN_PROCESS
@@ -134,14 +141,21 @@ model WebhookEvent {
 }
 
 model User {
-  id           String   @id @default(uuid())
-  tenantId     String?
-  role         UserRole
-  name         String
-  phone        String
-  passwordHash String
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
+  id                       String                   @id @default(uuid())
+  tenantId                 String?
+  role                     UserRole
+  name                     String
+  phone                    String
+  username                 String?                  @unique
+  passwordHash             String
+  isActive                 Boolean                  @default(true)
+  mustChangePassword       Boolean                  @default(false)
+  activationCodeHash       String?
+  activationCodeExpiresAt  DateTime?
+  activationAttempts       Int                      @default(0)
+  activationDeliveryStatus ActivationDeliveryStatus @default(NOT_REQUIRED)
+  activationSentAt         DateTime?
+  createdAt                DateTime                 @default(now())
 
   tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 

@@ -158,10 +158,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
   const isStoreOwner = isOwnerOrAdminRole(currentUser?.role);
   const subscriptionLocked = useMemo(
-    () => Boolean(currentUser) && !isStoreOwner || Boolean(currentUser)
-      ? isSubscriptionExpired(tenant)
-      : false,
-    [currentUser, isStoreOwner, tenant],
+    () => (Boolean(currentUser) ? isSubscriptionExpired(tenant) : false),
+    [currentUser, tenant],
   );
 
   const [activeRoute, setActiveRoute] = useState<PortalRoute>(() =>
@@ -268,6 +266,15 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
           return;
         }
 
+        // If account still requires forced password reset + 8-char WhatsApp code, do not open store portal
+        if (meRes.user.mustChangePassword) {
+          setCurrentUser(null);
+          if (window.location.pathname !== '/login') {
+            navigatePath('/login', false);
+          }
+          return;
+        }
+
         setCurrentUser(meRes.user);
         const allowOwnerRoutes = isOwnerOrAdminRole(meRes.user?.role);
         setActiveRoute((prev) =>
@@ -341,7 +348,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   };
 
   if (pathname === '/order' || pathname.startsWith('/order/')) {
-    const storeCodeParam = pathname.startsWith('/order/') ? pathname.slice('/order/'.length).split('/')[0] : undefined;
+    const storeCodeParam = pathname.startsWith('/order/')
+      ? pathname.slice('/order/'.length).split('/')[0]
+      : undefined;
     return (
       <>
         <ToastContainer />
@@ -381,6 +390,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         <ToastContainer />
         <LoginPage
           onLoginSuccess={({ user, tenant: nextTenant }) => {
+            if (user?.mustChangePassword) {
+              return;
+            }
             setCurrentUser(user);
             setAuthChecked(true);
             if (nextTenant) {
@@ -407,6 +419,25 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       <>
         <ToastContainer />
         <PublicSitePage pathname={pathname} onNavigate={navigatePath} />
+      </>
+    );
+  }
+
+  // Guard: If an unactivated user state ever reaches AppInner, force LoginPage
+  if (currentUser.mustChangePassword) {
+    return (
+      <>
+        <ToastContainer />
+        <LoginPage
+          onLoginSuccess={({ user, tenant: nextTenant }) => {
+            if (user?.mustChangePassword) return;
+            setCurrentUser(user);
+            if (nextTenant) {
+              setTenant((prev) => ({ ...prev, ...nextTenant }));
+            }
+            navigatePath('/', isOwnerOrAdminRole(user?.role));
+          }}
+        />
       </>
     );
   }
