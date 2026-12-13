@@ -22,7 +22,7 @@ import {
   Camera,
   Trash2,
 } from 'lucide-react';
-import { apiFetch } from '../lib/apiClient';
+import { apiFetch, clearApiCache } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
 import { toast } from '../components/Toast';
 import { pickLabel, useLanguage } from '../lib/useLanguage';
@@ -201,6 +201,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
   const [loading, setLoading] = useState(true);
   const [savingAll, setSavingAll] = useState(false);
+  const [savingSlots, setSavingSlots] = useState(false);
   const [updatingGarmentId, setUpdatingGarmentId] = useState<string | null>(null);
   const photoUploadInputRef = useRef<HTMLInputElement | null>(null);
   const [photoTargetGarment, setPhotoTargetGarment] = useState<{
@@ -888,6 +889,36 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     }
   };
 
+  const handleSaveExpressSlots = async () => {
+    if (savingSlots) return;
+    const nextLimit = Math.max(0, Math.floor(Number(dailyExpressSlotLimit) || 0));
+    setSavingSlots(true);
+    try {
+      const updated = await apiFetch('/api/v1/store/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ dailyExpressSlotLimit: nextLimit }),
+      });
+      clearApiCache();
+      setDailyExpressSlotLimit(String(nextLimit));
+      setSavedRulesSnapshot((prev) => ({
+        ...prev,
+        dailyExpressSlotLimit: nextLimit,
+      }));
+      if (updated) {
+        onTenantUpdated?.(updated);
+      }
+      toast.success(
+        nextLimit > 0
+          ? `Saved Express Slots / Day: ${nextLimit}`
+          : 'Saved Express Slots / Day: Unlimited',
+      );
+    } catch (err: any) {
+      toast.error('Failed to save slots', err?.message || 'Could not update express slot limit.');
+    } finally {
+      setSavingSlots(false);
+    }
+  };
+
   const handleResetPrices = () => {
     setRows((prev) => prev.map((r) => ({ ...r, basePrice: 0 })));
   };
@@ -956,6 +987,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         }
       }
 
+      clearApiCache();
       setSavedServicesSnapshot(storeServices);
       setSavedRowsSnapshot(rows);
       setSavedRulesSnapshot(currentRules);
@@ -1365,16 +1397,31 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                 {tr('Express Slots / Day', lang)}
               </label>
-              <input
-                type="number"
-                min={0}
-                placeholder="0 (Unlimited)"
-                value={dailyExpressSlotLimit === '0' ? '' : dailyExpressSlotLimit}
-                onChange={(e) =>
-                  setDailyExpressSlotLimit(e.target.value.replace(/^0+(?=\d)/, ''))
-                }
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="0 (Unlimited)"
+                  value={dailyExpressSlotLimit === '0' ? '' : dailyExpressSlotLimit}
+                  onChange={(e) =>
+                    setDailyExpressSlotLimit(e.target.value.replace(/^0+(?=\d)/, ''))
+                  }
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveExpressSlots()}
+                  disabled={savingSlots}
+                  className="px-3 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 disabled:opacity-60 transition"
+                >
+                  {savingSlots ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{tr('Save', lang)}</span>
+                </button>
+              </div>
             </div>
             <p className="text-[11px] text-slate-500">
               Controls daily Express slots on Counter Billing &amp; Online Customer Orders.
