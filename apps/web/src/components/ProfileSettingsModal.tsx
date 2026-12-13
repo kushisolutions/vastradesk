@@ -238,18 +238,18 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setEditingMemberId(null);
 
     if (section === 'billing') {
-      const initialTier = ['STARTER', 'GROWTH', 'PRO'].includes(
-        String(tenant?.planTier || '').toUpperCase(),
+      const rawTier = String(tenant?.planTier || 'TRIAL').toUpperCase();
+      const initialTier: 'STARTER' | 'GROWTH' | 'PRO' = ['STARTER', 'GROWTH', 'PRO'].includes(
+        rawTier,
       )
-        ? (String(tenant.planTier).toUpperCase() as 'STARTER' | 'GROWTH' | 'PRO')
+        ? (rawTier as 'STARTER' | 'GROWTH' | 'PRO')
         : 'GROWTH';
 
       const tierRankVal = TIER_RANK[initialTier] || 0;
       const subStat = String(
-        tenant?.subscriptionStatus || (initialTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+        tenant?.subscriptionStatus || (rawTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
       ).toUpperCase();
-      const expRaw =
-        initialTier === 'TRIAL' ? tenant?.trialEndsAt : tenant?.currentPeriodEnd;
+      const expRaw = rawTier === 'TRIAL' ? tenant?.trialEndsAt : tenant?.currentPeriodEnd;
       const expTime = expRaw ? new Date(expRaw).getTime() : NaN;
       const remTime = !Number.isNaN(expTime) ? expTime - Date.now() : Infinity;
       const expired =
@@ -258,7 +258,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         subStat === 'CANCELLED' ||
         (!Number.isNaN(expTime) && remTime <= 0);
 
-      if (!expired && subStat === 'ACTIVE' && initialTier !== 'TRIAL') {
+      if (!expired && subStat === 'ACTIVE' && rawTier !== 'TRIAL') {
         const within7Days = remTime <= SEVEN_DAYS_MS;
         if (within7Days) {
           setSelectedPlanTier(initialTier);
