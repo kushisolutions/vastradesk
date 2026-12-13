@@ -76,6 +76,7 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
   });
+  (app.getHttpAdapter().getInstance() as any)?.set?.('trust proxy', true);
 
   // Allow larger JSON payloads for base64 garment condition photo uploads
   const expressLib = require('express');
