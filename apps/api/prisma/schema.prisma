@@ -354,3 +354,37 @@ model MediaAsset {
 
   @@index([tenantId, createdAt])
 }
+
+model SiteVisit {
+  id              String   @id @default(uuid())
+  visitKey        String   @unique
+  visitorId       String
+  sessionId       String
+  path            String   @default("/")
+  referrer        String?
+  ipAddress       String   @default("Unknown")
+  locationLabel   String?
+  locationUrl     String?
+  latitude        Float?
+  longitude       Float?
+  userAgent       String?
+  deviceType      String   @default("Desktop")
+  deviceModel     String?
+  osName          String   @default("Unknown")
+  browserName     String   @default("Unknown")
+  screenWidth     Int?
+  screenHeight    Int?
+  durationSeconds Int      @default(0)
+  maxScrollDepth  Int      @default(0)
+  fullScrolled    Boolean  @default(false)
+  userRole        String?
+  startedAt       DateTime @default(now())
+  lastSeenAt      DateTime @default(now())
+
+  @@index([startedAt])
+  @@index([lastSeenAt])
+  @@index([visitorId, startedAt])
+  @@index([deviceType, startedAt])
+  @@index([fullScrolled, startedAt])
+  @@index([path, startedAt])
+}

@@ -3,6 +3,8 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
+  Query,
   Body,
   Param,
   Req,
@@ -538,5 +540,197 @@ export class AdminController {
     });
 
     return { success: true, name: user.name, phone: user.phone, newPassword };
+  }
+
+  @Get('analytics')
+  async getVisitorAnalytics(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+    @Query('range') rangeRaw?: string,
+    @Query('device') deviceRaw?: string,
+    @Query('scroll') scrollRaw?: string,
+    @Query('role') roleRaw?: string,
+    @Query('search') searchRaw?: string,
+    @Query('limit') limitRaw?: string,
+  ) {
+    this.requireSuperAdmin(req, authHeader);
+
+    const range = String(rangeRaw || '7d').trim().toLowerCase();
+    const now = new Date();
+    let sinceDate: Date | null = null;
+    if (range === 'today') {
+      const istTodayKey = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      sinceDate = new Date(`${istTodayKey}T00:00:00.000+05:30`);
+    } else if (range === '24h') {
+      sinceDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    } else if (range === '7d') {
+      sinceDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    } else if (range === '30d') {
+      sinceDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    }
+
+    const windowWhere: any = sinceDate ? { startedAt: { gte: sinceDate } } : {};
+    const allWindowRows = await this.prisma.siteVisit.findMany({
+      where: windowWhere,
+      select: {
+        visitorId: true,
+        ipAddress: true,
+        locationLabel: true,
+        locationUrl: true,
+        latitude: true,
+        longitude: true,
+        deviceType: true,
+        durationSeconds: true,
+        maxScrollDepth: true,
+        fullScrolled: true,
+        path: true,
+        lastSeenAt: true,
+      },
+    });
+
+    const uniqueVisitorsSet = new Set<string>();
+    const uniqueIpsSet = new Set<string>();
+    const liveThresholdMs = now.getTime() - 2 * 60 * 1000;
+    let liveActiveNow = 0;
+    let totalDuration = 0;
+    let fullScrollCount = 0;
+    const deviceBreakdown = { Mobile: 0, Tablet: 0, Desktop: 0 };
+    const pageStatsMap = new Map<
+      string,
+      { path: string; visits: number; totalDuration: number; fullScrolled: number }
+    >();
+
+    for (const row of allWindowRows) {
+      uniqueVisitorsSet.add(row.visitorId);
+      if (row.ipAddress && row.ipAddress !== 'Unknown') uniqueIpsSet.add(row.ipAddress);
+      if (row.lastSeenAt.getTime() >= liveThresholdMs) liveActiveNow += 1;
+      totalDuration += row.durationSeconds || 0;
+      if (row.fullScrolled) fullScrollCount += 1;
+
+      if (row.deviceType === 'Mobile') deviceBreakdown.Mobile += 1;
+      else if (row.deviceType === 'Tablet') deviceBreakdown.Tablet += 1;
+      else deviceBreakdown.Desktop += 1;
+
+      const pageKey = row.path || '/';
+      const curPage = pageStatsMap.get(pageKey) || {
+        path: pageKey,
+        visits: 0,
+        totalDuration: 0,
+        fullScrolled: 0,
+      };
+      curPage.visits += 1;
+      curPage.totalDuration += row.durationSeconds || 0;
+      if (row.fullScrolled) curPage.fullScrolled += 1;
+      pageStatsMap.set(pageKey, curPage);
+    }
+
+    const totalVisits = allWindowRows.length;
+    const avgDurationSeconds =
+      totalVisits > 0 ? Math.round(totalDuration / totalVisits) : 0;
+    const fullScrollRatePct =
+      totalVisits > 0 ? Math.round((fullScrollCount / totalVisits) * 100) : 0;
+
+    const topPages = Array.from(pageStatsMap.values())
+      .sort((a, b) => b.visits - a.visits)
+      .slice(0, 8)
+      .map((p) => ({
+        path: p.path,
+        visits: p.visits,
+        avgDurationSeconds: p.visits > 0 ? Math.round(p.totalDuration / p.visits) : 0,
+        fullScrollRatePct: p.visits > 0 ? Math.round((p.fullScrolled / p.visits) * 100) : 0,
+      }));
+
+    const listWhere: any = { ...windowWhere };
+    const device = String(deviceRaw || 'ALL').trim();
+    if (device === 'Mobile' || device === 'Tablet' || device === 'Desktop') {
+      listWhere.deviceType = device;
+    }
+
+    const scroll = String(scrollRaw || 'ALL').trim().toUpperCase();
+    if (scroll === 'FULL') listWhere.fullScrolled = true;
+    else if (scroll === 'PARTIAL') listWhere.fullScrolled = false;
+
+    const role = String(roleRaw || 'ALL').trim().toUpperCase();
+    if (role === 'GUEST') listWhere.userRole = 'GUEST';
+    else if (role === 'STORE') listWhere.userRole = { in: ['OWNER', 'STAFF'] };
+    else if (role === 'ADMIN') listWhere.userRole = 'SUPER_ADMIN';
+
+    const search = String(searchRaw || '').trim();
+    if (search) {
+      listWhere.OR = [
+        { ipAddress: { contains: search, mode: 'insensitive' } },
+        { locationLabel: { contains: search, mode: 'insensitive' } },
+        { path: { contains: search, mode: 'insensitive' } },
+        { osName: { contains: search, mode: 'insensitive' } },
+        { browserName: { contains: search, mode: 'insensitive' } },
+        { deviceModel: { contains: search, mode: 'insensitive' } },
+        { visitorId: { contains: search, mode: 'insensitive' } },
+      ];
+    }
+
+    const parsedLimit = Number(limitRaw);
+    const take = Number.isFinite(parsedLimit)
+      ? Math.max(10, Math.min(250, Math.round(parsedLimit)))
+      : 150;
+
+    const visits = await this.prisma.siteVisit.findMany({
+      where: listWhere,
+      orderBy: { lastSeenAt: 'desc' },
+      take,
+      select: {
+        id: true,
+        visitKey: true,
+        visitorId: true,
+        ipAddress: true,
+        deviceType: true,
+        deviceModel: true,
+        osName: true,
+        browserName: true,
+        screenWidth: true,
+        screenHeight: true,
+        path: true,
+        referrer: true,
+        durationSeconds: true,
+        maxScrollDepth: true,
+        fullScrolled: true,
+        userRole: true,
+        startedAt: true,
+        lastSeenAt: true,
+      },
+    });
+
+    return {
+      summary: {
+        totalVisits,
+        uniqueVisitors: uniqueVisitorsSet.size,
+        uniqueIps: uniqueIpsSet.size,
+        liveActiveNow,
+        avgDurationSeconds,
+        fullScrollCount,
+        fullScrollRatePct,
+        deviceBreakdown,
+        topPages,
+      },
+      visits,
+    };
+  }
+
+  @Delete('analytics')
+  async clearVisitorAnalytics(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+    @Query('olderThanDays') olderThanDaysRaw?: string,
+  ) {
+    this.requireSuperAdmin(req, authHeader);
+    const days = Number(olderThanDaysRaw);
+    if (Number.isFinite(days) && days > 0) {
+      const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+      const res = await this.prisma.siteVisit.deleteMany({
+        where: { lastSeenAt: { lt: cutoff } },
+      });
+      return { deleted: res.count };
+    }
+    const res = await this.prisma.siteVisit.deleteMany({});
+    return { deleted: res.count };
   }
 }

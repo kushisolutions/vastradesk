@@ -5,6 +5,7 @@ import {
   Param,
   Body,
   Res,
+  Req,
   Inject,
   Optional,
   NotFoundException,
@@ -15,6 +16,14 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
 import { WhatsAppWorker, OrderWaEvent } from '../notifications/whatsapp.worker';
 import { runtimeCache } from '../../common/cache/runtime-cache';
+import {
+  buildExactMapsUrl,
+  extractClientIp,
+  isPrivateOrLocalIp,
+  isValidPublicIp,
+  parseVisitorUserAgent,
+  resolveIpGeoLocation,
+} from '../../common/analytics/visitor-parser';
 
 function toIstDateKey(value: Date | string): string {
   const d = value instanceof Date ? value : new Date(value);
@@ -717,5 +726,167 @@ export class PublicController {
         };
       }),
     };
+  }
+
+  @Post('analytics/visit')
+  async trackVisitorActivity(@Req() req: any, @Body() rawBody: any) {
+    let body = rawBody;
+    if (typeof rawBody === 'string') {
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        body = {};
+      }
+    }
+
+    const visitKey = String(body?.visitKey || '').trim().slice(0, 120);
+    const visitorId = String(body?.visitorId || '').trim().slice(0, 120);
+    const sessionId = String(body?.sessionId || '').trim().slice(0, 120);
+    if (!visitKey || !visitorId || !sessionId) {
+      throw new BadRequestException('visitKey, visitorId, and sessionId are required.');
+    }
+
+    const rawPath = String(body?.path || '/').trim() || '/';
+    const path = rawPath.slice(0, 300).split('?')[0] || '/';
+    const referrer = body?.referrer ? String(body.referrer).trim().slice(0, 400) : null;
+    const screenWidth = Number.isFinite(Number(body?.screenWidth))
+      ? Math.max(0, Math.min(10000, Math.round(Number(body.screenWidth))))
+      : null;
+    const screenHeight = Number.isFinite(Number(body?.screenHeight))
+      ? Math.max(0, Math.min(10000, Math.round(Number(body.screenHeight))))
+      : null;
+    const durationSeconds = Number.isFinite(Number(body?.durationSeconds))
+      ? Math.max(0, Math.min(86400, Math.round(Number(body.durationSeconds))))
+      : 0;
+    const maxScrollDepth = Number.isFinite(Number(body?.maxScrollDepth))
+      ? Math.max(0, Math.min(100, Math.round(Number(body.maxScrollDepth))))
+      : 0;
+    const fullScrolled = Boolean(body?.fullScrolled) || maxScrollDepth >= 90;
+    const userRole = body?.userRole ? String(body.userRole).trim().toUpperCase().slice(0, 30) : 'GUEST';
+
+    const rawLat = Number(body?.latitude);
+    const rawLng = Number(body?.longitude);
+    const hasValidGps =
+      body?.latitude !== undefined &&
+      body?.longitude !== undefined &&
+      Number.isFinite(rawLat) &&
+      Number.isFinite(rawLng) &&
+      rawLat >= -90 &&
+      rawLat <= 90 &&
+      rawLng >= -180 &&
+      rawLng <= 180 &&
+      !(rawLat === 0 && rawLng === 0);
+    const gpsLat = hasValidGps ? rawLat : null;
+    const gpsLng = hasValidGps ? rawLng : null;
+    const gpsMapsUrl = hasValidGps ? buildExactMapsUrl(rawLat, rawLng) : null;
+
+    const serverIp = extractClientIp(req);
+    const bodyPublicIp = isValidPublicIp(String(body?.clientIp || ''));
+    const ipAddress =
+      serverIp !== 'Unknown' && !isPrivateOrLocalIp(serverIp)
+        ? serverIp
+        : bodyPublicIp || serverIp;
+    const uaHeader = String(req?.headers?.['user-agent'] || '');
+    const parsedUa = parseVisitorUserAgent(
+      uaHeader,
+      screenWidth,
+      body?.deviceHint ? String(body.deviceHint) : '',
+    );
+    const now = new Date();
+
+    const existing = await this.prisma.siteVisit.findUnique({
+      where: { visitKey },
+      select: {
+        id: true,
+        ipAddress: true,
+        locationLabel: true,
+        locationUrl: true,
+        latitude: true,
+        longitude: true,
+        durationSeconds: true,
+        maxScrollDepth: true,
+        fullScrolled: true,
+        userRole: true,
+      },
+    });
+
+    if (existing) {
+      const resolvedIp =
+        (existing.ipAddress === 'Unknown' || isPrivateOrLocalIp(existing.ipAddress)) &&
+        ipAddress !== 'Unknown' &&
+        !isPrivateOrLocalIp(ipAddress)
+          ? ipAddress
+          : existing.ipAddress;
+
+      let geoPatch: Record<string, any> = {};
+      if (gpsLat !== null && gpsLng !== null && gpsMapsUrl) {
+        geoPatch = {
+          locationUrl: gpsMapsUrl,
+          latitude: gpsLat,
+          longitude: gpsLng,
+        };
+        if (!existing.locationLabel && resolvedIp !== 'Unknown' && !isPrivateOrLocalIp(resolvedIp)) {
+          const geo = await resolveIpGeoLocation(resolvedIp, req?.headers);
+          if (geo.locationLabel) geoPatch.locationLabel = geo.locationLabel;
+        }
+      } else if (!existing.locationUrl && resolvedIp !== 'Unknown' && !isPrivateOrLocalIp(resolvedIp)) {
+        const geo = await resolveIpGeoLocation(resolvedIp, req?.headers);
+        if (geo.locationUrl || geo.locationLabel) {
+          geoPatch = {
+            locationLabel: geo.locationLabel,
+            locationUrl: geo.locationUrl,
+            latitude: geo.latitude,
+            longitude: geo.longitude,
+          };
+        }
+      }
+
+      await this.prisma.siteVisit.update({
+        where: { visitKey },
+        data: {
+          ipAddress: resolvedIp,
+          ...geoPatch,
+          durationSeconds: Math.max(existing.durationSeconds, durationSeconds),
+          maxScrollDepth: Math.max(existing.maxScrollDepth, maxScrollDepth),
+          fullScrolled: existing.fullScrolled || fullScrolled,
+          userRole: existing.userRole === 'GUEST' && userRole !== 'GUEST' ? userRole : existing.userRole,
+          lastSeenAt: now,
+        },
+      });
+    } else {
+      const geo = await resolveIpGeoLocation(ipAddress, req?.headers);
+      const finalLat = gpsLat !== null ? gpsLat : geo.latitude;
+      const finalLng = gpsLng !== null ? gpsLng : geo.longitude;
+      const finalLocationUrl = gpsMapsUrl || geo.locationUrl;
+      await this.prisma.siteVisit.create({
+        data: {
+          visitKey,
+          visitorId,
+          sessionId,
+          path,
+          referrer,
+          ipAddress,
+          locationLabel: geo.locationLabel,
+          locationUrl: finalLocationUrl,
+          latitude: finalLat,
+          longitude: finalLng,
+          userAgent: uaHeader ? uaHeader.slice(0, 500) : null,
+          deviceType: parsedUa.deviceType,
+          deviceModel: parsedUa.deviceModel,
+          osName: parsedUa.osName,
+          browserName: parsedUa.browserName,
+          screenWidth,
+          screenHeight,
+          durationSeconds,
+          maxScrollDepth,
+          fullScrolled,
+          userRole,
+          startedAt: now,
+          lastSeenAt: now,
+        },
+      });
+    }
+
+    return { ok: true };
   }
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
 import { getPlanTierVisual } from '../lib/planTierTheme';
+import { SuperAdminAnalyticsTab } from '../components/SuperAdminAnalyticsTab';
 import {
   Store,
   Plus,
@@ -24,6 +25,7 @@ import {
   Sparkles,
   CalendarClock,
   Calendar,
+  BarChart3,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { ProfileModal } from '../components/ProfileModal';
@@ -180,6 +182,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [copied, setCopied] = useState(false);
 
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [adminTab, setAdminTab] = useState<'stores' | 'analytics'>('stores');
 
   const nextAutoStoreCode = useMemo(() => {
     let maxNum = 0;
@@ -534,6 +537,39 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-7 py-6 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setAdminTab('stores')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 transition ${
+                adminTab === 'stores'
+                  ? 'bg-[#4F46E5] text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>Stores &amp; Plans</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdminTab('analytics')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 transition ${
+                adminTab === 'analytics'
+                  ? 'bg-[#4F46E5] text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Visitor Analytics</span>
+            </button>
+          </div>
+        </div>
+
+        {adminTab === 'analytics' ? (
+          <SuperAdminAnalyticsTab />
+        ) : (
+          <>
         {error && (
           <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 text-rose-700 text-xs font-semibold">
             {error}
@@ -1112,6 +1148,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           )}
         </section>
+          </>
+        )}
       </main>
 
       {/* Styled Monthly WhatsApp Quota Modal */}

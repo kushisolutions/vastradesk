@@ -15,6 +15,8 @@ import type { OrderStatusFilter } from './pages/OrdersPage';
 import { LoginPage } from './pages/LoginPage';
 import { PublicSitePage } from './pages/PublicSitePage';
 import { LanguageProvider } from './lib/useLanguage';
+import { useVisitorAnalytics } from './lib/useVisitorAnalytics';
+import { LocationGate, type DeviceLocationFix } from './components/LocationGate';
 
 const OrdersPage = lazy(() =>
   import('./pages/OrdersPage').then((m) => ({ default: m.OrdersPage })),
@@ -140,13 +142,19 @@ function searchToStatusFilter(search: string): OrderStatusFilter | null {
   return raw && VALID_STATUS_FILTERS.includes(raw) ? raw : null;
 }
 
-function AppInner() {
+function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const { dark, toggleTheme } = useTheme();
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
 
   const [authChecked, setAuthChecked] = useState(false);
   const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [tenant, setTenant] = useState<TenantSettings>(DEFAULT_TENANT);
+
+  const analyticsTrackedPath =
+    String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN' && !currentUser?.tenantId
+      ? '/super-admin'
+      : pathname;
+  useVisitorAnalytics(analyticsTrackedPath, currentUser?.role || 'GUEST', gpsFix);
 
   const isStoreOwner = isOwnerOrAdminRole(currentUser?.role);
   const subscriptionLocked = useMemo(
@@ -616,9 +624,13 @@ function AppInner() {
 }
 
 export function App() {
+  const [gpsFix, setGpsFix] = useState<DeviceLocationFix | null>(null);
+
   return (
     <LanguageProvider>
-      <AppInner />
+      <LocationGate onLocationGranted={setGpsFix}>
+        <AppInner gpsFix={gpsFix} />
+      </LocationGate>
     </LanguageProvider>
   );
 }
