@@ -741,9 +741,23 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         <div className="space-y-4">
           {visibleOrders.map((order) => {
             const st = normalizeStatus(order.status);
+            const isInProcess = st === 'IN_PROCESS';
             const isReady = st === 'READY_FOR_PICKUP';
             const isDelivered = st === 'DELIVERED';
             const isCancelled = st === 'CANCELLED';
+
+            // Completed stages:
+            // - In Process is completed once the order moves past IN_PROCESS (to READY or DELIVERED)
+            // - Ready is completed once the order is DELIVERED
+            const inProcessDone = isReady || isDelivered;
+            const readyDone = isDelivered;
+
+            // Connectors turn green only for transitions already completed:
+            // - Step 1 -> Step 2 green when order has moved to READY or DELIVERED
+            // - Step 2 -> Step 3 green when order is DELIVERED
+            const firstConnectorDone = isReady || isDelivered;
+            const secondConnectorDone = isDelivered;
+
             const expressFeeVal = Number(order.expressFee || 0);
             const isExpressOrder = Boolean(order.expressDelivery) || expressFeeVal > 0;
             const totalAmount = Number(order.totalAmount || 0);
@@ -756,44 +770,138 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 key={order.id}
                 className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4"
               >
-                <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-100 text-[11px] sm:text-xs font-semibold text-center sm:text-left">
-                  <div className="flex flex-col sm:flex-row items-center gap-1 sm:gap-2 text-emerald-700">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{tr('In Process', lang)}</span>
-                  </div>
-
-                  <div className="flex-1 h-px bg-slate-200 mx-2 hidden sm:block" />
-
+                {/* Order Progress Bar: Green for completed stages/transitions, orange for Ready, indigo for In Process, muted for pending */}
+                <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-between gap-2 pb-3.5 border-b border-slate-100 text-[11px] sm:text-xs text-center sm:text-left">
+                  {/* Stage 1: In Process */}
                   <div
-                    className={`flex flex-col sm:flex-row items-center gap-1 sm:gap-2 ${
-                      isReady || isDelivered
+                    className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
+                      inProcessDone
                         ? 'text-emerald-700 font-bold'
-                        : 'text-slate-400'
+                        : isInProcess
+                          ? 'text-indigo-700 font-extrabold'
+                          : 'text-slate-400 font-semibold'
                     }`}
                   >
-                    <PackageCheck className="w-4 h-4 shrink-0" />
-                    <span className="truncate">
-                      {tr('Ready', lang)}{order.rackLocation ? ` · ${order.rackLocation}` : ''}
+                    <span
+                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                        inProcessDone
+                          ? 'bg-emerald-600 text-white'
+                          : isInProcess
+                            ? 'bg-indigo-600 text-white ring-4 ring-indigo-100'
+                            : 'bg-slate-100 text-slate-400 border border-slate-200'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="truncate">{tr('In Process', lang)}</span>
+                    <span
+                      className={`hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        inProcessDone
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : isInProcess
+                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            : 'bg-slate-50 text-slate-400 border border-slate-200'
+                      }`}
+                    >
+                      {inProcessDone ? 'Completed' : isInProcess ? 'Current' : 'Pending'}
                     </span>
                   </div>
 
-                  <div className="flex-1 h-px bg-slate-200 mx-2 hidden sm:block" />
+                  {/* Connector 1: In Process -> Ready */}
+                  <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        firstConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                      }`}
+                    />
+                  </div>
 
+                  {/* Stage 2: Ready (Orange) */}
                   <div
-                    className={`flex flex-col sm:flex-row items-center gap-1 sm:gap-2 ${
+                    className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
+                      readyDone
+                        ? 'text-emerald-700 font-bold'
+                        : isReady
+                          ? 'text-orange-700 font-extrabold'
+                          : 'text-orange-500/80 font-semibold'
+                    }`}
+                  >
+                    <span
+                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                        readyDone
+                          ? 'bg-emerald-600 text-white'
+                          : isReady
+                            ? 'bg-orange-500 text-white ring-4 ring-orange-100'
+                            : 'bg-orange-50 text-orange-500 border border-orange-200'
+                      }`}
+                    >
+                      <PackageCheck className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="truncate">
+                      {tr('Ready', lang)}
+                      {order.rackLocation ? ` · ${order.rackLocation}` : ''}
+                    </span>
+                    <span
+                      className={`hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        readyDone
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : isReady
+                            ? 'bg-orange-50 text-orange-700 border border-orange-200'
+                            : 'bg-orange-50/70 text-orange-600 border border-orange-200/80'
+                      }`}
+                    >
+                      {readyDone ? 'Completed' : isReady ? 'Current' : 'Pending'}
+                    </span>
+                  </div>
+
+                  {/* Connector 2: Ready -> Delivered */}
+                  <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        secondConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Stage 3: Delivered / Cancelled */}
+                  <div
+                    className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
                       isDelivered
                         ? 'text-emerald-700 font-bold'
                         : isCancelled
                           ? 'text-rose-600 font-bold'
-                          : 'text-slate-400'
+                          : 'text-slate-400 font-semibold'
                     }`}
                   >
-                    {isCancelled ? (
-                      <XCircle className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <Truck className="w-4 h-4 shrink-0" />
-                    )}
-                    <span className="truncate">{isCancelled ? tr('Cancelled', lang) : tr('Delivered', lang)}</span>
+                    <span
+                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                        isDelivered
+                          ? 'bg-emerald-600 text-white'
+                          : isCancelled
+                            ? 'bg-rose-100 text-rose-600 border border-rose-200'
+                            : 'bg-slate-100 text-slate-400 border border-slate-200'
+                      }`}
+                    >
+                      {isCancelled ? (
+                        <XCircle className="w-3.5 h-3.5" />
+                      ) : (
+                        <Truck className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                    <span className="truncate">
+                      {isCancelled ? tr('Cancelled', lang) : tr('Delivered', lang)}
+                    </span>
+                    <span
+                      className={`hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        isDelivered
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : isCancelled
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                            : 'bg-slate-50 text-slate-400 border border-slate-200'
+                      }`}
+                    >
+                      {isDelivered ? 'Completed' : isCancelled ? 'Cancelled' : 'Pending'}
+                    </span>
                   </div>
                 </div>
 
