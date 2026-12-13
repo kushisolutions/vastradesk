@@ -98,6 +98,8 @@ export class StoreController {
       gstRate: Number(tenant.gstRate ?? 18),
       gstInclusive: Boolean(tenant.gstInclusive),
       expressFee: Number(tenant.expressFee ?? 40),
+      dailyDeliverySlotLimit: Math.max(0, Number(tenant.dailyDeliverySlotLimit ?? 0)),
+      dailyExpressSlotLimit: Math.max(0, Number(tenant.dailyExpressSlotLimit ?? 0)),
       planTier: tier,
       subscriptionStatus:
         tenant.subscriptionStatus || (tier === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
