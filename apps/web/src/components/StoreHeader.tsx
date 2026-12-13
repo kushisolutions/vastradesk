@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { VastraDeskWordmark } from './VastraDeskWordmark';
+import { getPlanTierVisual } from '../lib/planTierTheme';
 import {
   ReceiptText,
   ClipboardList,
@@ -29,6 +30,7 @@ interface StoreHeaderProps {
   storeId?: string;
   staffName?: string;
   storeCode?: string;
+  planTier?: string;
   isOnline?: boolean;
   userName?: string;
   userAvatarUrl?: string;
@@ -54,6 +56,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
   storeName,
   storeId,
   storeCode,
+  planTier,
   isOnline = true,
   userName = 'Account',
   userAvatarUrl,
@@ -97,6 +100,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
 
   const resolvedStoreName = (storeName || storeCode || 'Store').trim();
   const resolvedStoreId = (storeId || storeCode || '').trim();
+  const tierVisual = getPlanTierVisual(planTier);
   const visibleTabs = NAV_TABS.filter((tab) => !tab.ownerOnly || isStoreOwner);
 
   return (
@@ -119,6 +123,15 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
 
           <div className="flex flex-col justify-center space-y-0.5 min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              {tierVisual.emoji && (
+                <span
+                  title={tierVisual.title}
+                  aria-label={tierVisual.title}
+                  className="text-sm sm:text-[15px] leading-none shrink-0 select-none"
+                >
+                  {tierVisual.emoji}
+                </span>
+              )}
               <span className="text-sm sm:text-[15px] font-extrabold text-slate-900 tracking-tight leading-none truncate">
                 {resolvedStoreName}
               </span>

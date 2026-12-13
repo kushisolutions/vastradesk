@@ -16,6 +16,7 @@ import { UpiQrCode } from './UpiQrCode';
 import { toast } from './Toast';
 import { useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
+import { getPlanTierVisual } from '../lib/planTierTheme';
 
 export type SettingsSection = 'profile' | 'upi' | 'password' | 'staff' | 'billing';
 
@@ -978,15 +979,20 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               className="space-y-4"
             >
               {/* Current Active Plan Banner */}
-              <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${getPlanTierVisual(currentTier).bannerClass}`}>
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-700">Current Plan:</span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-[#4338CA] font-extrabold">
-                      {currentTier}
-                      {currentTier !== 'TRIAL'
-                        ? ` · ${currentCycle === 'ANNUAL' ? 'Annual' : 'Monthly'}`
-                        : ''}
+                    <span className={`px-2.5 py-0.5 rounded-full font-extrabold inline-flex items-center gap-1 ${getPlanTierVisual(currentTier).badgeClass}`}>
+                      {getPlanTierVisual(currentTier).emoji && (
+                        <span>{getPlanTierVisual(currentTier).emoji}</span>
+                      )}
+                      <span>
+                        {currentTier}
+                        {currentTier !== 'TRIAL'
+                          ? ` · ${currentCycle === 'ANNUAL' ? 'Annual' : 'Monthly'}`
+                          : ''}
+                      </span>
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
@@ -1075,6 +1081,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   const isLowerOrCurrentLocked = isActivePaidSubscription && !selectable;
                   const price = selectedCycle === 'ANNUAL' ? opt.annualPrice : opt.monthlyPrice;
 
+                  const tv = getPlanTierVisual(opt.tier);
                   return (
                     <button
                       key={opt.tier}
@@ -1083,14 +1090,17 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       onClick={() => selectable && setSelectedPlanTier(opt.tier)}
                       className={`text-left p-4 rounded-2xl border transition flex flex-col justify-between gap-2 ${
                         !selectable
-                          ? 'border-slate-200/80 bg-slate-50/80 opacity-60 cursor-not-allowed'
+                          ? `${tv.cardClass} opacity-65 cursor-not-allowed`
                           : chosen
-                            ? 'border-[#4F46E5] bg-indigo-50/60 ring-2 ring-[#4F46E5]/15'
-                            : 'border-slate-200 bg-white hover:border-slate-300'
+                            ? tv.cardSelectedClass
+                            : tv.cardClass
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <p className="text-xs font-extrabold text-slate-900">{opt.name}</p>
+                        <p className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                          <span>{tv.emoji}</span>
+                          <span>{opt.name}</span>
+                        </p>
                         {canSwitchToAnnualHere ? (
                           <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
                             Switch to Annual
@@ -1100,7 +1110,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                             Renew Early
                           </span>
                         ) : isCurrentTierCard ? (
-                          <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${tv.buttonClass}`}>
                             Current Plan
                           </span>
                         ) : isLowerOrCurrentLocked ? (
@@ -1109,7 +1119,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                           </span>
                         ) : null}
                       </div>
-                      <p className="text-lg font-extrabold text-[#4F46E5] tabular-nums">
+                      <p className={`text-lg font-extrabold tabular-nums ${tv.priceClass}`}>
                         ₹{price.toLocaleString('en-IN')}
                         <span className="text-[11px] font-medium text-slate-500">
                           /{selectedCycle === 'ANNUAL' ? 'yr' : 'mo'}

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { VastraDeskWordmark } from './VastraDeskWordmark';
+import { getPlanTierVisual } from '../lib/planTierTheme';
 import { ClipboardList, Layers, BarChart3, Sparkles, Stamp } from 'lucide-react';
 
 export type StorePortalTab = 'pos' | 'orders' | 'pricing' | 'reports';
@@ -10,6 +11,7 @@ interface StoreTopNavProps {
   storeName?: string;
   staffName?: string;
   storeCode?: string;
+  planTier?: string;
 }
 
 const NAV_ITEMS: Array<{
@@ -29,7 +31,9 @@ export const StoreTopNav: React.FC<StoreTopNavProps> = ({
   storeName = 'VastraDesk Store',
   staffName = 'Staff',
   storeCode = 'ST01',
+  planTier,
 }) => {
+  const tierVisual = getPlanTierVisual(planTier);
   const [faviconFailed, setFaviconFailed] = useState(false);
 
   return (
@@ -54,7 +58,7 @@ export const StoreTopNav: React.FC<StoreTopNavProps> = ({
               <VastraDeskWordmark />
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {storeName} · {storeCode}
+              {tierVisual.emoji ? `${tierVisual.emoji} ` : ''}{storeName} · {storeCode}
             </p>
           </div>
         </div>

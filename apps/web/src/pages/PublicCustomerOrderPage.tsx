@@ -20,6 +20,7 @@ import {
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
 import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
+import { getPlanTierVisual } from '../lib/planTierTheme';
 import { LanguageSwitch, pickLabel, useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
 import { toast } from '../components/Toast';
@@ -33,6 +34,7 @@ interface PublicStoreSummary {
   id: string;
   name: string;
   storeCode: string;
+  planTier?: string;
   phone: string;
   address: string;
   expressFee: number;
@@ -419,8 +421,16 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
-              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
-                {storeInfo?.name || <VastraDeskWordmark />}
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight flex items-center gap-1.5 flex-wrap">
+                {getPlanTierVisual(storeInfo?.planTier).emoji && (
+                  <span
+                    title={getPlanTierVisual(storeInfo?.planTier).title}
+                    className="leading-none shrink-0 select-none"
+                  >
+                    {getPlanTierVisual(storeInfo?.planTier).emoji}
+                  </span>
+                )}
+                <span>{storeInfo?.name || <VastraDeskWordmark />}</span>
                 {storeInfo?.storeCode && (
                   <span className="ml-2 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold">
                     {storeInfo.storeCode}

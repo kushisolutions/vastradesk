@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
+import { getPlanTierVisual, AppPlanTier } from '../lib/planTierTheme';
 import {
   ArrowRight,
   CheckCircle2,
@@ -1073,8 +1074,19 @@ const AboutSection: React.FC<{
 const PricingSection: React.FC<{
   onSelectPlan: (planLabel: string) => void;
 }> = ({ onSelectPlan }) => {
-  const plans = [
+  const plans: Array<{
+    tier: AppPlanTier;
+    name: string;
+    badge: string;
+    price: string;
+    period: string;
+    label: string;
+    featured?: boolean;
+    desc: string;
+    highlights: string[];
+  }> = [
     {
+      tier: 'STARTER',
       name: 'Starter',
       badge: 'Single Counter',
       price: '₹999',
@@ -1090,6 +1102,7 @@ const PricingSection: React.FC<{
       ],
     },
     {
+      tier: 'GROWTH',
       name: 'Growth',
       badge: 'Most Popular',
       price: '₹1,499',
@@ -1105,6 +1118,7 @@ const PricingSection: React.FC<{
       ],
     },
     {
+      tier: 'PRO',
       name: 'Pro / High-Volume',
       badge: 'Multi-Counter',
       price: '₹2,499',
@@ -1139,31 +1153,30 @@ const PricingSection: React.FC<{
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
-          {plans.map((plan) => (
+          {plans.map((plan) => {
+            const tv = getPlanTierVisual(plan.tier);
+            return (
             <div
               key={plan.name}
               className={`h-full rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-6 border transition ${
-                plan.featured
-                  ? 'bg-white border-[#4F46E5] ring-2 ring-[#4F46E5]/15 shadow-lg'
-                  : 'bg-[#F8FAFC] border-slate-200/90'
+                plan.featured ? tv.cardSelectedClass : tv.cardClass
               }`}
             >
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-lg font-extrabold text-slate-900">{plan.name}</h3>
+                  <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                    <span className="text-xl leading-none" aria-hidden="true">{tv.emoji}</span>
+                    <span>{plan.name}</span>
+                  </h3>
                   <span
-                    className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${
-                      plan.featured
-                        ? 'bg-[#4F46E5] text-white'
-                        : 'bg-white border border-slate-200 text-slate-600'
-                    }`}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${tv.badgeClass}`}
                   >
                     {plan.badge}
                   </span>
                 </div>
 
                 <div className="tabular-nums">
-                  <span className="text-3xl font-extrabold text-slate-900">
+                  <span className={`text-3xl font-extrabold ${tv.priceClass}`}>
                     {plan.price}
                   </span>
                   <span className="text-xs text-slate-500">
@@ -1172,9 +1185,9 @@ const PricingSection: React.FC<{
                   </span>
                 </div>
 
-                <p className="text-xs text-slate-600 leading-relaxed">{plan.desc}</p>
+                <p className="text-xs text-slate-700 leading-relaxed">{plan.desc}</p>
 
-                <ul className="space-y-2.5 pt-3 border-t border-slate-200/70 text-xs text-slate-700">
+                <ul className="space-y-2.5 pt-3 border-t border-slate-900/10 text-xs text-slate-700">
                   {plan.highlights.map((h) => (
                     <li key={h} className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -1187,16 +1200,13 @@ const PricingSection: React.FC<{
               <button
                 type="button"
                 onClick={() => onSelectPlan(plan.label)}
-                className={`w-full py-3 rounded-2xl text-xs font-bold transition ${
-                  plan.featured
-                    ? 'bg-[#4F46E5] hover:bg-indigo-700 text-white shadow-xs'
-                    : 'bg-slate-900 hover:bg-slate-800 text-white'
-                }`}
+                className={`w-full py-3 rounded-2xl text-xs font-bold transition shadow-xs ${tv.buttonClass}`}
               >
                 Select {plan.name}
               </button>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         <p className="text-xs text-slate-500">
