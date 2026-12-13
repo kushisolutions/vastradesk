@@ -9,6 +9,7 @@ import {
   SettingsSection,
 } from './components/ProfileSettingsModal';
 import { PosPage } from './pages/PosPage';
+import { VastraDeskWordmark } from './components/VastraDeskWordmark';
 import type { OrderStatusFilter } from './pages/OrdersPage';
 import { LoginPage } from './pages/LoginPage';
 import { PublicSitePage } from './pages/PublicSitePage';
@@ -449,7 +450,7 @@ function AppInner() {
                 </span>
               )}
             </div>
-            <span className="text-[11px] text-slate-400 font-medium">powered by VastraDesk</span>
+            <span className="text-[11px] text-slate-500 font-medium">powered by <VastraDeskWordmark /></span>
           </div>
 
           <button

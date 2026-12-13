@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
 import {
   ShieldCheck,
   Store,
@@ -493,7 +494,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
-                VastraDesk Super Admin
+                <VastraDeskWordmark /> Super Admin
               </p>
             </div>
           </div>

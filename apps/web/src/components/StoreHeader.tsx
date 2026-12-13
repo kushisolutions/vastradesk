@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { VastraDeskWordmark } from './VastraDeskWordmark';
 import {
   ReceiptText,
   ClipboardList,
@@ -136,8 +137,16 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
                 </span>
               )}
             </div>
-            <span className="text-[10px] sm:text-[11px] text-slate-400 font-medium leading-none truncate">
-              {tr('powered by VastraDesk', lang)}
+            <span className="text-[10px] sm:text-[11px] text-slate-500 font-medium leading-none truncate">
+              {lang === 'te' ? (
+                <>
+                  <VastraDeskWordmark /> ఆధారితం
+                </>
+              ) : (
+                <>
+                  powered by <VastraDeskWordmark />
+                </>
+              )}
             </span>
           </div>
         </div>

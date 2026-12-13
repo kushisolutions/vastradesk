@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
 import {
   ArrowRight,
   CheckCircle2,
@@ -246,8 +247,8 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({
               className="w-9 h-9 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0"
             />
             <div className="min-w-0">
-              <p className="text-base font-extrabold text-slate-900 tracking-tight leading-none whitespace-nowrap">
-                VastraDesk
+              <p className="text-base tracking-tight leading-none whitespace-nowrap">
+                <VastraDeskWordmark />
               </p>
               <p className="text-[11px] text-slate-500 truncate mt-0.5 whitespace-nowrap">
                 By Kushvi Technologies
@@ -364,7 +365,7 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({
                 className="w-8 h-8 rounded-lg bg-white p-1 shrink-0"
               />
               <div>
-                <p className="text-sm font-bold text-white">VastraDesk</p>
+                <p className="text-sm"><VastraDeskWordmark onDark /></p>
                 <p className="text-[11px] text-slate-400">
                   Operated by Kushvi Technologies
                 </p>
