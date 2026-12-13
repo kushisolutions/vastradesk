@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
 import { getPlanTierVisual } from '../lib/planTierTheme';
 import {
-  ShieldCheck,
   Store,
   Plus,
   KeyRound,
@@ -490,9 +489,11 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200/80 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-7 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-[#4F46E5] text-white flex items-center justify-center shadow-2xs shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="VastraDesk"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-contain shrink-0 shadow-2xs"
+            />
             <div className="min-w-0">
               <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
                 <VastraDeskWordmark /> Super Admin
