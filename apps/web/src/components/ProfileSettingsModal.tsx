@@ -282,6 +282,25 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     }
   }, [open, section, user, tenant, isStoreOwner]);
 
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    const prevBodyOverscroll = body.style.overscrollBehavior;
+
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    body.style.overscrollBehavior = 'none';
+
+    return () => {
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+      body.style.overscrollBehavior = prevBodyOverscroll;
+    };
+  }, [open]);
+
   const handleCycleChange = (nextCycle: 'MONTHLY' | 'ANNUAL') => {
     setSelectedCycle(nextCycle);
     if (!isPlanSelectableForCycle(selectedPlanTier, nextCycle)) {
@@ -609,8 +628,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const selectedPlanLabel = selectedPlanObj?.name || selectedPlanTier;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4">
-      <div className="bg-white text-slate-900 border border-slate-200 rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-hidden shadow-2xl flex flex-col">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-2xs flex items-center justify-center p-4 overflow-hidden overscroll-contain"
+    >
+      <div className="bg-white text-slate-900 border border-slate-200 rounded-3xl max-w-2xl w-full max-h-[90dvh] overflow-hidden overscroll-contain shadow-2xl flex flex-col">
         {/* Title Header */}
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div>
@@ -633,7 +656,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         </div>
 
         {/* Form Body */}
-        <div className="p-6 overflow-y-auto space-y-4 bg-white flex-1">
+        <div className="p-6 overflow-y-auto overscroll-contain space-y-4 bg-white flex-1">
           {statusMessage && (
             <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1132,19 +1155,182 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   );
                 })}
               </div>
+
+              {/* Accepted Payment Method Icons below Starter / Growth / Pro */}
+              <div
+                className="flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-slate-100"
+                aria-label="Accepted payment methods"
+              >
+                {/* Visa */}
+                <span
+                  title="Visa"
+                  aria-label="Visa"
+                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
+                >
+                  <svg viewBox="0 0 48 16" className="w-9 h-4" aria-hidden="true">
+                    <text
+                      x="24"
+                      y="13"
+                      textAnchor="middle"
+                      fill="#1A1F71"
+                      fontFamily="Arial, sans-serif"
+                      fontWeight="900"
+                      fontStyle="italic"
+                      fontSize="13"
+                      letterSpacing="0.5"
+                    >
+                      VISA
+                    </text>
+                  </svg>
+                </span>
+
+                {/* Mastercard */}
+                <span
+                  title="Mastercard"
+                  aria-label="Mastercard"
+                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
+                >
+                  <svg viewBox="0 0 36 22" className="w-7 h-5" aria-hidden="true">
+                    <circle cx="13" cy="11" r="8.5" fill="#EB001B" />
+                    <circle cx="23" cy="11" r="8.5" fill="#F79E1B" fillOpacity="0.9" />
+                  </svg>
+                </span>
+
+                {/* RuPay */}
+                <span
+                  title="RuPay"
+                  aria-label="RuPay"
+                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
+                >
+                  <svg viewBox="0 0 60 18" className="w-11 h-4" aria-hidden="true">
+                    <text
+                      x="25"
+                      y="13.5"
+                      textAnchor="middle"
+                      fill="#1E3A8A"
+                      fontFamily="Arial, sans-serif"
+                      fontWeight="800"
+                      fontStyle="italic"
+                      fontSize="11.5"
+                    >
+                      RuPay
+                    </text>
+                    <polygon points="48,3 54,9 48,15 50.5,9" fill="#F97316" />
+                    <polygon points="52.5,3 58.5,9 52.5,15 55,9" fill="#16A34A" />
+                  </svg>
+                </span>
+
+                {/* American Express */}
+                <span
+                  title="American Express"
+                  aria-label="American Express"
+                  className="h-8 px-2 rounded-lg bg-[#006FCF] border border-[#005BB0] inline-flex items-center justify-center shadow-2xs"
+                >
+                  <svg viewBox="0 0 42 16" className="w-9 h-4" aria-hidden="true">
+                    <text
+                      x="21"
+                      y="12"
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontFamily="Arial, sans-serif"
+                      fontWeight="900"
+                      fontSize="10"
+                      letterSpacing="0.4"
+                    >
+                      AMEX
+                    </text>
+                  </svg>
+                </span>
+
+                {/* UPI */}
+                <span
+                  title="UPI"
+                  aria-label="UPI"
+                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center justify-center shadow-2xs"
+                >
+                  <svg viewBox="0 0 46 18" className="w-9 h-4" aria-hidden="true">
+                    <text
+                      x="17"
+                      y="13.5"
+                      textAnchor="middle"
+                      fill="#334155"
+                      fontFamily="Arial, sans-serif"
+                      fontWeight="900"
+                      fontStyle="italic"
+                      fontSize="12"
+                    >
+                      UPI
+                    </text>
+                    <polygon points="32,3 38,9 32,15 34.5,9" fill="#F97316" />
+                    <polygon points="36.5,3 42.5,9 36.5,15 39,9" fill="#16A34A" />
+                  </svg>
+                </span>
+
+                {/* PhonePe */}
+                <span
+                  title="PhonePe"
+                  aria-label="PhonePe"
+                  className="h-8 px-2.5 rounded-lg bg-[#5F259F] inline-flex items-center gap-1 justify-center shadow-2xs"
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" fill="none" aria-hidden="true">
+                    <path
+                      d="M7 7.5h10M13.5 7.5v9M13.5 11.2c0 2-1.4 3.2-3.3 3.2-1.5 0-2.5-.9-2.5-2.3 0-1.3.9-2.2 2.2-2.2h3.6"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M12.2 5.2l2.3 2.3"
+                      stroke="#FFFFFF"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </span>
+
+                {/* G Pay */}
+                <span
+                  title="Google Pay"
+                  aria-label="Google Pay"
+                  className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 inline-flex items-center gap-1 justify-center shadow-2xs"
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M20.64 12.2c0-.64-.06-1.25-.16-1.84H12v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 21c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.83.86-3.04.86-2.34 0-4.33-1.58-5.04-3.7H3.95v2.33A9 9 0 0 0 12 21Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M6.96 13.72A5.4 5.4 0 0 1 6.68 12c0-.6.1-1.18.28-1.72V7.95H3.95A9 9 0 0 0 3 12c0 1.45.35 2.82.95 4.05l3.01-2.33Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 6.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C16.46 3.9 14.43 3 12 3a9 9 0 0 0-8.05 4.95l3.01 2.33c.71-2.12 2.7-3.7 5.04-3.7Z"
+                    />
+                  </svg>
+                  <span className="text-[11px] font-bold text-slate-600 tracking-tight leading-none">
+                    Pay
+                  </span>
+                </span>
+              </div>
             </form>
           )}
         </div>
 
         {/* Bottom-Right Actions Footer */}
         <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            Close
-          </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Close
+            </button>
 
           {section === 'profile' && (
             <button
