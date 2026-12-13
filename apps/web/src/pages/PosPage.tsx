@@ -1116,7 +1116,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-6 space-y-4 sm:space-y-5 overflow-x-clip lg:h-[calc(100vh-4.25rem)] lg:flex lg:flex-col">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-5 space-y-3 sm:space-y-4 overflow-x-clip lg:h-[calc(100dvh-4.25rem)] lg:flex lg:flex-col">
       {toastMsg && (
         <div
           role="status"
@@ -1329,7 +1329,7 @@ export const PosPage: React.FC<PosPageProps> = ({
           document.body,
         )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
             {lang === 'te' ? 'కౌంటర్ బిల్లింగ్' : 'Counter Billing'}
@@ -1360,10 +1360,10 @@ export const PosPage: React.FC<PosPageProps> = ({
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start lg:flex-1 lg:min-h-0">
-        <div className="lg:col-span-8 space-y-6 lg:h-full lg:overflow-y-auto lg:pr-2 lg:pb-6">
-          <section aria-label="Garments" className="space-y-3">
-            <div className="flex items-center justify-between">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
+        <div className="lg:col-span-8 flex flex-col gap-3.5 lg:h-full lg:min-h-0">
+          <section aria-label="Garments" className="flex flex-col gap-2.5 lg:flex-1 lg:min-h-0">
+            <div className="flex items-center justify-between shrink-0">
               <h2 className="text-base font-extrabold text-slate-900">{tr('Garments', lang)}</h2>
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <span>
@@ -1384,8 +1384,8 @@ export const PosPage: React.FC<PosPageProps> = ({
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 shadow-2xs space-y-4">
-              <div className="flex items-center gap-2.5">
+            <div className="bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 shadow-2xs flex flex-col gap-3 lg:flex-1 lg:min-h-0">
+              <div className="flex items-center gap-2.5 shrink-0">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-slate-400 left-3.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
                   <input
@@ -1422,7 +1422,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0">
                 {categories.map((cat) => {
                   const active = selectedCategory === cat && !garmentSearch.trim();
                   const label =
@@ -1464,7 +1464,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                     : 'No garment types found for this filter.'}
                 </div>
               ) : (
-                <>
+                <div className="max-h-[48dvh] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-contain pr-0.5 space-y-3">
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 sm:gap-3">
                   {visibleFilteredGarments.map((g) => {
                     const qty = garmentStageQty[g.key] || 0;
@@ -1558,7 +1558,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                   })}
                 </div>
                 {filteredGarments.length > visibleTileLimit && (
-                  <div className="pt-2 text-center">
+                  <div className="pt-1 pb-1 text-center">
                     <button
                       type="button"
                       onClick={() => setVisibleTileLimit((prev) => prev + 36)}
@@ -1568,42 +1568,44 @@ export const PosPage: React.FC<PosPageProps> = ({
                     </button>
                   </div>
                 )}
-                </>
+                </div>
               )}
             </div>
           </section>
 
-          <section aria-label="Services" className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-extrabold text-slate-900">{tr('Services', lang)}</h2>
-              <span className="text-xs text-slate-500">
-                {selectedGarment ? (
-                  <>
-                    {tr('Enabled services for', lang)}{' '}
-                    <strong className="text-slate-800">{pickLabel(selectedGarment.garmentName, selectedGarment.garmentNameTe, lang)}</strong>
-                  </>
-                ) : (
-                  tr('Select a garment to see mapped service rates', lang)
-                )}
-              </span>
-            </div>
+          <section aria-label="Services" className="shrink-0">
+            <div className="bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 shadow-sm space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <h2 className="text-base font-extrabold text-slate-900">{tr('Services', lang)}</h2>
+                  <span className="text-xs text-slate-500">
+                    {selectedGarment ? (
+                      <>
+                        {tr('Enabled services for', lang)}{' '}
+                        <strong className="text-indigo-700">{pickLabel(selectedGarment.garmentName, selectedGarment.garmentNameTe, lang)}</strong>
+                      </>
+                    ) : (
+                      tr('Select a garment to see mapped service rates', lang)
+                    )}
+                  </span>
+                </div>
 
-            <div className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 shadow-2xs space-y-3.5">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 left-3.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
-                <input
-                  type="text"
-                  value={serviceSearch}
-                  onChange={(e) => setServiceSearch(e.target.value)}
-                  placeholder={tr('Search enabled services...', lang)}
-                  className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-                />
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+                  <input
+                    type="text"
+                    value={serviceSearch}
+                    onChange={(e) => setServiceSearch(e.target.value)}
+                    placeholder={tr('Search enabled services...', lang)}
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                  />
+                </div>
               </div>
 
               {selectedGarment && unmappedServicesForSelected.length > 0 && (
                 <div
                   role="alert"
-                  className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900"
+                  className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
                 >
                   Price not available for <strong>{selectedGarment.garmentName}</strong> on{' '}
                   {unmappedServicesForSelected.map((s) => s.name).join(', ')}. Configure a rate in{' '}
@@ -1612,13 +1614,13 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
 
               {filteredEnabledServices.length === 0 ? (
-                <p className="text-xs text-slate-400 py-2">
+                <p className="text-xs text-slate-400 py-1.5">
                   {backgroundSyncing
                     ? tr('Loading enabled services...', lang)
                     : tr('No services are currently enabled for this store.', lang)}
                 </p>
               ) : (
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 max-h-32 overflow-y-auto overscroll-contain">
                   {filteredEnabledServices.map((svc) => {
                     const Icon = getServiceIcon(svc.name);
                     const mappedRate = selectedGarment
@@ -1681,12 +1683,12 @@ export const PosPage: React.FC<PosPageProps> = ({
           </section>
         </div>
 
-        <div className="lg:col-span-4 space-y-3 lg:sticky lg:top-20 lg:h-full lg:flex lg:flex-col lg:min-h-0">
+        <div className="lg:col-span-4 space-y-3 lg:h-full lg:flex lg:flex-col lg:min-h-0">
           <h2 className="text-base font-extrabold text-slate-900 shrink-0">{tr('Customer Bill', lang)}</h2>
 
           <form
             onSubmit={handleCheckout}
-            className="bg-white border border-slate-200/90 rounded-3xl p-4 sm:p-5 shadow-lg ring-1 ring-slate-200/60 space-y-4 lg:overflow-y-auto lg:min-h-0"
+            className="bg-white border border-slate-200/90 rounded-3xl p-4 sm:p-5 shadow-lg ring-1 ring-slate-200/60 space-y-4 lg:flex-1 lg:overflow-y-auto lg:min-h-0 overscroll-contain"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 relative">
               <div className="space-y-1">
