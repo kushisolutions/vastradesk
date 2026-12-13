@@ -57,8 +57,9 @@ export const StoreTopNav: React.FC<StoreTopNavProps> = ({
             <p className="text-sm tracking-tight">
               <VastraDeskWordmark />
             </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {tierVisual.emoji ? `${tierVisual.emoji} ` : ''}{storeName} · {storeCode}
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+              <span>{storeName} · {storeCode}</span>
+              {tierVisual.emoji && <span className="text-base leading-none">{tierVisual.emoji}</span>}
             </p>
           </div>
         </div>

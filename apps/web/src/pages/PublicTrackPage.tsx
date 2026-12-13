@@ -170,16 +170,16 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                 className="w-11 h-11 rounded-2xl object-contain shrink-0 border border-slate-200/80 dark:border-slate-800 bg-white p-1"
               />
               <div>
-                <h1 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <h1 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>{tenant.name}</span>
                   {getPlanTierVisual(tenant.planTier).emoji && (
                     <span
                       title={getPlanTierVisual(tenant.planTier).title}
-                      className="leading-none shrink-0 select-none"
+                      className="text-xl leading-none shrink-0 select-none"
                     >
                       {getPlanTierVisual(tenant.planTier).emoji}
                     </span>
                   )}
-                  <span>{tenant.name}</span>
                 </h1>
                 <p className="text-xs text-slate-500">
                   {tr('Customer Digital Receipt', lang)}
