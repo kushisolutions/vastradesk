@@ -100,6 +100,20 @@ export function buildExactMapsUrl(lat: number, lon: number): string {
   return `https://www.google.com/maps?q=${lat.toFixed(6)},${lon.toFixed(6)}`;
 }
 
+async function fetchJsonWithTimeout(url: string, timeoutMs = 1600): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function buildMapsUrl(lat: number | null, lon: number | null, label: string | null): string | null {
   if (
     typeof lat === 'number' &&
@@ -146,48 +160,28 @@ export async function resolveIpGeoLocation(
     `analytics:geo:${cleanIp}`,
     24 * 60 * 60 * 1000,
     async () => {
-      // Primary: ipwho.is (HTTPS, fast, no API key required)
-      try {
-        const res = await fetch(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, {
-          signal: AbortSignal.timeout(1600),
-        });
-        if (res.ok) {
-          const data: any = await res.json();
-          if (data?.success !== false) {
-            const lat = Number.isFinite(Number(data?.latitude)) ? Number(data.latitude) : null;
-            const lon = Number.isFinite(Number(data?.longitude)) ? Number(data.longitude) : null;
-            const parts = [data?.city, data?.region, data?.country_code].filter(Boolean);
-            const label = parts.length > 0 ? parts.join(', ') : null;
-            const url = buildMapsUrl(lat, lon, label);
-            if (url || label) {
-              return { locationLabel: label, locationUrl: url, latitude: lat, longitude: lon };
-            }
-          }
+      const ipWhoData = await fetchJsonWithTimeout(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, 1600);
+      if (ipWhoData && ipWhoData.success !== false) {
+        const lat = Number.isFinite(Number(ipWhoData.latitude)) ? Number(ipWhoData.latitude) : null;
+        const lon = Number.isFinite(Number(ipWhoData.longitude)) ? Number(ipWhoData.longitude) : null;
+        const parts = [ipWhoData.city, ipWhoData.region, ipWhoData.country_code].filter(Boolean);
+        const label = parts.length > 0 ? parts.join(', ') : null;
+        const url = buildMapsUrl(lat, lon, label);
+        if (url || label) {
+          return { locationLabel: label, locationUrl: url, latitude: lat, longitude: lon };
         }
-      } catch {
-        // Fallback below
       }
 
-      // Fallback: ipapi.co
-      try {
-        const res = await fetch(`https://ipapi.co/${encodeURIComponent(cleanIp)}/json/`, {
-          signal: AbortSignal.timeout(1600),
-        });
-        if (res.ok) {
-          const data: any = await res.json();
-          if (!data?.error) {
-            const lat = Number.isFinite(Number(data?.latitude)) ? Number(data.latitude) : null;
-            const lon = Number.isFinite(Number(data?.longitude)) ? Number(data.longitude) : null;
-            const parts = [data?.city, data?.region, data?.country_code].filter(Boolean);
-            const label = parts.length > 0 ? parts.join(', ') : null;
-            const url = buildMapsUrl(lat, lon, label);
-            if (url || label) {
-              return { locationLabel: label, locationUrl: url, latitude: lat, longitude: lon };
-            }
-          }
+      const ipApiData = await fetchJsonWithTimeout(`https://ipapi.co/${encodeURIComponent(cleanIp)}/json/`, 1600);
+      if (ipApiData && !ipApiData.error) {
+        const lat = Number.isFinite(Number(ipApiData.latitude)) ? Number(ipApiData.latitude) : null;
+        const lon = Number.isFinite(Number(ipApiData.longitude)) ? Number(ipApiData.longitude) : null;
+        const parts = [ipApiData.city, ipApiData.region, ipApiData.country_code].filter(Boolean);
+        const label = parts.length > 0 ? parts.join(', ') : null;
+        const url = buildMapsUrl(lat, lon, label);
+        if (url || label) {
+          return { locationLabel: label, locationUrl: url, latitude: lat, longitude: lon };
         }
-      } catch {
-        // Silent failure
       }
 
       return { locationLabel: null, locationUrl: null, latitude: null, longitude: null };

@@ -788,7 +788,9 @@ export class PublicController {
     const rawLng = Number(body?.longitude);
     const hasValidGps =
       body?.latitude !== undefined &&
+      body?.latitude !== null &&
       body?.longitude !== undefined &&
+      body?.longitude !== null &&
       Number.isFinite(rawLat) &&
       Number.isFinite(rawLng) &&
       rawLat >= -90 &&
@@ -814,23 +816,7 @@ export class PublicController {
     );
     const now = new Date();
 
-    const existing = await this.prisma.siteVisit.findUnique({
-      where: { visitKey },
-      select: {
-        id: true,
-        ipAddress: true,
-        locationLabel: true,
-        locationUrl: true,
-        latitude: true,
-        longitude: true,
-        durationSeconds: true,
-        maxScrollDepth: true,
-        fullScrolled: true,
-        userRole: true,
-      },
-    });
-
-    if (existing) {
+    const applyMergeUpdate = async (existing: any) => {
       const resolvedIp =
         (existing.ipAddress === 'Unknown' || isPrivateOrLocalIp(existing.ipAddress)) &&
         ipAddress !== 'Unknown' &&
@@ -846,7 +832,7 @@ export class PublicController {
           longitude: gpsLng,
         };
         if (!existing.locationLabel && resolvedIp !== 'Unknown' && !isPrivateOrLocalIp(resolvedIp)) {
-          const geo = await resolveIpGeoLocation(resolvedIp, req?.headers);
+          const geo = await resolveIpGeoLocation(resolvedIp, req?.headers).catch(() => ({ locationLabel: null }));
           if (geo.locationLabel) geoPatch.locationLabel = geo.locationLabel;
         }
       }
@@ -856,46 +842,82 @@ export class PublicController {
         data: {
           ipAddress: resolvedIp,
           ...geoPatch,
-          durationSeconds: Math.max(existing.durationSeconds, durationSeconds),
-          maxScrollDepth: Math.max(existing.maxScrollDepth, maxScrollDepth),
-          fullScrolled: existing.fullScrolled || fullScrolled,
+          durationSeconds: Math.max(existing.durationSeconds || 0, durationSeconds),
+          maxScrollDepth: Math.max(existing.maxScrollDepth || 0, maxScrollDepth),
+          fullScrolled: Boolean(existing.fullScrolled) || fullScrolled,
           userRole: existing.userRole === 'GUEST' && userRole !== 'GUEST' ? userRole : existing.userRole,
           lastSeenAt: now,
         },
       });
+    };
+
+    const visitSelect = {
+      id: true,
+      ipAddress: true,
+      locationLabel: true,
+      locationUrl: true,
+      latitude: true,
+      longitude: true,
+      durationSeconds: true,
+      maxScrollDepth: true,
+      fullScrolled: true,
+      userRole: true,
+    };
+
+    const existing = await this.prisma.siteVisit.findUnique({
+      where: { visitKey },
+      select: visitSelect,
+    });
+
+    if (existing) {
+      await applyMergeUpdate(existing);
     } else {
       let locationLabel: string | null = null;
       if (gpsLat !== null && gpsLng !== null && ipAddress !== 'Unknown' && !isPrivateOrLocalIp(ipAddress)) {
-        const geo = await resolveIpGeoLocation(ipAddress, req?.headers);
+        const geo = await resolveIpGeoLocation(ipAddress, req?.headers).catch(() => ({ locationLabel: null }));
         locationLabel = geo.locationLabel;
       }
-      await this.prisma.siteVisit.create({
-        data: {
-          visitKey,
-          visitorId,
-          sessionId,
-          path,
-          referrer,
-          ipAddress,
-          locationLabel,
-          locationUrl: gpsMapsUrl,
-          latitude: gpsLat,
-          longitude: gpsLng,
-          userAgent: uaHeader ? uaHeader.slice(0, 500) : null,
-          deviceType: parsedUa.deviceType,
-          deviceModel: parsedUa.deviceModel,
-          osName: parsedUa.osName,
-          browserName: parsedUa.browserName,
-          screenWidth,
-          screenHeight,
-          durationSeconds,
-          maxScrollDepth,
-          fullScrolled,
-          userRole,
-          startedAt: now,
-          lastSeenAt: now,
-        },
-      });
+      try {
+        await this.prisma.siteVisit.create({
+          data: {
+            visitKey,
+            visitorId,
+            sessionId,
+            path,
+            referrer,
+            ipAddress,
+            locationLabel,
+            locationUrl: gpsMapsUrl,
+            latitude: gpsLat,
+            longitude: gpsLng,
+            userAgent: uaHeader ? uaHeader.slice(0, 500) : null,
+            deviceType: parsedUa.deviceType,
+            deviceModel: parsedUa.deviceModel,
+            osName: parsedUa.osName,
+            browserName: parsedUa.browserName,
+            screenWidth,
+            screenHeight,
+            durationSeconds,
+            maxScrollDepth,
+            fullScrolled,
+            userRole,
+            startedAt: now,
+            lastSeenAt: now,
+          },
+        });
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          const raced = await this.prisma.siteVisit.findUnique({
+            where: { visitKey },
+            select: visitSelect,
+          });
+          if (raced) {
+            await applyMergeUpdate(raced);
+          }
+        } else {
+          throw err;
+        }
+      }
     }
 
     return { ok: true };
