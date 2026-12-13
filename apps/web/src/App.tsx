@@ -560,7 +560,7 @@ function AppInner() {
         isStoreOwner={isStoreOwner}
       />
 
-      <main>
+      <main className="pb-20 lg:pb-0">
         <Suspense
           fallback={
             <div className="min-h-[40vh] flex items-center justify-center">

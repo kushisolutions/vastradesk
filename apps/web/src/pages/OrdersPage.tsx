@@ -613,7 +613,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   ];
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-6 space-y-4 sm:space-y-5 overflow-x-hidden">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3.5 sm:py-6 space-y-3.5 sm:space-y-5 overflow-x-clip">
       {/* Header & Search */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
@@ -658,7 +658,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       {/* Status & Time-Range Filters */}
       <div className="bg-white border border-slate-200/80 rounded-2xl p-3.5 shadow-2xs space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5">
             {statusTabs.map((tab) => {
               const active = statusFilter === tab.key;
               return (
@@ -666,7 +666,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   key={tab.key}
                   type="button"
                   onClick={() => setStatusFilter(tab.key)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition tabular-nums ${
+                  className={`px-3 sm:px-3.5 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition tabular-nums ${
                     active
                       ? 'bg-[#161B2E] text-white border-[#161B2E] shadow-2xs'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -678,7 +678,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5">
             {periodTabs.map((p) => {
               const active = datePeriod === p.key;
               return (
@@ -686,7 +686,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   key={p.key}
                   type="button"
                   onClick={() => setDatePeriod(p.key)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border whitespace-nowrap shrink-0 transition ${
                     active
                       ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
                       : 'bg-[#F8FAFC] text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -768,7 +768,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             return (
               <div
                 key={order.id}
-                className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 shadow-2xs space-y-4"
+                className="bg-white border border-slate-200/80 rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xs space-y-3.5 sm:space-y-4"
               >
                 {/* Order Progress Bar: Green for completed stages/transitions, orange for Ready, indigo for In Process, muted for pending */}
                 <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-between gap-2 pb-3.5 border-b border-slate-100 text-[11px] sm:text-xs text-center sm:text-left">
@@ -956,7 +956,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         return (
                           <div
                             key={chip.id}
-                            className="px-2.5 py-1.5 rounded-xl border border-slate-200/90 bg-[#F8FAFC] inline-flex items-center gap-2 text-xs tabular-nums"
+                            className="max-w-full px-2.5 py-1.5 rounded-xl border border-slate-200/90 bg-[#F8FAFC] inline-flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs tabular-nums"
                           >
                             <GarmentIcon
                               garmentName={chip.garmentName}
@@ -1012,8 +1012,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     )}
                   </div>
 
-                  <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 shrink-0 tabular-nums">
-                    <div className="text-left sm:text-right space-y-0.5">
+                  <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end justify-between gap-3 shrink-0 tabular-nums">
+                    <div className="flex sm:block items-center justify-between gap-2 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-100 sm:bg-transparent sm:border-0 sm:p-0 text-left sm:text-right space-y-0.5">
                       <p className="text-lg font-extrabold text-slate-900">₹{totalAmount}</p>
                       <p className="text-[11px] text-slate-500">
                         {tr('Paid', lang)} ₹{paidAmount}
@@ -1034,7 +1034,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     </div>
 
                     {!isDelivered && !isCancelled && (
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
                         <select
                           aria-label={`Rack for ${order.orderNumber}`}
                           disabled={isBusy}
@@ -1050,12 +1050,22 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           ))}
                         </select>
 
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleCancelOrder(order)}
+                          className="min-h-[40px] sm:order-3 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1 transition disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>{tr('Cancel', lang)}</span>
+                        </button>
+
                         {!isReady ? (
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleMarkReady(order)}
-                            className="px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition disabled:opacity-50"
+                            className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition disabled:opacity-50"
                           >
                             <PackageCheck className="w-3.5 h-3.5" />
                             <span>{tr('Ready to Pickup', lang)}</span>
@@ -1065,7 +1075,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => openDeliverModal(order)}
-                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition disabled:opacity-50"
+                            className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition disabled:opacity-50"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>
@@ -1075,16 +1085,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             </span>
                           </button>
                         )}
-
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleCancelOrder(order)}
-                          className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 text-rose-700 text-xs font-bold inline-flex items-center gap-1 transition disabled:opacity-50"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>{tr('Cancel', lang)}</span>
-                        </button>
                       </div>
                     )}
                   </div>
@@ -1119,8 +1119,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
       {/* Pickup & Payment Modal */}
       {checkoutOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden overscroll-contain">
+          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto overscroll-contain">
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">

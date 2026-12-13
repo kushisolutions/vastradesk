@@ -315,6 +315,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [advancePaidRaw, setAdvancePaidRaw] = useState<string>('');
   const [advanceMode, setAdvanceMode] = useState<'CASH' | 'UPI'>('CASH');
 
+  const [mobilePane, setMobilePane] = useState<'catalog' | 'bill'>('catalog');
   const [submitting, setSubmitting] = useState(false);
   const [lastCreatedOrder, setLastCreatedOrder] = useState<any | null>(null);
   const [orderSlip, setOrderSlip] = useState<CreatedOrderSlipSnapshot | null>(null);
@@ -1108,6 +1109,7 @@ export const PosPage: React.FC<PosPageProps> = ({
 
   const handleCloseSlipStayOnPos = () => {
     setOrderSlip(null);
+    setMobilePane('catalog');
   };
 
   const handleGoToOrdersFromSlip = () => {
@@ -1116,7 +1118,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-5 space-y-3 sm:space-y-4 overflow-x-clip lg:h-[calc(100dvh-4.25rem)] lg:flex lg:flex-col">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3 sm:py-5 pb-20 lg:pb-5 space-y-3 sm:space-y-4 overflow-x-clip lg:h-[calc(100dvh-4.25rem)] lg:flex lg:flex-col">
       {toastMsg && (
         <div
           role="status"
@@ -1133,9 +1135,9 @@ export const PosPage: React.FC<PosPageProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="order-slip-title"
-            className="order-slip-portal fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+            className="order-slip-portal fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden overscroll-contain"
           >
-            <div className="order-slip-card bg-white border border-slate-200 rounded-3xl max-w-lg w-full p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5 max-h-[92vh] overflow-y-auto">
+            <div className="order-slip-card bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom,0px))] shadow-2xl space-y-4 sm:space-y-5 max-h-[92dvh] overflow-y-auto overscroll-contain">
               <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
@@ -1359,8 +1361,45 @@ export const PosPage: React.FC<PosPageProps> = ({
         )}
       </div>
 
+      {/* Mobile / Tablet (< lg) Mode Switcher */}
+      <div className="lg:hidden grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-200/75 border border-slate-200/80 shrink-0">
+        <button
+          type="button"
+          onClick={() => setMobilePane('catalog')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 ${
+            mobilePane === 'catalog'
+              ? 'bg-white text-[#4338CA] shadow-xs'
+              : 'text-slate-600'
+          }`}
+        >
+          <span>{lang === 'te' ? 'దుస్తులు & సేవలు' : 'Garments & Services'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('bill')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 tabular-nums ${
+            mobilePane === 'bill'
+              ? 'bg-[#4F46E5] text-white shadow-xs'
+              : 'text-slate-700'
+          }`}
+        >
+          <span>{tr('Customer Bill', lang)}</span>
+          {totals.totalPieces > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                mobilePane === 'bill'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-[#4F46E5] text-white'
+              }`}
+            >
+              {totals.totalPieces} · ₹{totals.grandTotal}
+            </span>
+          )}
+        </button>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
-        <div className="lg:col-span-8 flex flex-col gap-3.5 lg:h-full lg:min-h-0">
+        <div className={`${mobilePane === 'catalog' ? 'flex' : 'hidden lg:flex'} lg:col-span-8 flex-col gap-3.5 lg:h-full lg:min-h-0`}>
           <section aria-label="Garments" className="flex flex-col gap-2.5 lg:flex-1 lg:min-h-0">
             <div className="flex items-center justify-between shrink-0">
               <h2 className="text-base font-extrabold text-slate-900">{tr('Garments', lang)}</h2>
@@ -1463,8 +1502,8 @@ export const PosPage: React.FC<PosPageProps> = ({
                     : 'No garment types found for this filter.'}
                 </div>
               ) : (
-                <div className="max-h-[48dvh] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-contain pr-0.5 space-y-3">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 sm:gap-3">
+                <div className="max-h-[44dvh] sm:max-h-[48dvh] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-contain pr-0.5 space-y-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
                     {visibleFilteredGarments.map((g) => {
                       const qty = garmentStageQty[g.key] || 0;
                       const isSelected = selectedGarmentKey === g.key && qty > 0;
@@ -1682,8 +1721,17 @@ export const PosPage: React.FC<PosPageProps> = ({
           </section>
         </div>
 
-        <div className="lg:col-span-4 space-y-3 lg:h-full lg:flex lg:flex-col lg:min-h-0">
-          <h2 className="text-base font-extrabold text-slate-900 shrink-0">{tr('Customer Bill', lang)}</h2>
+        <div className={`${mobilePane === 'bill' ? 'flex' : 'hidden lg:flex'} lg:col-span-4 space-y-3 lg:h-full flex-col lg:min-h-0`}>
+          <div className="flex items-center justify-between shrink-0">
+            <h2 className="text-base font-extrabold text-slate-900">{tr('Customer Bill', lang)}</h2>
+            <button
+              type="button"
+              onClick={() => setMobilePane('catalog')}
+              className="lg:hidden px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-[#4338CA]"
+            >
+              + {lang === 'te' ? 'మరిన్ని దుస్తులు' : 'Add Items'}
+            </button>
+          </div>
 
           <form
             onSubmit={handleCheckout}
@@ -1966,7 +2014,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
                 {(
                   [
                     { days: 0, label: tr('Today', lang) },
@@ -2019,7 +2067,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                   );
                 })}
 
-                <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[130px]">
+                <div className="relative col-span-2 sm:col-span-1 w-full sm:w-auto sm:flex-1 sm:min-w-[130px]">
                   <Calendar className="w-3.5 h-3.5 text-slate-400 right-2.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
                   <input
                     type="date"
@@ -2175,6 +2223,25 @@ export const PosPage: React.FC<PosPageProps> = ({
           </form>
         </div>
       </div>
+
+      {/* Mobile Floating Review Bill Bar (only when viewing catalog and cart has items) */}
+      {mobilePane === 'catalog' && cart.length > 0 && (
+        <div className="lg:hidden fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] inset-x-3 z-30">
+          <button
+            type="button"
+            onClick={() => setMobilePane('bill')}
+            className="w-full py-3 px-4 rounded-2xl bg-[#161B2E] text-white shadow-xl border border-slate-700 flex items-center justify-between text-xs font-extrabold tabular-nums"
+          >
+            <span>
+              {totals.totalPieces} {tr('pcs', lang)} · ₹{totals.grandTotal}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-indigo-300">
+              <span>{lang === 'te' ? 'బిల్లు చూడండి' : 'Review Bill'}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

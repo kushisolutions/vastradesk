@@ -941,8 +941,8 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-56">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
+          <div className="relative col-span-2 sm:col-span-1 w-full sm:w-56">
             <Search className="w-4 h-4 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
             <input
               type="text"
@@ -956,24 +956,24 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           <button
             type="button"
             onClick={openAddGarmentModal}
-            className="px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-[#4338CA] text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+            className="min-h-[40px] px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-[#4338CA] text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition"
           >
-            <Plus className="w-4 h-4" />
-            <span>{tr('Add Custom Garment', lang)}</span>
+            <Plus className="w-4 h-4 shrink-0" />
+            <span className="truncate">{tr('Add Custom Garment', lang)}</span>
           </button>
 
           <button
             type="button"
             onClick={handleSaveAllChanges}
             disabled={savingAll || !dirtySummary.isDirty}
-            className="px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0 transition disabled:opacity-45"
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap shrink-0 transition disabled:opacity-45"
           >
             {savingAll ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             ) : (
-              <Save className="w-4 h-4" />
+              <Save className="w-4 h-4 shrink-0" />
             )}
-            <span>{savingAll ? tr('Saving...', lang) : tr('Save Changes', lang)}</span>
+            <span className="truncate">{savingAll ? tr('Saving...', lang) : tr('Save Changes', lang)}</span>
           </button>
         </div>
       </div>
@@ -1044,14 +1044,14 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
           </form>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 pt-1">
           {visibleStoreServices.map((svc) => {
             const ServiceIcon = getServiceIcon(svc.name);
             const displaySvcName = pickLabel(svc.name, svc.nameTe, lang);
             return (
               <div
                 key={svc.id}
-                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-2.5 transition ${
+                className={`px-3 py-2 sm:py-1.5 rounded-xl border text-xs font-semibold flex sm:inline-flex items-center justify-between gap-2.5 transition ${
                   svc.isActive
                     ? 'bg-emerald-50/50 border-emerald-200 text-slate-900'
                     : 'bg-slate-50 border-slate-200 text-slate-500'
@@ -1088,11 +1088,11 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
       </section>
 
       {/* Category Filter Pills */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-0.5">
         <button
           type="button"
           onClick={() => setSelectedCategory('All')}
-          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 transition ${
             selectedCategory === 'All'
               ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
               : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -1107,7 +1107,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
               key={cat.id}
               type="button"
               onClick={() => setSelectedCategory(cat.name)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 transition ${
                 active
                   ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -1120,7 +1120,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
         <button
           type="button"
           onClick={() => setPopularOnly((v) => !v)}
-          className={`px-3 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1 transition ${
+          className={`px-3 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition ${
             popularOnly
               ? 'bg-amber-500 text-white border-amber-500'
               : 'bg-white text-amber-700 border-amber-200 hover:bg-amber-50'
@@ -1194,9 +1194,9 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                   return (
                     <div
                       key={row.id}
-                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className="py-3 flex items-center justify-between gap-2.5 sm:gap-3"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                         <GarmentIcon
                           name={row.garmentName}
                           imageUrl={row.imageUrl}
@@ -1214,8 +1214,8 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
-                        <div className="relative w-24">
+                      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                        <div className="relative w-20 sm:w-24">
                           <span className="text-xs font-bold text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute">
                             ₹
                           </span>
@@ -1376,7 +1376,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
       {/* Floating Unsaved Changes Bar */}
       {dirtySummary.isDirty && (
-        <div className="fixed bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-40 bg-slate-900 text-white px-3.5 sm:px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700/80 flex flex-wrap items-center justify-between sm:justify-center gap-2 sm:gap-3 text-xs">
+        <div className="fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] lg:bottom-5 inset-x-3 lg:inset-x-auto lg:left-1/2 lg:-translate-x-1/2 z-40 bg-slate-900 text-white px-3.5 sm:px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700/80 flex flex-wrap items-center justify-between sm:justify-center gap-2 sm:gap-3 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
             <span className="w-2 h-2 rounded-full bg-amber-400" />
             <span>Unsaved: {dirtySummary.label}</span>
@@ -1410,8 +1410,8 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
 
       {/* Add Custom Garment & Rates Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl max-w-xl w-full max-h-[92vh] overflow-hidden shadow-2xl flex flex-col">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-2xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden overscroll-contain">
+          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-3xl max-w-xl w-full max-h-[92dvh] overflow-hidden overscroll-contain shadow-2xl flex flex-col pb-[env(safe-area-inset-bottom,0px)] sm:pb-0">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
@@ -1436,7 +1436,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             <form
               id="add-garment-rates-form"
               onSubmit={handleSaveModalGarmentRates}
-              className="p-6 overflow-y-auto space-y-4 flex-1"
+              className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-4 flex-1"
             >
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-800">

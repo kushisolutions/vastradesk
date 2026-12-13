@@ -107,7 +107,7 @@ export function LanguageSwitch({
       {
         type: 'button',
         onClick: () => onChange('en'),
-        className: `${compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1 text-xs'} font-bold rounded-md transition-colors ${
+        className: `${compact ? 'px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px]' : 'px-2.5 py-1 text-xs'} font-bold rounded-md transition-colors whitespace-nowrap ${
           lang === 'en'
             ? 'bg-slate-900 text-white shadow-sm'
             : 'text-slate-600 hover:text-slate-900'
@@ -120,7 +120,7 @@ export function LanguageSwitch({
       {
         type: 'button',
         onClick: () => onChange('te'),
-        className: `${compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1 text-xs'} font-bold rounded-md transition-colors ${
+        className: `${compact ? 'px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px]' : 'px-2.5 py-1 text-xs'} font-bold rounded-md transition-colors whitespace-nowrap ${
           lang === 'te'
             ? 'bg-emerald-700 text-white shadow-sm'
             : 'text-slate-600 hover:text-slate-900'
