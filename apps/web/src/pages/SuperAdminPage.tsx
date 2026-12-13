@@ -111,6 +111,21 @@ function formatShortDate(raw?: string | null): string {
   });
 }
 
+function getSubscriptionBadgeClass(status: string): string {
+  switch (status) {
+    case 'ACTIVE':
+      return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800';
+    case 'TRIALING':
+      return 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800';
+    case 'EXPIRED':
+    case 'HALTED':
+    case 'CANCELLED':
+      return 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200/80 dark:border-rose-800';
+    default:
+      return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+  }
+}
+
 interface SuperAdminPageProps {
   user: any;
   dark: boolean;
@@ -942,15 +957,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                       </div>
                     ) : (
                       <>
-                        {/* Top Meta Row: Owner Name + Store/Mobile + Registered Date */}
+                        {/* Top Meta Row: Store Code + Plan/Status Badges + Orders Count */}
                         <div className="flex items-start justify-between gap-3">
                           <div className="space-y-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="px-2.5 py-0.5 rounded-lg bg-[#EEF2FF] dark:bg-indigo-950 text-[#4338CA] dark:text-indigo-300 text-[11px] font-extrabold tabular-nums">
                                 {owner.storeCode}
                               </span>
-                              <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold">
-                                {activePlan} · {subStatus}
+                              <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-extrabold">
+                                {activePlan}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${getSubscriptionBadgeClass(
+                                  subStatus,
+                                )}`}
+                              >
+                                {subStatus}
                               </span>
                             </div>
 
@@ -1007,40 +1029,29 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           </div>
                         </div>
 
-                        {/* Bottom Controls: Suspend Toggle + Reset Password + WA Quota + Edit */}
-                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={!owner.isActive}
-                            disabled={busyId === owner.id}
-                            onClick={() => handleToggleOwnerActive(owner)}
-                            className={`px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition ${
-                              owner.isActive
-                                ? 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700'
-                                : 'bg-rose-50/90 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                            }`}
-                          >
-                            <Power
-                              className={`w-3.5 h-3.5 ${
-                                owner.isActive ? 'text-slate-500' : 'text-rose-600'
-                              }`}
-                            />
-                            <span>{owner.isActive ? 'Suspend' : 'Suspended'}</span>
-                            <span
-                              className={`relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors ${
-                                !owner.isActive ? 'bg-rose-600' : 'bg-slate-300 dark:bg-slate-600'
-                              }`}
+                        {/* Bottom Controls: Grouped Store Ops (Left) & Account Access (Right) */}
+                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyId === owner.tenantId}
+                              onClick={() => openQuotaModal(owner)}
+                              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition"
                             >
-                              <span
-                                className={`inline-block h-3 w-3 mt-0.5 rounded-full bg-white transition-transform ${
-                                  !owner.isActive ? 'translate-x-3.5' : 'translate-x-0.5'
-                                }`}
-                              />
-                            </span>
-                          </button>
+                              WA Quota
+                            </button>
 
-                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startEditOwner(owner)}
+                              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                              title="Edit Owner Details"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               disabled={busyId === owner.id}
@@ -1053,20 +1064,33 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
                             <button
                               type="button"
-                              disabled={busyId === owner.tenantId}
-                              onClick={() => openQuotaModal(owner)}
-                              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-xs font-bold transition"
+                              role="switch"
+                              aria-checked={!owner.isActive}
+                              disabled={busyId === owner.id}
+                              onClick={() => handleToggleOwnerActive(owner)}
+                              className={`px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition ${
+                                owner.isActive
+                                  ? 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700'
+                                  : 'bg-rose-50/90 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                              }`}
                             >
-                              WA Quota
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => startEditOwner(owner)}
-                              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 transition"
-                              title="Edit Owner Details"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
+                              <Power
+                                className={`w-3.5 h-3.5 ${
+                                  owner.isActive ? 'text-slate-500' : 'text-rose-600'
+                                }`}
+                              />
+                              <span>{owner.isActive ? 'Suspend' : 'Suspended'}</span>
+                              <span
+                                className={`relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors ${
+                                  !owner.isActive ? 'bg-rose-600' : 'bg-slate-300 dark:bg-slate-600'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3 w-3 mt-0.5 rounded-full bg-white transition-transform ${
+                                    !owner.isActive ? 'translate-x-3.5' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </span>
                             </button>
                           </div>
                         </div>
