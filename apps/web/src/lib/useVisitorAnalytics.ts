@@ -22,7 +22,7 @@ async function getSessionPublicIp(): Promise<string | null> {
       for (const url of endpoints) {
         try {
           const controller = new AbortController();
-          const timer = window.setTimeout(() => controller.abort(), 2000);
+          const timer = window.setTimeout(() => controller.abort(), 1800);
           const res = await fetch(url, { signal: controller.signal });
           window.clearTimeout(timer);
           if (!res.ok) continue;
@@ -159,6 +159,7 @@ export function useVisitorAnalytics(
     let lastSentScroll = -1;
     let lastSentIp: string | undefined = undefined;
     let lastSentLat: number | undefined = undefined;
+    let initialSent = false;
     let scrollRafId = 0;
     let mounted = true;
 
@@ -214,6 +215,7 @@ export function useVisitorAnalytics(
       lastSentScroll = payload.maxScrollDepth;
       lastSentIp = payload.clientIp;
       lastSentLat = payload.latitude;
+      initialSent = true;
 
       const serialized = JSON.stringify(payload);
       if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
@@ -282,15 +284,21 @@ export function useVisitorAnalytics(
       sendTelemetry(true, true);
     };
 
-    void getSessionPublicIp().then((ip) => {
-      if (mounted && ip && ip !== lastSentIp) {
+    // Coordinate initial ping so IP + visit create sequentially instead of colliding on visitKey
+    const ipPromise = getSessionPublicIp();
+    const initialTimer = window.setTimeout(() => {
+      if (mounted && !initialSent) {
+        sendTelemetry(false, true);
+      }
+    }, 550);
+
+    void ipPromise.then((ip) => {
+      if (!mounted) return;
+      if (!initialSent || (ip && ip !== lastSentIp)) {
+        window.clearTimeout(initialTimer);
         sendTelemetry(false, true);
       }
     });
-
-    const initialTimer = window.setTimeout(() => {
-      sendTelemetry(false, true);
-    }, 300);
 
     const heartbeatTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
