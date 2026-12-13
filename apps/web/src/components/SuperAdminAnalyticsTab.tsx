@@ -538,8 +538,8 @@ export const SuperAdminAnalyticsTab: React.FC = () => {
                       </span>
                     </div>
 
-                    {v.locationUrl && (
-                      <div>
+                    <div>
+                      {v.locationUrl ? (
                         <a
                           href={v.locationUrl}
                           target="_blank"
@@ -551,8 +551,12 @@ export const SuperAdminAnalyticsTab: React.FC = () => {
                           <span>Location Link</span>
                           <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
-                      </div>
-                    )}
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-semibold">
+                          Location not enabled
+                        </span>
+                      )}
+                    </div>
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px]">
                       <span className="font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
@@ -615,7 +619,7 @@ export const SuperAdminAnalyticsTab: React.FC = () => {
                               <ExternalLink className="w-3 h-3 shrink-0" />
                             </a>
                           ) : (
-                            <span className="text-slate-400">—</span>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 text-[10px] font-semibold">Not enabled</span>
                           )}
                         </td>
                         <td className="py-3 px-3">

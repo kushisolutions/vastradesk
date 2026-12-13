@@ -829,16 +829,6 @@ export class PublicController {
           const geo = await resolveIpGeoLocation(resolvedIp, req?.headers);
           if (geo.locationLabel) geoPatch.locationLabel = geo.locationLabel;
         }
-      } else if (!existing.locationUrl && resolvedIp !== 'Unknown' && !isPrivateOrLocalIp(resolvedIp)) {
-        const geo = await resolveIpGeoLocation(resolvedIp, req?.headers);
-        if (geo.locationUrl || geo.locationLabel) {
-          geoPatch = {
-            locationLabel: geo.locationLabel,
-            locationUrl: geo.locationUrl,
-            latitude: geo.latitude,
-            longitude: geo.longitude,
-          };
-        }
       }
 
       await this.prisma.siteVisit.update({
@@ -854,10 +844,11 @@ export class PublicController {
         },
       });
     } else {
-      const geo = await resolveIpGeoLocation(ipAddress, req?.headers);
-      const finalLat = gpsLat !== null ? gpsLat : geo.latitude;
-      const finalLng = gpsLng !== null ? gpsLng : geo.longitude;
-      const finalLocationUrl = gpsMapsUrl || geo.locationUrl;
+      let locationLabel: string | null = null;
+      if (gpsLat !== null && gpsLng !== null && ipAddress !== 'Unknown' && !isPrivateOrLocalIp(ipAddress)) {
+        const geo = await resolveIpGeoLocation(ipAddress, req?.headers);
+        locationLabel = geo.locationLabel;
+      }
       await this.prisma.siteVisit.create({
         data: {
           visitKey,
@@ -866,10 +857,10 @@ export class PublicController {
           path,
           referrer,
           ipAddress,
-          locationLabel: geo.locationLabel,
-          locationUrl: finalLocationUrl,
-          latitude: finalLat,
-          longitude: finalLng,
+          locationLabel,
+          locationUrl: gpsMapsUrl,
+          latitude: gpsLat,
+          longitude: gpsLng,
           userAgent: uaHeader ? uaHeader.slice(0, 500) : null,
           deviceType: parsedUa.deviceType,
           deviceModel: parsedUa.deviceModel,
