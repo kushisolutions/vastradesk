@@ -3,16 +3,47 @@ export const API_BASE_URL =
 
 export interface ApiFetchOptions extends RequestInit {
   suppress401Log?: boolean;
+  bypassCache?: boolean;
 }
 
 const inFlightGetRequests = new Map<string, Promise<any>>();
+const GET_RESPONSE_CACHE_TTL_MS = 60_000;
+const getResponseCache = new Map<string, { expiresAt: number; data: any }>();
+
+const CACHEABLE_READ_PREFIXES = [
+  '/api/v1/store/services-catalog',
+  '/api/v1/store/rates',
+  '/api/v1/store/catalog-meta',
+  '/api/v1/store/catalog-hierarchy',
+  '/api/v1/store/settings',
+  '/api/v1/store/profile',
+  '/api/v1/public/stores',
+];
+
+function isCacheableReadPath(path: string): boolean {
+  return CACHEABLE_READ_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}?`),
+  );
+}
+
+export function clearApiCache(): void {
+  getResponseCache.clear();
+  inFlightGetRequests.clear();
+}
 
 export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
-  const { suppress401Log, ...fetchOptions } = options;
+  const { suppress401Log, bypassCache, ...fetchOptions } = options;
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
   const method = String(fetchOptions.method || 'GET').toUpperCase();
 
   // Deduplicate simultaneous identical GET requests (e.g., React StrictMode double-mounts)
+  const cacheEligible = method === 'GET' && !fetchOptions.signal && !bypassCache && isCacheableReadPath(path);
+  if (cacheEligible) {
+    const cached = getResponseCache.get(url);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+  }
   if (method === 'GET' && !fetchOptions.signal) {
     const existing = inFlightGetRequests.get(url);
     if (existing) {
@@ -35,7 +66,7 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
       ...fetchOptions,
       headers,
       credentials: 'include',
-      cache: 'no-store',
+      cache: cacheEligible ? 'default' : 'no-store',
     });
 
     const text = await response.text();
@@ -60,6 +91,12 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
       throw err;
     }
 
+    if (cacheEligible) {
+      getResponseCache.set(url, {
+        expiresAt: Date.now() + GET_RESPONSE_CACHE_TTL_MS,
+        data,
+      });
+    }
     return data;
   };
 
@@ -71,5 +108,11 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
     return promise;
   }
 
+  if (method !== 'GET') {
+    clearApiCache();
+    return execute().finally(() => {
+      clearApiCache();
+    });
+  }
   return execute();
 }

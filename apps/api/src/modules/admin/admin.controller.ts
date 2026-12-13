@@ -15,6 +15,7 @@ import { randomBytes, scryptSync } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { StoreService } from '../store/store.service';
+import { runtimeCache } from '../../common/cache/runtime-cache';
 
 const DEFAULT_ZERO_CATALOG = [
   { category: 'Garments', itemName: '2-Piece Suit', serviceType: 'Dry Clean', basePrice: 0 },
@@ -325,6 +326,8 @@ export class AdminController {
     });
 
     await this.storeService.seedDefaultRatesForTenant(tenant.id).catch(() => {});
+    runtimeCache.invalidateTenant(tenant.id);
+    runtimeCache.invalidatePrefix('public:stores');
 
     return { tenant, temporaryPassword: ownerPassword };
   }
@@ -445,6 +448,8 @@ export class AdminController {
       }).catch(() => null);
     }
 
+    runtimeCache.invalidateTenant(id);
+    runtimeCache.invalidatePrefix('public:stores');
     return updated;
   }
 
@@ -457,7 +462,7 @@ export class AdminController {
   ) {
     this.requireSuperAdmin(req, authHeader);
     const nextUpi = body.upiVpa !== undefined ? body.upiVpa : body.upiId;
-    return this.prisma.tenant.update({
+    const updatedTenant = await this.prisma.tenant.update({
       where: { id },
       data: {
         ...(body.waQuotaMonthly !== undefined ? { waQuotaMonthly: Number(body.waQuotaMonthly) } : {}),
@@ -465,6 +470,9 @@ export class AdminController {
         ...(nextUpi !== undefined ? { upiVpa: nextUpi.trim() || null } : {}),
       } as any,
     });
+    runtimeCache.invalidateTenant(id);
+    runtimeCache.invalidatePrefix('public:stores');
+    return updatedTenant;
   }
 
   @Patch('users/:userId')

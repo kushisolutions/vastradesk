@@ -20,6 +20,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
 import { WhatsAppWorker, OrderWaEvent } from '../notifications/whatsapp.worker';
 import { verifyRequestSession } from '../../common/auth/session.util';
+import { runtimeCache } from '../../common/cache/runtime-cache';
 import { R2StorageService } from '../../common/storage/r2.service';
 
 function toIstDateKey(value: Date | string): string {
@@ -226,66 +227,69 @@ export class OrdersController {
     };
 
     const prismaStatus = mapStatusQueryToPrisma(status);
+    const cacheKey = `orders:list:${claims.tenantId}:${normalizedPeriod}|${from || ''}|${to || ''}|${status || ''}|${search}|${take}|${skip}`;
 
-    const [rows, grouped] = await Promise.all([
-      this.prisma.order.findMany({
-        where: {
-          ...baseWhere,
-          ...(prismaStatus ? { status: prismaStatus } : {}),
-          ...(status === 'ALL_ACTIVE'
-            ? { status: { notIn: ['DELIVERED', 'CANCELLED'] } as any }
-            : {}),
-        },
-        select: ORDER_LIST_SELECT,
-        orderBy: { createdAt: 'desc' },
-        take: take + 1,
-        skip,
-      }),
-      this.prisma.order.groupBy({
-        by: ['status'],
-        where: baseWhere,
-        _count: { _all: true },
-      }),
-    ]);
+    return runtimeCache.getOrLoad(cacheKey, 15_000, async () => {
+      const [rows, grouped] = await Promise.all([
+        this.prisma.order.findMany({
+          where: {
+            ...baseWhere,
+            ...(prismaStatus ? { status: prismaStatus } : {}),
+            ...(status === 'ALL_ACTIVE'
+              ? { status: { notIn: ['DELIVERED', 'CANCELLED'] } as any }
+              : {}),
+          },
+          select: ORDER_LIST_SELECT,
+          orderBy: { createdAt: 'desc' },
+          take: take + 1,
+          skip,
+        }),
+        this.prisma.order.groupBy({
+          by: ['status'],
+          where: baseWhere,
+          _count: { _all: true },
+        }),
+      ]);
 
-    let allActiveCount = 0;
-    let inProcessCount = 0;
-    let readyCount = 0;
-    let deliveredCount = 0;
-    let cancelledCount = 0;
+      let allActiveCount = 0;
+      let inProcessCount = 0;
+      let readyCount = 0;
+      let deliveredCount = 0;
+      let cancelledCount = 0;
 
-    for (const g of grouped) {
-      const st = String(g.status || '').toUpperCase();
-      const cnt = Number(g._count?._all || 0);
-      if (st === 'DELIVERED') {
-        deliveredCount += cnt;
-      } else if (st === 'CANCELLED') {
-        cancelledCount += cnt;
-      } else {
-        allActiveCount += cnt;
-        if (st === 'READY') {
-          readyCount += cnt;
+      for (const g of grouped) {
+        const st = String(g.status || '').toUpperCase();
+        const cnt = Number(g._count?._all || 0);
+        if (st === 'DELIVERED') {
+          deliveredCount += cnt;
+        } else if (st === 'CANCELLED') {
+          cancelledCount += cnt;
         } else {
-          inProcessCount += cnt;
+          allActiveCount += cnt;
+          if (st === 'READY') {
+            readyCount += cnt;
+          } else {
+            inProcessCount += cnt;
+          }
         }
       }
-    }
 
-    const hasMore = rows.length > take;
-    const items = hasMore ? rows.slice(0, take) : rows;
+      const hasMore = rows.length > take;
+      const items = hasMore ? rows.slice(0, take) : rows;
 
-    return {
-      items,
-      hasMore,
-      nextOffset: skip + items.length,
-      counts: {
-        ALL_ACTIVE: allActiveCount,
-        IN_PROCESS: inProcessCount,
-        READY_FOR_PICKUP: readyCount,
-        DELIVERED: deliveredCount,
-        CANCELLED: cancelledCount,
-      },
-    };
+      return {
+        items,
+        hasMore,
+        nextOffset: skip + items.length,
+        counts: {
+          ALL_ACTIVE: allActiveCount,
+          IN_PROCESS: inProcessCount,
+          READY_FOR_PICKUP: readyCount,
+          DELIVERED: deliveredCount,
+          CANCELLED: cancelledCount,
+        },
+      };
+    });
   }
 
   @Get('customers/search')
@@ -335,74 +339,80 @@ export class OrdersController {
         : todayKey;
     const endKey = addDaysToDateKey(startKey, totalDays - 1);
 
-    const { start } = getIstDayBounds(startKey);
-    const { end } = getIstDayBounds(endKey);
+    return runtimeCache.getOrLoad(
+      `orders:slots:${claims.tenantId}:${startKey}:${totalDays}`,
+      15_000,
+      async () => {
+        const { start } = getIstDayBounds(startKey);
+        const { end } = getIstDayBounds(endKey);
 
-    const [tenant, existingOrders] = await Promise.all([
-      this.prisma.tenant.findUnique({
-        where: { id: claims.tenantId },
-        select: { id: true },
-      }),
-      this.prisma.order.findMany({
-        where: {
-          tenantId: claims.tenantId,
-          status: { not: 'CANCELLED' } as any,
-          expectedDeliveryAt: {
-            gte: start,
-            lte: end,
-          },
-        },
-        select: {
-          expectedDeliveryAt: true,
-          expressDelivery: true,
-          expressFee: true,
-        } as any,
-      }),
-    ]);
+        const [tenant, existingOrders] = await Promise.all([
+          this.prisma.tenant.findUnique({
+            where: { id: claims.tenantId },
+            select: { id: true, dailyDeliverySlotLimit: true, dailyExpressSlotLimit: true } as any,
+          }),
+          this.prisma.order.findMany({
+            where: {
+              tenantId: claims.tenantId,
+              status: { not: 'CANCELLED' } as any,
+              expectedDeliveryAt: {
+                gte: start,
+                lte: end,
+              },
+            },
+            select: {
+              expectedDeliveryAt: true,
+              expressDelivery: true,
+              expressFee: true,
+            } as any,
+          }),
+        ]);
 
-    const totalLimit = Math.max(0, Number((tenant as any)?.dailyDeliverySlotLimit || 0));
-    const expressLimit = Math.max(0, Number((tenant as any)?.dailyExpressSlotLimit || 0));
+        const totalLimit = Math.max(0, Number((tenant as any)?.dailyDeliverySlotLimit || 0));
+        const expressLimit = Math.max(0, Number((tenant as any)?.dailyExpressSlotLimit || 0));
 
-    const countsByDate = new Map<string, { total: number; express: number }>();
-    for (const ord of existingOrders as any[]) {
-      const key = toIstDateKey(ord.expectedDeliveryAt);
-      const curr = countsByDate.get(key) || { total: 0, express: 0 };
-      curr.total += 1;
-      if (Boolean(ord.expressDelivery) || Number(ord.expressFee || 0) > 0) {
-        curr.express += 1;
-      }
-      countsByDate.set(key, curr);
-    }
+        const countsByDate = new Map<string, { total: number; express: number }>();
+        for (const ord of existingOrders as any[]) {
+          const key = toIstDateKey(ord.expectedDeliveryAt);
+          const curr = countsByDate.get(key) || { total: 0, express: 0 };
+          curr.total += 1;
+          if (Boolean(ord.expressDelivery) || Number(ord.expressFee || 0) > 0) {
+            curr.express += 1;
+          }
+          countsByDate.set(key, curr);
+        }
 
-    const slots = [];
-    for (let i = 0; i < totalDays; i++) {
-      const dateKey = addDaysToDateKey(startKey, i);
-      const bucket = countsByDate.get(dateKey) || { total: 0, express: 0 };
-      const totalRemaining = totalLimit > 0 ? Math.max(0, totalLimit - bucket.total) : null;
-      const expressRemaining =
-        expressLimit > 0 ? Math.max(0, expressLimit - bucket.express) : null;
-      const isFull = totalLimit > 0 && bucket.total >= totalLimit;
-      const isExpressFull =
-        isFull || (expressLimit > 0 && bucket.express >= expressLimit);
+        const slots = [];
+        for (let i = 0; i < totalDays; i++) {
+          const dateKey = addDaysToDateKey(startKey, i);
+          const bucket = countsByDate.get(dateKey) || { total: 0, express: 0 };
+          const totalRemaining = totalLimit > 0 ? Math.max(0, totalLimit - bucket.total) : null;
+          const expressRemaining =
+            expressLimit > 0 ? Math.max(0, expressLimit - bucket.express) : null;
+          const isFull = totalLimit > 0 && bucket.total >= totalLimit;
+          const isExpressFull =
+            isFull || (expressLimit > 0 && bucket.express >= expressLimit);
 
-      slots.push({
-        date: dateKey,
-        totalBooked: bucket.total,
-        expressBooked: bucket.express,
-        totalLimit,
-        expressLimit,
-        totalRemaining,
-        expressRemaining,
-        isFull,
-        isExpressFull,
-      });
-    }
+          slots.push({
+            date: dateKey,
+            totalBooked: bucket.total,
+            expressBooked: bucket.express,
+            totalLimit,
+            expressLimit,
+            totalRemaining,
+            expressRemaining,
+            isFull,
+            isExpressFull,
+          });
+        }
 
-    return {
-      totalLimit,
-      expressLimit,
-      slots,
-    };
+        return {
+          totalLimit,
+          expressLimit,
+          slots,
+        };
+      },
+    );
   }
 
   @Post('upload-photo')
@@ -769,6 +779,7 @@ export class OrdersController {
       select: ORDER_LIST_SELECT,
     });
 
+    runtimeCache.invalidateOrders(tenantId);
     this.dispatchOrderWhatsApp(tenantId, created.id, 'ORDER_CREATED').catch(() => {});
 
     return created;
@@ -790,11 +801,13 @@ export class OrdersController {
 
     const rackLocation = (body?.rackLocation || '').trim() || null;
 
-    return this.prisma.order.update({
+    const updated = await this.prisma.order.update({
       where: { id: existing.id },
       data: { rackLocation } as any,
       select: ORDER_LIST_SELECT,
     });
+    runtimeCache.invalidateOrders(claims.tenantId);
+    return updated;
   }
 
   @Patch(':id/ready')
@@ -828,6 +841,7 @@ export class OrdersController {
       select: ORDER_LIST_SELECT,
     });
 
+    runtimeCache.invalidateOrders(claims.tenantId);
     this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_READY').catch(() => {});
 
     return updated;
@@ -879,6 +893,7 @@ export class OrdersController {
       select: ORDER_LIST_SELECT,
     });
 
+    runtimeCache.invalidateOrders(claims.tenantId);
     if (shouldDeliver) {
       this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_DELIVERED').catch(() => {});
     }
@@ -902,11 +917,13 @@ export class OrdersController {
     });
     if (!existing) throw new NotFoundException('Order not found.');
 
-    return this.prisma.order.update({
+    const cancelled = await this.prisma.order.update({
       where: { id: existing.id },
       data: { status: 'CANCELLED' } as any,
       select: { id: true, status: true },
     });
+    runtimeCache.invalidateOrders(claims.tenantId);
+    return cancelled;
   }
 
   @Post(':id/resend-whatsapp')

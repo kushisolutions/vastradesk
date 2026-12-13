@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as zlib from 'zlib';
 
 function loadWorkspaceEnv(): void {
   const candidates = [
@@ -38,6 +39,39 @@ loadWorkspaceEnv();
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 
+function createLightweightGzipMiddleware() {
+  return (req: any, res: any, next: any) => {
+    const accept = String(req?.headers?.['accept-encoding'] || '');
+    if (!accept.includes('gzip')) {
+      return next();
+    }
+
+    const origJson = res.json?.bind(res);
+    if (!origJson) return next();
+
+    res.json = (body: any) => {
+      if (res.headersSent) return res;
+      const rawJson = JSON.stringify(body);
+      if (!rawJson || rawJson.length < 1024) {
+        return origJson(body);
+      }
+      zlib.gzip(rawJson, (err, compressed) => {
+        if (err || res.headersSent) {
+          return origJson(body);
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(compressed.length));
+        res.send(compressed);
+      });
+      return res;
+    };
+
+    next();
+  };
+}
+
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
@@ -47,6 +81,7 @@ async function bootstrap(): Promise<void> {
   const expressLib = require('express');
   app.use(expressLib.json({ limit: '10mb' }));
   app.use(expressLib.urlencoded({ extended: true, limit: '10mb' }));
+  app.use(createLightweightGzipMiddleware());
 
   app.enableCors({
     origin: true,

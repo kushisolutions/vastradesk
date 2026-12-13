@@ -581,12 +581,12 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
                       }`}
                     >
                       <div className="space-y-2.5">
-                        <div className="relative h-36 rounded-2xl bg-slate-50/70 border border-slate-100 flex items-center justify-center overflow-hidden p-2">
+                        <div className="relative h-36 rounded-2xl bg-white border border-slate-100 flex items-center justify-center overflow-hidden">
                           <GarmentIcon
                             name={g.name}
                             imageUrl={g.imageUrl}
                             slug={g.slug}
-                            className="w-28 h-28 border-0 shadow-none bg-transparent"
+                            className="w-full h-full border-0 shadow-none bg-white"
                           />
                           {inCartCount > 0 && (
                             <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold inline-flex items-center gap-1">

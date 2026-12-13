@@ -366,8 +366,13 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     }
   }, [metaLoadedForStore, storeScopeKey, applyCatalogMeta, rows]);
 
+  const hasRowsRef = useRef(false);
+  hasRowsRef.current = rows.length > 0;
+
   const loadCatalog = useCallback(async () => {
-    setLoading(true);
+    if (!hasRowsRef.current) {
+      setLoading(true);
+    }
     try {
       const [servicesRaw, ratesRaw, metaRes] = await Promise.all([
         apiFetch('/api/v1/store/services-catalog'),

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   StoreHeader,
   PortalRoute,
@@ -9,15 +9,29 @@ import {
   SettingsSection,
 } from './components/ProfileSettingsModal';
 import { PosPage } from './pages/PosPage';
-import { OrdersPage, OrderStatusFilter } from './pages/OrdersPage';
-import { ServicesPricingPage } from './pages/ServicesPricingPage';
-import { ReportsPage } from './pages/ReportsPage';
+import type { OrderStatusFilter } from './pages/OrdersPage';
 import { LoginPage } from './pages/LoginPage';
 import { PublicSitePage } from './pages/PublicSitePage';
-import { PublicTrackPage } from './pages/PublicTrackPage';
-import { PublicCustomerOrderPage } from './pages/PublicCustomerOrderPage';
 import { LanguageProvider } from './lib/useLanguage';
-import { SuperAdminPage } from './pages/SuperAdminPage';
+
+const OrdersPage = lazy(() =>
+  import('./pages/OrdersPage').then((m) => ({ default: m.OrdersPage })),
+);
+const ServicesPricingPage = lazy(() =>
+  import('./pages/ServicesPricingPage').then((m) => ({ default: m.ServicesPricingPage })),
+);
+const ReportsPage = lazy(() =>
+  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
+);
+const PublicTrackPage = lazy(() =>
+  import('./pages/PublicTrackPage').then((m) => ({ default: m.PublicTrackPage })),
+);
+const PublicCustomerOrderPage = lazy(() =>
+  import('./pages/PublicCustomerOrderPage').then((m) => ({ default: m.PublicCustomerOrderPage })),
+);
+const SuperAdminPage = lazy(() =>
+  import('./pages/SuperAdminPage').then((m) => ({ default: m.SuperAdminPage })),
+);
 import { ToastContainer } from './components/Toast';
 import { apiFetch } from './lib/apiClient';
 import { useTheme } from './lib/useTheme';
@@ -235,6 +249,7 @@ function AppInner() {
 
     let active = true;
 
+    const settingsPromise = apiFetch('/api/v1/store/settings', { suppress401Log: true }).catch(() => null);
     apiFetch('/api/v1/auth/me')
       .then(async (meRes) => {
         if (!active) return;
@@ -249,7 +264,7 @@ function AppInner() {
           !allowOwnerRoutes && (prev === 'pricing' || prev === 'reports') ? 'pos' : prev,
         );
 
-        const settingsRes = await apiFetch('/api/v1/store/settings').catch(() => null);
+        const settingsRes = await settingsPromise;
         if (!active) return;
 
         const mergedTenant = {
@@ -282,6 +297,13 @@ function AppInner() {
         if (window.location.pathname === '/login') {
           navigatePath('/', allowOwnerRoutes);
         }
+        setTimeout(() => {
+          void import('./pages/OrdersPage');
+          if (allowOwnerRoutes) {
+            void import('./pages/ServicesPricingPage');
+            void import('./pages/ReportsPage');
+          }
+        }, 800);
       })
       .catch(() => {
         if (!active) return;
@@ -313,7 +335,15 @@ function AppInner() {
     return (
       <>
         <ToastContainer />
-        <PublicCustomerOrderPage initialStoreCode={storeCodeParam} onNavigate={navigatePath} />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
+            </div>
+          }
+        >
+          <PublicCustomerOrderPage initialStoreCode={storeCodeParam} onNavigate={navigatePath} />
+        </Suspense>
       </>
     );
   }
@@ -321,7 +351,15 @@ function AppInner() {
     return (
       <>
         <ToastContainer />
-        <PublicTrackPage onNavigate={navigatePath} />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
+            </div>
+          }
+        >
+          <PublicTrackPage onNavigate={navigatePath} />
+        </Suspense>
       </>
     );
   }
@@ -368,21 +406,29 @@ function AppInner() {
     return (
       <>
         <ToastContainer />
-        <SuperAdminPage
-          user={currentUser}
-          dark={dark}
-          onToggleDark={toggleTheme}
-          onUserUpdated={(nextU) => setCurrentUser(nextU)}
-          onSwitchToStore={async (tenantId) => {
-            const res = await apiFetch(`/api/v1/auth/switch-store/${tenantId}`, {
-              method: 'POST',
-            });
-            if (res?.user) setCurrentUser(res.user);
-            if (res?.tenant) setTenant((prev) => ({ ...prev, ...res.tenant }));
-            navigatePortalRoute('pos');
-          }}
-          onLogout={() => handleProfileMenuAction('logout')}
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
+            </div>
+          }
+        >
+          <SuperAdminPage
+            user={currentUser}
+            dark={dark}
+            onToggleDark={toggleTheme}
+            onUserUpdated={(nextU) => setCurrentUser(nextU)}
+            onSwitchToStore={async (tenantId) => {
+              const res = await apiFetch(`/api/v1/auth/switch-store/${tenantId}`, {
+                method: 'POST',
+              });
+              if (res?.user) setCurrentUser(res.user);
+              if (res?.tenant) setTenant((prev) => ({ ...prev, ...res.tenant }));
+              navigatePortalRoute('pos');
+            }}
+            onLogout={() => handleProfileMenuAction('logout')}
+          />
+        </Suspense>
       </>
     );
   }
@@ -502,35 +548,43 @@ function AppInner() {
       />
 
       <main>
-        {activeRoute === 'pos' && (
-          <PosPage
-            tenant={tenant}
-            isActive={activeRoute === 'pos'}
-            onOrderCreatedRedirect={() => navigatePortalRoute('orders', 'ALL_ACTIVE')}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="min-h-[40vh] flex items-center justify-center">
+              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
+            </div>
+          }
+        >
+          {activeRoute === 'pos' && (
+            <PosPage
+              tenant={tenant}
+              isActive={activeRoute === 'pos'}
+              onOrderCreatedRedirect={() => navigatePortalRoute('orders', 'ALL_ACTIVE')}
+            />
+          )}
 
-        {activeRoute === 'orders' && (
-          <OrdersPage
-            tenant={tenant}
-            initialStatusFilter={ordersFilter}
-            onNavigate={navigatePath}
-          />
-        )}
+          {activeRoute === 'orders' && (
+            <OrdersPage
+              tenant={tenant}
+              initialStatusFilter={ordersFilter}
+              onNavigate={navigatePath}
+            />
+          )}
 
-        {activeRoute === 'pricing' && isStoreOwner && (
-          <ServicesPricingPage
-            tenant={tenant}
-            onTenantUpdated={(updated) => setTenant((prev) => ({ ...prev, ...updated }))}
-          />
-        )}
+          {activeRoute === 'pricing' && isStoreOwner && (
+            <ServicesPricingPage
+              tenant={tenant}
+              onTenantUpdated={(updated) => setTenant((prev) => ({ ...prev, ...updated }))}
+            />
+          )}
 
-        {activeRoute === 'reports' && isStoreOwner && (
-          <ReportsPage
-            tenant={tenant}
-            onJumpToOrders={(filter) => navigatePortalRoute('orders', filter)}
-          />
-        )}
+          {activeRoute === 'reports' && isStoreOwner && (
+            <ReportsPage
+              tenant={tenant}
+              onJumpToOrders={(filter) => navigatePortalRoute('orders', filter)}
+            />
+          )}
+        </Suspense>
       </main>
 
       <ProfileSettingsModal

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { runtimeCache } from '../../common/cache/runtime-cache';
 
 export type PaidPlanTier = 'STARTER' | 'GROWTH' | 'PRO';
 export type BillingCycleType = 'MONTHLY' | 'ANNUAL';
@@ -347,6 +348,8 @@ export class BillingService {
         status: 'ACTIVE',
       } as any,
     });
+    runtimeCache.invalidateTenant(tenantId);
+    runtimeCache.invalidatePrefix('public:stores');
 
     if (existingPayment) {
       await (this.prisma as any).subscriptionPayment
