@@ -409,7 +409,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         title: `${owner.storeName} (${owner.storeCode}) · ${owner.name}`,
         username: owner.username,
         phone: owner.phone,
-        password: prev?.phone === owner.phone ? prev.password : '••••••••',
+        password: prev && prev.phone === owner.phone ? prev.password : '••••••••',
         activationCode: nextCode,
         deliveryMode: res?.activationDeliveryStatus || 'MANUAL_SHARE',
       }));
