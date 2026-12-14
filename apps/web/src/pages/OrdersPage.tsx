@@ -770,7 +770,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 key={order.id}
                 className="bg-white border border-slate-200/80 rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xs space-y-3.5 sm:space-y-4"
               >
-                {/* Order Progress Bar: Green for completed stages/transitions, orange for Ready, indigo for In Process, muted for pending */}
+                {/* Order Progress Bar: Cancelled orders show centered Cancelled badge only; active/delivered orders show 3-step stepper */}
+                {isCancelled ? (
+                  <div className="flex items-center justify-center pb-3.5 border-b border-slate-100">
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-extrabold">
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>{tr('Cancelled', lang)}</span>
+                    </span>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-between gap-2 pb-3.5 border-b border-slate-100 text-[11px] sm:text-xs text-center sm:text-left">
                   {/* Stage 1: In Process */}
                   <div
@@ -904,6 +912,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     </span>
                   </div>
                 </div>
+                )}
 
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                   <div className="space-y-3 min-w-0 flex-1">

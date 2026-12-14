@@ -65,9 +65,10 @@ export class PublicController {
     tenantId: string,
     orderId: string,
     event: OrderWaEvent,
+    prefetched?: { tenant?: any; order?: any },
   ): Promise<void> {
     if (this.whatsAppWorker) {
-      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event);
+      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event, prefetched);
       return;
     }
     if (this.eventBus && typeof this.eventBus.publish === 'function') {
@@ -626,7 +627,7 @@ export class PublicController {
     });
 
     runtimeCache.invalidateOrders(tenant.id);
-    this.dispatchOrderWhatsApp(tenant.id, created.id, 'ORDER_CREATED').catch(() => {});
+    this.dispatchOrderWhatsApp(tenant.id, created.id, 'ORDER_CREATED', { tenant }).catch(() => {});
 
     return created;
   }

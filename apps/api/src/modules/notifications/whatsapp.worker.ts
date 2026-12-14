@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
+import { runtimeCache } from '../../common/cache/runtime-cache';
 
 export type OrderWaEvent = 'ORDER_CREATED' | 'ORDER_READY' | 'ORDER_DELIVERED';
 
@@ -455,7 +456,11 @@ export class WhatsAppWorker implements OnModuleInit {
       ];
     }
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
     const response = await fetch(params.endpoint, {
+      signal: controller.signal,
       method: 'POST',
       headers: {
         Authorization: `Bearer ${params.accessToken}`,
@@ -472,6 +477,9 @@ export class WhatsAppWorker implements OnModuleInit {
 
     const data = await response.json().catch(() => ({}));
     return { ok: response.ok, status: response.status, data };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async postTextMessage(params: {
@@ -480,7 +488,11 @@ export class WhatsAppWorker implements OnModuleInit {
     toPhone: string;
     body: string;
   }): Promise<{ ok: boolean; status: number; data: any }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
     const response = await fetch(params.endpoint, {
+      signal: controller.signal,
       method: 'POST',
       headers: {
         Authorization: `Bearer ${params.accessToken}`,
@@ -500,22 +512,33 @@ export class WhatsAppWorker implements OnModuleInit {
 
     const data = await response.json().catch(() => ({}));
     return { ok: response.ok, status: response.status, data };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async sendOrderNotification(
     tenantId: string,
     orderId: string,
     event: OrderWaEvent,
+    prefetched?: { tenant?: any; order?: any },
   ): Promise<SendOrderNotificationResult> {
+    const preTenant = prefetched?.tenant;
+    const preOrder =
+      prefetched?.order && prefetched.order.customer && Array.isArray(prefetched.order.items)
+        ? prefetched.order
+        : null;
     const [tenant, order] = await Promise.all([
-      this.prisma.tenant.findUnique({ where: { id: tenantId } }),
-      this.prisma.order.findUnique({
-        where: { id: orderId },
-        include: {
-          items: { include: { service: true } },
-          customer: true,
-        },
-      }),
+      preTenant ? Promise.resolve(preTenant) : this.prisma.tenant.findUnique({ where: { id: tenantId } }),
+      preOrder
+        ? Promise.resolve(preOrder)
+        : this.prisma.order.findUnique({
+            where: { id: orderId },
+            include: {
+              items: { include: { service: true } },
+              customer: true,
+            },
+          }),
     ]);
 
     if (!tenant || !order || !order.customer) {
@@ -552,18 +575,22 @@ export class WhatsAppWorker implements OnModuleInit {
       return { sent: false, status: 'SKIPPED_INVALID_PHONE', formattedMessage };
     }
 
-    // 1. Check store's monthly WhatsApp quota
+    // 1. Check store's monthly WhatsApp quota (cached 60s in memory for instant dispatch)
     const monthStart = new Date();
     monthStart.setDate(1);
     monthStart.setHours(0, 0, 0, 0);
+    const monthKey = `${monthStart.getFullYear()}-${monthStart.getMonth() + 1}`;
+    const quotaCacheKey = `wa:quota:${tenantId}:${monthKey}`;
 
-    const sentThisMonth = await this.prisma.whatsAppLog.count({
-      where: {
-        tenantId,
-        status: { in: ['SENT', 'DELIVERED', 'READ'] },
-        createdAt: { gte: monthStart },
-      },
-    });
+    const sentThisMonth = await runtimeCache.getOrLoad(quotaCacheKey, 60_000, async () =>
+      this.prisma.whatsAppLog.count({
+        where: {
+          tenantId,
+          status: { in: ['SENT', 'DELIVERED', 'READ'] },
+          createdAt: { gte: monthStart },
+        },
+      }),
+    );
 
     const quotaLimit = Number((tenant as any).waQuotaMonthly ?? 150);
     if (sentThisMonth >= quotaLimit) {
@@ -650,7 +677,7 @@ export class WhatsAppWorker implements OnModuleInit {
 
     const lastInboundTs = this.inboundSessions.get(toPhone) || 0;
     const hasActive24hWindow = Date.now() - lastInboundTs < 23.5 * 3600 * 1000;
-    const preferTextMessage = (sendMode === 'text' || hasActive24hWindow) && !useHelloWorld;
+    const preferTextMessage = sendMode === 'text' && hasActive24hWindow && !useHelloWorld;
 
     try {
       if (preferTextMessage) {
@@ -772,6 +799,7 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     const providerMessageId = result.data?.messages?.[0]?.id || null;
+    runtimeCache.set(quotaCacheKey, sentThisMonth + 1, 60_000);
     await Promise.all([
       this.prisma.whatsAppLog.create({
         data: {
@@ -812,7 +840,11 @@ export class WhatsAppWorker implements OnModuleInit {
         for (const item of statuses) {
           const wamid = item?.id;
           const nextStatus = String(item?.status || '').toUpperCase();
-          const errTitle = item?.errors?.[0]?.title || item?.errors?.[0]?.message || null;
+          const errObj = item?.errors?.[0];
+          const errCode = errObj?.code ? `[#${errObj.code}] ` : '';
+          const errMsgCore = errObj?.title || errObj?.message || '';
+          const errDetail = errObj?.error_data?.details ? ` (${errObj.error_data.details})` : '';
+          const errTitle = errMsgCore ? `${errCode}${errMsgCore}${errDetail}` : null;
           if (!wamid || !nextStatus) continue;
 
           await this.prisma.whatsAppLog.updateMany({
