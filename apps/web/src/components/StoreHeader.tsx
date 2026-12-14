@@ -14,11 +14,12 @@ import {
   Users,
   CreditCard,
   LogOut,
+  Star,
 } from 'lucide-react';
 import { LanguageSwitch, useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
 
-export type PortalRoute = 'pos' | 'orders' | 'pricing' | 'reports';
+export type PortalRoute = 'pos' | 'orders' | 'pricing' | 'reports' | 'feedback';
 
 export type ProfileMenuAction = 'profile' | 'upi' | 'password' | 'staff' | 'billing' | 'logout';
 
@@ -35,6 +36,7 @@ interface StoreHeaderProps {
   userName?: string;
   userAvatarUrl?: string;
   isStoreOwner?: boolean;
+  canAccessFeedback?: boolean;
 }
 
 const NAV_TABS: Array<{
@@ -42,11 +44,19 @@ const NAV_TABS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   ownerOnly?: boolean;
+  proOnly?: boolean;
 }> = [
   { id: 'pos', label: 'Counter Billing', icon: ReceiptText },
   { id: 'orders', label: 'Orders & Racks', icon: ClipboardList },
   { id: 'pricing', label: 'Services & Pricing', icon: Tag, ownerOnly: true },
   { id: 'reports', label: 'Reports & Insights', icon: BarChart3, ownerOnly: true },
+  {
+    id: 'feedback',
+    label: '⭐ Customer Feedback',
+    icon: Star,
+    ownerOnly: true,
+    proOnly: true,
+  },
 ];
 
 export const StoreHeader: React.FC<StoreHeaderProps> = ({
@@ -61,6 +71,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
   userName = 'Account',
   userAvatarUrl,
   isStoreOwner = true,
+  canAccessFeedback = false,
 }) => {
   const { lang, setLang } = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -101,7 +112,9 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
   const resolvedStoreName = (storeName || storeCode || 'Store').trim();
   const resolvedStoreId = (storeId || storeCode || '').trim();
   const tierVisual = getPlanTierVisual(planTier);
-  const visibleTabs = NAV_TABS.filter((tab) => !tab.ownerOnly || isStoreOwner);
+  const visibleTabs = NAV_TABS.filter(
+    (tab) => (!tab.ownerOnly || isStoreOwner) && (!tab.proOnly || canAccessFeedback),
+  );
 
   return (
     <header className="sticky top-0 z-40 w-full bg-white border-b border-slate-200/80 text-slate-900">
@@ -318,11 +331,13 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
       <nav
         aria-label="Mobile Store Navigation"
         className={`lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-6px_24px_rgba(15,23,42,0.07)] grid ${
-          visibleTabs.length === 4
-            ? 'grid-cols-4'
-            : visibleTabs.length === 3
-              ? 'grid-cols-3'
-              : 'grid-cols-2'
+          visibleTabs.length >= 5
+            ? 'grid-cols-5'
+            : visibleTabs.length === 4
+              ? 'grid-cols-4'
+              : visibleTabs.length === 3
+                ? 'grid-cols-3'
+                : 'grid-cols-2'
         } gap-1 px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom,0px))] pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))]`}
       >
         {visibleTabs.map((tab) => {
@@ -341,9 +356,13 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
                   ? lang === 'te'
                     ? 'ధరలు'
                     : 'Pricing'
-                  : lang === 'te'
-                    ? 'నివేదికలు'
-                    : 'Reports';
+                  : tab.id === 'feedback'
+                    ? lang === 'te'
+                      ? 'ఫీడ్‌బ్యాక్'
+                      : 'Feedback'
+                    : lang === 'te'
+                      ? 'నివేదికలు'
+                      : 'Reports';
           return (
             <button
               key={tab.id}

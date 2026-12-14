@@ -24,6 +24,7 @@ import {
 } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { runtimeCache } from '../../common/cache/runtime-cache';
+import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
 import {
   getJwtSecret,
   verifyRequestSession,
@@ -424,6 +425,7 @@ export class AuthController {
         tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
       waQuotaMonthly: tenant.waQuotaMonthly ?? (tier === 'TRIAL' ? 150 : 800),
       waUsedCurrent: tenant.waUsedCurrent ?? 0,
+      isFeedbackEnabled: hasActiveProSubscription(tenant),
     };
   }
 

@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/comm
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
 import { runtimeCache } from '../../common/cache/runtime-cache';
+import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
 
 export type OrderWaEvent = 'ORDER_CREATED' | 'ORDER_READY' | 'ORDER_DELIVERED';
 
@@ -24,7 +25,11 @@ interface OrderNotificationContext {
   storeAddress: string;
   customerName: string;
   orderNumber: string;
+  publicToken: string;
   trackUrl: string;
+  feedbackToken: string;
+  feedbackUrl: string;
+  isProFeedbackActive: boolean;
   totalPieces: number;
   itemLines: string[];
   itemListCompact: string;
@@ -149,7 +154,12 @@ export class WhatsAppWorker implements OnModuleInit {
     const publicBase = (process.env.APP_PUBLIC_URL || 'http://localhost:5173')
       .trim()
       .replace(/\/$/, '');
-    const trackUrl = `${publicBase}/track/${order.publicToken}`;
+    const publicToken = String(order?.publicToken || '').trim();
+    const trackUrl = `${publicBase}/track/${publicToken}`;
+    const isProFeedbackActive = hasActiveProSubscription(tenant);
+    const feedbackToken =
+      isProFeedbackActive && order?.feedbackToken ? String(order.feedbackToken).trim() : '';
+    const feedbackUrl = feedbackToken ? `${publicBase}/feedback/${feedbackToken}` : '';
 
     const businessName = String(tenant?.name || 'Laundry Store').trim();
     const storePhone = String(tenant?.phone || '').trim();
@@ -286,7 +296,11 @@ export class WhatsAppWorker implements OnModuleInit {
       storeAddress,
       customerName,
       orderNumber,
+      publicToken,
       trackUrl,
+      feedbackToken,
+      feedbackUrl,
+      isProFeedbackActive,
       totalPieces,
       itemLines,
       itemListCompact,
@@ -347,42 +361,78 @@ export class WhatsAppWorker implements OnModuleInit {
   }
 
   /**
-   * Template 1: ORDER CONFIRMED (exact match to Meta approved template)
+   * Template 1: ORDER RECEIVED (Amazon-style professional customer notification)
    */
   composeOrderReceivedMessage(ctx: OrderNotificationContext): string {
-    const plainTotal = this.formatPlainAmount(ctx.totalAmount);
-    const deliveryValue = `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`;
-    return [
-      `Hello ${ctx.customerName},`,
-      `Your order ${ctx.orderNumber} at ${ctx.businessName} (${ctx.totalPieces} items,`,
-      `Total: ₹${plainTotal}) is confirmed.`,
-      `Expected delivery: ${deliveryValue}.`,
-      `Thank you for choosing us 🙂`,
-    ].join('\n');
+    const serviceTypeLabel = ctx.isExpress ? 'Express Priority' : 'Standard';
+    const lines = [
+      `🎉 *ORDER RECEIVED — ${ctx.businessName}*`,
+      `Hello ${ctx.customerName}, your laundry order has been successfully confirmed!`,
+      `──────────────`,
+      `🧾 *Order ID:* ${ctx.orderNumber}`,
+      `👕 *Total Items:* ${ctx.totalPieces}`,
+      `💰 *Total Amount:* ${ctx.totalFormatted}`,
+      `💵 *Advance Paid:* ${ctx.advanceFormatted}${ctx.paymentModeLabel ? ` (${ctx.paymentModeLabel})` : ''}`,
+      `💳 *Balance Due:* ${ctx.balanceFormatted}`,
+      `📅 *Expected Delivery:* ${ctx.expectedDeliveryStr}`,
+      `⚡ *Service Type:* ${serviceTypeLabel}`,
+    ];
+    if (ctx.hasNotes) {
+      lines.push(`📝 *Notes:* ${ctx.notesSummary}`);
+    }
+    lines.push(`🔗 *View Order:* ${ctx.trackUrl}`);
+    if (ctx.storePhone) {
+      lines.push(`📞 *Contact Shop:* ${ctx.storePhone}`);
+    }
+    lines.push(`Thank you for choosing *${ctx.businessName}*!`);
+    return lines.join('\n');
   }
 
   /**
-   * Template 2: READY FOR PICKUP (exact match to Meta approved template)
+   * Template 2: ORDER READY FOR PICKUP (Amazon-style professional notification)
    */
   composeReadyForPickupMessage(ctx: OrderNotificationContext): string {
-    return [
-      `Hello ${ctx.customerName},`,
-      `Your order ${ctx.orderNumber} is ready for pickup at ${ctx.businessName}.`,
-      `Please collect it by 6:00 PM today.`,
-      `Thank you for choosing us 🙂`,
-    ].join('\n');
+    const lines = [
+      `✅ *YOUR LAUNDRY ORDER IS READY!*`,
+      `Hello ${ctx.customerName}, your laundry is cleaned and ready for pickup!`,
+      `──────────────`,
+      `🧾 *Order ID:* ${ctx.orderNumber}`,
+      `🏪 *Shop:* ${ctx.businessName}`,
+      `📦 *Status:* Ready for Pickup`,
+      `💰 *Pending Amount:* ${ctx.balanceFormatted}`,
+      `Please visit the shop to collect your order.`,
+    ];
+    if (ctx.storeAddress) {
+      lines.push(`📍 *Pickup Address:* ${ctx.storeAddress}`);
+    }
+    lines.push(`🔗 *Track Order:* ${ctx.trackUrl}`);
+    if (ctx.storePhone) {
+      lines.push(`📞 *Contact Shop:* ${ctx.storePhone}`);
+    }
+    return lines.join('\n');
   }
 
   /**
-   * Template 3: ORDER DELIVERED (exact match to Meta approved template)
+   * Template 3: ORDER DELIVERED (Amazon-style professional notification + Pro-only feedback link)
    */
   composeOrderDeliveredMessage(ctx: OrderNotificationContext): string {
-    return [
-      `Hello ${ctx.customerName},`,
-      `Your order ${ctx.orderNumber} from ${ctx.businessName} was delivered on ${ctx.deliveredDateStr}.`,
-      `We hope you enjoy it.`,
-      `Thank you for choosing us 🙂`,
-    ].join('\n');
+    const paymentDisplay = ctx.isFullyPaid
+      ? `PAID (${ctx.totalFormatted}${ctx.paymentModeLabel ? ` via ${ctx.paymentModeLabel}` : ''})`
+      : `${ctx.paymentStatusLabel} — Balance Due: ${ctx.balanceFormatted}`;
+    const lines = [
+      `🎉 *ORDER DELIVERED — ${ctx.businessName}*`,
+      `Hello ${ctx.customerName}, thank you for trusting us!`,
+      `──────────────`,
+      `🧾 *Order ID:* ${ctx.orderNumber}`,
+      `🚚 *Delivered:* ${ctx.deliveredDateStr}`,
+      `💳 *Payment:* ${paymentDisplay}`,
+      `🔗 *View Receipt:* ${ctx.trackUrl}`,
+    ];
+    if (ctx.isProFeedbackActive && ctx.feedbackUrl) {
+      lines.push(`⭐ *Rate Our Service:* ${ctx.feedbackUrl}`);
+    }
+    lines.push(`Thank you for choosing our laundry service!`);
+    return lines.join('\n');
   }
 
   renderMessageForEvent(tenant: any, order: any, event: OrderWaEvent): string {
@@ -392,11 +442,99 @@ export class WhatsAppWorker implements OnModuleInit {
     return this.composeOrderDeliveredMessage(ctx);
   }
 
+  private isAmazonTemplateStyle(): boolean {
+    return (
+      String(process.env.META_WA_TEMPLATE_STYLE || 'legacy')
+        .trim()
+        .toLowerCase() === 'amazon'
+    );
+  }
+
+  private areTemplateButtonsEnabled(): boolean {
+    return (
+      String(process.env.META_WA_ENABLE_BUTTONS || 'false')
+        .trim()
+        .toLowerCase() === 'true'
+    );
+  }
+
+  private buildButtonComponents(
+    ctx: OrderNotificationContext,
+    event: OrderWaEvent,
+    includeFeedbackButton: boolean,
+  ): Array<Record<string, any>> {
+    if (!this.areTemplateButtonsEnabled() || !ctx.publicToken) return [];
+    const buttons: Array<Record<string, any>> = [];
+    // Index 0 URL suffix matches Meta template dynamic URL https://<domain>/track/{{1}}
+    buttons.push({
+      type: 'button',
+      sub_type: 'url',
+      index: '0',
+      parameters: [{ type: 'text', text: this.sanitizeMetaParam(ctx.publicToken, 'order') }],
+    });
+
+    if (
+      event === 'ORDER_DELIVERED' &&
+      includeFeedbackButton &&
+      ctx.isProFeedbackActive &&
+      ctx.feedbackToken
+    ) {
+      // Index 1 URL suffix matches Meta template dynamic URL https://<domain>/feedback/{{1}}
+      buttons.push({
+        type: 'button',
+        sub_type: 'url',
+        index: '1',
+        parameters: [{ type: 'text', text: this.sanitizeMetaParam(ctx.feedbackToken, 'rate') }],
+      });
+    }
+    return buttons;
+  }
+
   private buildTemplateParams(
     ctx: OrderNotificationContext,
     event: OrderWaEvent,
     paramCount: number,
   ): string[] {
+    if (this.isAmazonTemplateStyle()) {
+      if (event === 'ORDER_CREATED') {
+        const orderedAmazon9 = [
+          ctx.businessName,
+          ctx.customerName,
+          ctx.orderNumber,
+          String(ctx.totalPieces),
+          this.formatPlainAmount(ctx.totalAmount),
+          this.formatPlainAmount(ctx.advancePaid),
+          this.formatPlainAmount(ctx.balanceDue),
+          ctx.expectedDeliveryStr,
+          ctx.isExpress ? 'Express Priority' : 'Standard',
+          ctx.businessName,
+        ];
+        return orderedAmazon9.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      }
+
+      if (event === 'ORDER_READY') {
+        const orderedAmazon4 = [
+          ctx.customerName,
+          ctx.orderNumber,
+          ctx.businessName,
+          this.formatPlainAmount(ctx.balanceDue),
+        ];
+        return orderedAmazon4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      }
+
+      const paymentDisplay = ctx.isFullyPaid
+        ? `PAID (${ctx.totalFormatted}${ctx.paymentModeLabel ? ` via ${ctx.paymentModeLabel}` : ''})`
+        : `${ctx.paymentStatusLabel} (Due: ${ctx.balanceFormatted})`;
+      const orderedAmazon5 = [
+        ctx.businessName,
+        ctx.customerName,
+        ctx.orderNumber,
+        ctx.deliveredDateStr,
+        paymentDisplay,
+      ];
+      return orderedAmazon5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    }
+
     if (event === 'ORDER_CREATED') {
       const plainTotal = this.formatPlainAmount(ctx.totalAmount);
       const deliveryValue = `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`;
@@ -421,7 +559,7 @@ export class WhatsAppWorker implements OnModuleInit {
       return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
-    // ORDER_DELIVERED
+    // ORDER_DELIVERED (legacy 4-param approved template)
     const ordered4 = [
       ctx.customerName,
       ctx.orderNumber,
@@ -438,22 +576,32 @@ export class WhatsAppWorker implements OnModuleInit {
     templateName: string;
     languageCode: string;
     bodyParams: string[];
+    buttonComponents?: Array<Record<string, any>>;
   }): Promise<{ ok: boolean; status: number; data: any }> {
     const templatePayload: Record<string, any> = {
       name: params.templateName,
       language: { code: params.languageCode },
     };
 
+    const components: Array<Record<string, any>> = [];
     if (params.templateName !== 'hello_world' && params.bodyParams.length > 0) {
-      templatePayload.components = [
-        {
-          type: 'body',
-          parameters: params.bodyParams.map((text) => ({
-            type: 'text',
-            text: this.sanitizeMetaParam(text),
-          })),
-        },
-      ];
+      components.push({
+        type: 'body',
+        parameters: params.bodyParams.map((text) => ({
+          type: 'text',
+          text: this.sanitizeMetaParam(text),
+        })),
+      });
+    }
+    if (
+      params.templateName !== 'hello_world' &&
+      Array.isArray(params.buttonComponents) &&
+      params.buttonComponents.length > 0
+    ) {
+      components.push(...params.buttonComponents);
+    }
+    if (components.length > 0) {
+      templatePayload.components = components;
     }
 
     const controller = new AbortController();
@@ -521,8 +669,15 @@ export class WhatsAppWorker implements OnModuleInit {
     tenantId: string,
     orderId: string,
     event: OrderWaEvent,
-    prefetched?: { tenant?: any; order?: any },
+    prefetchedOrOptions?: {
+      tenant?: any;
+      order?: any;
+      prefetched?: { tenant?: any; order?: any };
+      allowDuplicate?: boolean;
+    },
   ): Promise<SendOrderNotificationResult> {
+    const allowDuplicate = Boolean(prefetchedOrOptions?.allowDuplicate);
+    const prefetched = prefetchedOrOptions?.prefetched ?? prefetchedOrOptions;
     const preTenant = prefetched?.tenant;
     const preOrder =
       prefetched?.order && prefetched.order.customer && Array.isArray(prefetched.order.items)
@@ -628,23 +783,65 @@ export class WhatsAppWorker implements OnModuleInit {
       process.env.META_WA_TEMPLATE_ORDER_READY?.trim() || 'vastradesk_order_ready';
     const deliveredTemplate =
       process.env.META_WA_TEMPLATE_ORDER_DELIVERED?.trim() || 'vastradesk_order_delivered';
+    const deliveredProTemplate =
+      process.env.META_WA_TEMPLATE_ORDER_DELIVERED_PRO?.trim() || '';
+    const useDeliveredProTemplate =
+      event === 'ORDER_DELIVERED' &&
+      ctx.isProFeedbackActive &&
+      Boolean(ctx.feedbackToken) &&
+      Boolean(deliveredProTemplate);
 
     let templateName =
       event === 'ORDER_CREATED'
         ? createdTemplate
         : event === 'ORDER_READY'
           ? readyTemplate
-          : deliveredTemplate;
+          : useDeliveredProTemplate
+            ? deliveredProTemplate
+            : deliveredTemplate;
     let languageCode = process.env.META_TEMPLATE_LANG?.trim() || 'en_US';
     let bodyParams: string[] = [];
+    let buttonComponents: Array<Record<string, any>> = [];
+
+    if (!allowDuplicate) {
+      const existingSent = await this.prisma.whatsAppLog.findFirst({
+        where: {
+          tenantId,
+          orderId: order.id,
+          templateName:
+            event === 'ORDER_DELIVERED'
+              ? { in: [deliveredTemplate, deliveredProTemplate].filter(Boolean) }
+              : templateName,
+          status: { in: ['SENT', 'DELIVERED', 'READ'] },
+        },
+        select: { id: true },
+      });
+      if (existingSent) {
+        this.logger.log(
+          `Skipping duplicate WhatsApp [${event}] for ${order.orderNumber} (already sent)`,
+        );
+        return { sent: false, status: 'SKIPPED_DUPLICATE', formattedMessage };
+      }
+    }
 
     if (useHelloWorld) {
       templateName = 'hello_world';
       languageCode = 'en_US';
     } else {
-      const defaultParamCount = event === 'ORDER_CREATED' ? 6 : 4;
+      const isAmazon = this.isAmazonTemplateStyle();
+      const defaultParamCount =
+        event === 'ORDER_CREATED'
+          ? isAmazon
+            ? 9
+            : 6
+          : event === 'ORDER_READY'
+            ? 4
+            : isAmazon
+              ? 5
+              : 4;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
+      buttonComponents = this.buildButtonComponents(ctx, event, useDeliveredProTemplate);
     }
 
     const mockMode =
@@ -698,6 +895,7 @@ export class WhatsAppWorker implements OnModuleInit {
             templateName,
             languageCode,
             bodyParams,
+            buttonComponents,
           });
         }
       } else {
@@ -708,6 +906,7 @@ export class WhatsAppWorker implements OnModuleInit {
           templateName,
           languageCode,
           bodyParams,
+          buttonComponents,
         });
       }
     } catch (networkErr: any) {
@@ -746,6 +945,7 @@ export class WhatsAppWorker implements OnModuleInit {
             templateName,
             languageCode,
             bodyParams: retryParams,
+            buttonComponents,
           });
           metaErrorCode = Number(result.data?.error?.code || 0);
         } catch (retryErr: any) {

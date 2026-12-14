@@ -99,6 +99,7 @@ model Tenant {
   whatsappLogs         WhatsAppLog[]
   subscriptionPayments SubscriptionPayment[]
   mediaAssets          MediaAsset[]
+  customerFeedbacks    CustomerFeedback[]
 }
 
 model SubscriptionPayment {
@@ -297,6 +298,7 @@ model Order {
   customerId         String
   orderNumber        String
   publicToken        String        @unique
+  feedbackToken      String?       @unique
   idempotencyKey     String?       @unique
   status             OrderStatus   @default(RECEIVED)
   rackLocation       String?
@@ -317,6 +319,7 @@ model Order {
   customer     Customer      @relation(fields: [customerId], references: [id])
   items        OrderItem[]
   whatsappLogs WhatsAppLog[]
+  feedback     CustomerFeedback?
 
   @@unique([tenantId, orderNumber])
   @@index([tenantId, status])
@@ -402,4 +405,27 @@ model SiteVisit {
   @@index([deviceType, startedAt])
   @@index([fullScrolled, startedAt])
   @@index([path, startedAt])
+}
+
+model CustomerFeedback {
+  id                   String   @id @default(uuid())
+  tenantId             String
+  orderId              String   @unique
+  customerId           String?
+  customerName         String
+  overallRating        Int
+  serviceQuality       Int
+  deliveryExperience   Int
+  staffBehaviour       Int
+  cleanlinessFinishing Int
+  comments             String?
+  feedbackToken        String   @unique
+  submittedAt          DateTime @default(now())
+  createdAt            DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, submittedAt])
+  @@index([tenantId, overallRating])
 }

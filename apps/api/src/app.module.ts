@@ -22,6 +22,7 @@ import { PublicController } from './modules/public/public.controller';
 import { WhatsAppWorker } from './modules/notifications/whatsapp.worker';
 import { WhatsappController } from './modules/notifications/whatsapp.controller';
 import { BillingModule } from './modules/billing/billing.module';
+import { FeedbackModule } from './modules/feedback/feedback.module';
 
 const ACTIVATION_ALLOWED_PATHS = new Set([
   '/auth/activate-account',
@@ -71,7 +72,7 @@ export class ActivationScopeGuard implements CanActivate {
 }
 
 @Module({
-  imports: [JwtModule.register({ global: true }), BillingModule],
+  imports: [JwtModule.register({ global: true }), BillingModule, FeedbackModule],
   controllers: [
     AuthController,
     AdminController,

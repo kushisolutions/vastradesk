@@ -101,6 +101,7 @@ export class WhatsappController {
       claims.tenantId,
       order.id,
       event,
+      { allowDuplicate: true },
     );
     return {
       queued: result.sent,

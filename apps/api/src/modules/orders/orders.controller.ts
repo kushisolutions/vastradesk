@@ -15,13 +15,14 @@ import {
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
 import { WhatsAppWorker, OrderWaEvent } from '../notifications/whatsapp.worker';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { R2StorageService } from '../../common/storage/r2.service';
+import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
 
 function toIstDateKey(value: Date | string): string {
   const d = value instanceof Date ? value : new Date(value);
@@ -56,6 +57,7 @@ const ORDER_LIST_SELECT = {
   customerId: true,
   orderNumber: true,
   publicToken: true,
+  feedbackToken: true,
   status: true,
   rackLocation: true,
   expressDelivery: true,
@@ -167,10 +169,15 @@ export class OrdersController {
     tenantId: string,
     orderId: string,
     event: OrderWaEvent,
-    prefetched?: { tenant?: any; order?: any },
+    prefetchedOrOptions?: {
+      tenant?: any;
+      order?: any;
+      prefetched?: { tenant?: any; order?: any };
+      allowDuplicate?: boolean;
+    },
   ): Promise<void> {
     if (this.whatsAppWorker) {
-      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event, prefetched);
+      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event, prefetchedOrOptions);
       return;
     }
     if (this.eventBus && typeof this.eventBus.publish === 'function') {
@@ -882,7 +889,7 @@ export class OrdersController {
 
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId: claims.tenantId },
-      select: { id: true, totalAmount: true, paidAmount: true },
+      select: { id: true, totalAmount: true, paidAmount: true, feedbackToken: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
 
@@ -893,6 +900,11 @@ export class OrdersController {
     const nextPaymentStatus =
       nextPaid >= total ? 'PAID' : nextPaid > 0 ? 'PARTIAL' : 'UNPAID';
     const shouldDeliver = body.deliverNow !== false;
+    const isProActive = hasActiveProSubscription(tenant);
+    const nextFeedbackToken =
+      shouldDeliver && isProActive && !existing.feedbackToken
+        ? randomBytes(24).toString('hex')
+        : undefined;
 
     const updated = await this.prisma.order.update({
       where: { id: existing.id },
@@ -904,6 +916,7 @@ export class OrdersController {
           ? {
               status: 'DELIVERED',
               deliveredAt: new Date(),
+              ...(nextFeedbackToken ? { feedbackToken: nextFeedbackToken } : {}),
             }
           : {}),
       } as any,
@@ -966,7 +979,7 @@ export class OrdersController {
           ? 'ORDER_READY'
           : 'ORDER_CREATED';
 
-    await this.dispatchOrderWhatsApp(claims.tenantId, order.id, event);
+    await this.dispatchOrderWhatsApp(claims.tenantId, order.id, event, { allowDuplicate: true });
 
     return {
       queued: true,
