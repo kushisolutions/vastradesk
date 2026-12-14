@@ -36,15 +36,23 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
   const method = String(fetchOptions.method || 'GET').toUpperCase();
 
+  if (bypassCache && method === 'GET') {
+    getResponseCache.delete(url);
+  }
+
   // Deduplicate simultaneous identical GET requests (e.g., React StrictMode double-mounts)
-  const cacheEligible = method === 'GET' && !fetchOptions.signal && !bypassCache && isCacheableReadPath(path);
+  const cacheEligible =
+    method === 'GET' &&
+    !fetchOptions.signal &&
+    !bypassCache &&
+    isCacheableReadPath(path);
   if (cacheEligible) {
     const cached = getResponseCache.get(url);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
     }
   }
-  if (method === 'GET' && !fetchOptions.signal) {
+  if (method === 'GET' && !fetchOptions.signal && !bypassCache) {
     const existing = inFlightGetRequests.get(url);
     if (existing) {
       return existing;
@@ -102,9 +110,13 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
 
   if (method === 'GET' && !fetchOptions.signal) {
     const promise = execute().finally(() => {
-      inFlightGetRequests.delete(url);
+      if (inFlightGetRequests.get(url) === promise) {
+        inFlightGetRequests.delete(url);
+      }
     });
-    inFlightGetRequests.set(url, promise);
+    if (!bypassCache) {
+      inFlightGetRequests.set(url, promise);
+    }
     return promise;
   }
 

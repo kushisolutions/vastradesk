@@ -512,7 +512,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const openQuotaModal = (owner: any) => {
     const summary = getStorePlanSummary(owner);
     setQuotaTargetOwner(owner);
-    setQuotaInput(String(summary.waQuota));
+    setQuotaInput(String(owner.waQuotaMonthly ?? summary.waQuota));
   };
 
   const handleConfirmUpdateQuota = async (e: React.FormEvent) => {
@@ -535,7 +535,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       });
       toast.success(
         'WhatsApp Quota Updated',
-        `${owner.storeName} quota set to ${nextQuota.toLocaleString('en-IN')} messages/month.`,
+        `${owner.storeName} monthly quota set to ${nextQuota.toLocaleString('en-IN')} messages/month.`,
       );
       setQuotaTargetOwner(null);
       await loadOwners();
@@ -1100,14 +1100,24 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
                     const needsActivation = Boolean(owner.mustChangePassword);
 
+                    const monthlyQuota = Math.max(
+                      0,
+                      Number(owner.waQuotaMonthly ?? plan.waQuota ?? 0),
+                    );
+                    const addonRemaining = Math.max(
+                      0,
+                      Number(owner.waAddonRemaining ?? owner.tenant?.waAddonRemaining ?? 0),
+                    );
                     const waUsed = Math.max(
                       0,
-                      Number(owner.whatsappSentCount ?? owner.waUsedCurrent ?? 0),
+                      Number(owner.waUsedCurrent ?? owner.whatsappSentCount ?? 0),
                     );
-                    const waQuota = Math.max(0, plan.waQuota);
-                    const waRemaining = Math.max(0, waQuota - waUsed);
+                    const totalQuota = monthlyQuota + addonRemaining;
+                    const waRemaining = Math.max(0, totalQuota - waUsed);
                     const waUsagePct =
-                      waQuota > 0 ? Math.min(100, Math.round((waUsed / waQuota) * 100)) : 0;
+                      totalQuota > 0
+                        ? Math.min(100, Math.round((waUsed / totalQuota) * 100))
+                        : 0;
 
                     return (
                       <div
@@ -1233,17 +1243,27 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                                   <span>WhatsApp Quota Used</span>
                                 </span>
                                 <span className="font-extrabold text-emerald-800 dark:text-emerald-300">
-                                  {waUsed.toLocaleString('en-IN')} / {waQuota.toLocaleString('en-IN')}{' '}
+                                  {waUsed.toLocaleString('en-IN')} / {totalQuota.toLocaleString('en-IN')}{' '}
                                   <span className="text-[11px] font-semibold text-emerald-700/80 dark:text-emerald-400">
                                     ({waRemaining.toLocaleString('en-IN')} left)
                                   </span>
                                 </span>
                               </div>
+                              {addonRemaining > 0 && (
+                                <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                  {monthlyQuota.toLocaleString('en-IN')} monthly +{' '}
+                                  {addonRemaining.toLocaleString('en-IN')} add-on
+                                </p>
+                              )}
                               <div className="h-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
                                 <div
                                   style={{ width: `${waUsagePct}%` }}
                                   className={`h-full rounded-full transition-all ${
-                                    waUsagePct >= 90 ? 'bg-amber-500' : 'bg-emerald-600'
+                                    waRemaining === 0
+                                      ? 'bg-rose-600'
+                                      : waUsagePct >= 90
+                                        ? 'bg-amber-500'
+                                        : 'bg-emerald-600'
                                   }`}
                                 />
                               </div>

@@ -202,6 +202,7 @@ export class AuthController {
               planTier: true,
               waQuotaMonthly: true,
               waUsedCurrent: true,
+              waAddonRemaining: true,
               status: true,
             },
           },
@@ -240,6 +241,7 @@ export class AuthController {
               planTier: true,
               waQuotaMonthly: true,
               waUsedCurrent: true,
+              waAddonRemaining: true,
               status: true,
             },
           },
@@ -401,6 +403,12 @@ export class AuthController {
             ? tenant.status
             : 'ACTIVE');
 
+    const waQuotaMonthly = Number(tenant.waQuotaMonthly ?? (tier === 'TRIAL' ? 150 : 800));
+    const waUsedCurrent = Math.max(0, Number(tenant.waUsedCurrent ?? 0));
+    const waAddonRemaining = Math.max(0, Number(tenant.waAddonRemaining ?? 0));
+    const totalQuota = waQuotaMonthly + waAddonRemaining;
+    const remainingQuota = Math.max(0, totalQuota - waUsedCurrent);
+
     return {
       id: tenant.id,
       name: tenant.name,
@@ -423,8 +431,11 @@ export class AuthController {
       currentPeriodEnd: tenant.currentPeriodEnd || null,
       maxStaffCount:
         tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
-      waQuotaMonthly: tenant.waQuotaMonthly ?? (tier === 'TRIAL' ? 150 : 800),
-      waUsedCurrent: tenant.waUsedCurrent ?? 0,
+      waQuotaMonthly,
+      waUsedCurrent,
+      waAddonRemaining,
+      totalQuota,
+      remainingQuota,
       isFeedbackEnabled: hasActiveProSubscription(tenant),
     };
   }

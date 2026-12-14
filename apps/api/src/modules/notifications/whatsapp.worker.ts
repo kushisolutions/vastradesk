@@ -3,6 +3,10 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
+import {
+  consumeWhatsAppQuota,
+  WhatsAppQuotaSnapshot,
+} from '../../common/billing/wa-quota.helper';
 
 export type OrderWaEvent = 'ORDER_CREATED' | 'ORDER_READY' | 'ORDER_DELIVERED';
 
@@ -14,6 +18,8 @@ export interface OrderWaEventPayload {
 export interface SendOrderNotificationResult {
   sent: boolean;
   status: string;
+  quotaExceeded?: boolean;
+  quota?: WhatsAppQuotaSnapshot;
   providerMessageId?: string | null;
   errorMessage?: string | null;
   formattedMessage?: string;
@@ -360,9 +366,6 @@ export class WhatsAppWorker implements OnModuleInit {
     return true;
   }
 
-  /**
-   * Template 1: ORDER RECEIVED (Amazon-style professional customer notification)
-   */
   composeOrderReceivedMessage(ctx: OrderNotificationContext): string {
     const serviceTypeLabel = ctx.isExpress ? 'Express Priority' : 'Standard';
     const lines = [
@@ -388,9 +391,6 @@ export class WhatsAppWorker implements OnModuleInit {
     return lines.join('\n');
   }
 
-  /**
-   * Template 2: ORDER READY FOR PICKUP (Amazon-style professional notification)
-   */
   composeReadyForPickupMessage(ctx: OrderNotificationContext): string {
     const lines = [
       `✅ *YOUR LAUNDRY ORDER IS READY!*`,
@@ -412,9 +412,6 @@ export class WhatsAppWorker implements OnModuleInit {
     return lines.join('\n');
   }
 
-  /**
-   * Template 3: ORDER DELIVERED (Amazon-style professional notification + Pro-only feedback link)
-   */
   composeOrderDeliveredMessage(ctx: OrderNotificationContext): string {
     const paymentDisplay = ctx.isFullyPaid
       ? `PAID (${ctx.totalFormatted}${ctx.paymentModeLabel ? ` via ${ctx.paymentModeLabel}` : ''})`
@@ -465,7 +462,6 @@ export class WhatsAppWorker implements OnModuleInit {
   ): Array<Record<string, any>> {
     if (!this.areTemplateButtonsEnabled() || !ctx.publicToken) return [];
     const buttons: Array<Record<string, any>> = [];
-    // Index 0 URL suffix matches Meta template dynamic URL https://<domain>/track/{{1}}
     buttons.push({
       type: 'button',
       sub_type: 'url',
@@ -479,7 +475,6 @@ export class WhatsAppWorker implements OnModuleInit {
       ctx.isProFeedbackActive &&
       ctx.feedbackToken
     ) {
-      // Index 1 URL suffix matches Meta template dynamic URL https://<domain>/feedback/{{1}}
       buttons.push({
         type: 'button',
         sub_type: 'url',
@@ -559,7 +554,6 @@ export class WhatsAppWorker implements OnModuleInit {
       return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
-    // ORDER_DELIVERED (legacy 4-param approved template)
     const ordered4 = [
       ctx.customerName,
       ctx.orderNumber,
@@ -607,24 +601,24 @@ export class WhatsAppWorker implements OnModuleInit {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
-    const response = await fetch(params.endpoint, {
-      signal: controller.signal,
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: params.toPhone,
-        type: 'template',
-        template: templatePayload,
-      }),
-    });
+      const response = await fetch(params.endpoint, {
+        signal: controller.signal,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: params.toPhone,
+          type: 'template',
+          template: templatePayload,
+        }),
+      });
 
-    const data = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, data };
+      const data = await response.json().catch(() => ({}));
+      return { ok: response.ok, status: response.status, data };
     } finally {
       clearTimeout(timer);
     }
@@ -639,27 +633,27 @@ export class WhatsAppWorker implements OnModuleInit {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
-    const response = await fetch(params.endpoint, {
-      signal: controller.signal,
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: params.toPhone,
-        type: 'text',
-        text: {
-          preview_url: true,
-          body: params.body,
+      const response = await fetch(params.endpoint, {
+        signal: controller.signal,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          'Content-Type': 'application/json',
         },
-      }),
-    });
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: params.toPhone,
+          type: 'text',
+          text: {
+            preview_url: true,
+            body: params.body,
+          },
+        }),
+      });
 
-    const data = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, data };
+      const data = await response.json().catch(() => ({}));
+      return { ok: response.ok, status: response.status, data };
     } finally {
       clearTimeout(timer);
     }
@@ -684,7 +678,9 @@ export class WhatsAppWorker implements OnModuleInit {
         ? prefetched.order
         : null;
     const [tenant, order] = await Promise.all([
-      preTenant ? Promise.resolve(preTenant) : this.prisma.tenant.findUnique({ where: { id: tenantId } }),
+      preTenant
+        ? Promise.resolve(preTenant)
+        : this.prisma.tenant.findUnique({ where: { id: tenantId } }),
       preOrder
         ? Promise.resolve(preOrder)
         : this.prisma.order.findUnique({
@@ -730,53 +726,6 @@ export class WhatsAppWorker implements OnModuleInit {
       return { sent: false, status: 'SKIPPED_INVALID_PHONE', formattedMessage };
     }
 
-    // 1. Check store's monthly WhatsApp quota (cached 60s in memory for instant dispatch)
-    const monthStart = new Date();
-    monthStart.setDate(1);
-    monthStart.setHours(0, 0, 0, 0);
-    const monthKey = `${monthStart.getFullYear()}-${monthStart.getMonth() + 1}`;
-    const quotaCacheKey = `wa:quota:${tenantId}:${monthKey}`;
-
-    const sentThisMonth = await runtimeCache.getOrLoad(quotaCacheKey, 60_000, async () =>
-      this.prisma.whatsAppLog.count({
-        where: {
-          tenantId,
-          status: { in: ['SENT', 'DELIVERED', 'READ'] },
-          createdAt: { gte: monthStart },
-        },
-      }),
-    );
-
-    const quotaLimit = Number((tenant as any).waQuotaMonthly ?? 150);
-    if (sentThisMonth >= quotaLimit) {
-      this.logger.warn(
-        `Store ${tenant.storeCode} reached monthly WhatsApp quota (${quotaLimit})`,
-      );
-      await this.prisma.whatsAppLog.create({
-        data: {
-          tenantId,
-          orderId: order.id,
-          customerPhone: toPhone,
-          templateName: event.toLowerCase(),
-          status: 'SKIPPED_QUOTA',
-          errorMessage: `Monthly quota (${quotaLimit}) reached`,
-        } as any,
-      });
-      return {
-        sent: false,
-        status: 'SKIPPED_QUOTA',
-        errorMessage: `Monthly quota (${quotaLimit}) reached`,
-        formattedMessage,
-      };
-    }
-
-    // 2. Determine template & parameter configuration (aligned with Meta templates: 6 / 5 / 5 params)
-    const useHelloWorld =
-      String(process.env.META_USE_HELLO_WORLD_TEMPLATE || '').trim().toLowerCase() === 'true';
-    const allowHelloWorldFallback =
-      String(process.env.META_WA_FALLBACK_HELLO_WORLD || 'false').trim().toLowerCase() === 'true';
-    const sendMode = String(process.env.META_WA_SEND_MODE || 'template').trim().toLowerCase();
-
     const createdTemplate =
       process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_confirmed';
     const readyTemplate =
@@ -800,8 +749,6 @@ export class WhatsAppWorker implements OnModuleInit {
             ? deliveredProTemplate
             : deliveredTemplate;
     let languageCode = process.env.META_TEMPLATE_LANG?.trim() || 'en_US';
-    let bodyParams: string[] = [];
-    let buttonComponents: Array<Record<string, any>> = [];
 
     if (!allowDuplicate) {
       const existingSent = await this.prisma.whatsAppLog.findFirst({
@@ -823,6 +770,45 @@ export class WhatsAppWorker implements OnModuleInit {
         return { sent: false, status: 'SKIPPED_DUPLICATE', formattedMessage };
       }
     }
+
+    const quotaResult = await consumeWhatsAppQuota(this.prisma, tenantId, 1);
+    if (!quotaResult.allowed) {
+      const exhaustedMsg =
+        quotaResult.message ||
+        'WhatsApp quota exhausted. Purchase a WhatsApp Quota Add-On pack to send customer alerts.';
+      this.logger.warn(
+        `Store ${tenant.storeCode} has 0 WhatsApp quota left; blocking ${event} alert for ${order.orderNumber}`,
+      );
+      await this.prisma.whatsAppLog.create({
+        data: {
+          tenantId,
+          orderId: order.id,
+          customerPhone: toPhone,
+          templateName,
+          status: 'SKIPPED_QUOTA',
+          errorMessage: exhaustedMsg,
+        } as any,
+      });
+      return {
+        sent: false,
+        status: 'SKIPPED_QUOTA',
+        quotaExceeded: true,
+        quota: quotaResult.quota,
+        errorMessage: exhaustedMsg,
+        formattedMessage,
+      };
+    }
+
+    runtimeCache.invalidateTenant(tenantId);
+
+    const useHelloWorld =
+      String(process.env.META_USE_HELLO_WORLD_TEMPLATE || '').trim().toLowerCase() === 'true';
+    const allowHelloWorldFallback =
+      String(process.env.META_WA_FALLBACK_HELLO_WORLD || 'false').trim().toLowerCase() === 'true';
+    const sendMode = String(process.env.META_WA_SEND_MODE || 'template').trim().toLowerCase();
+
+    let bodyParams: string[] = [];
+    let buttonComponents: Array<Record<string, any>> = [];
 
     if (useHelloWorld) {
       templateName = 'hello_world';
@@ -864,10 +850,14 @@ export class WhatsAppWorker implements OnModuleInit {
           status: reasonStatus,
         } as any,
       });
-      return { sent: false, status: reasonStatus, formattedMessage };
+      return {
+        sent: false,
+        status: reasonStatus,
+        quota: quotaResult.quota,
+        formattedMessage,
+      };
     }
 
-    // 3. Call Meta WhatsApp Cloud API
     const endpoint = `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`;
 
     let result: { ok: boolean; status: number; data: any };
@@ -922,7 +912,13 @@ export class WhatsAppWorker implements OnModuleInit {
           errorMessage: errMsg,
         } as any,
       });
-      return { sent: false, status: 'FAILED', errorMessage: errMsg, formattedMessage };
+      return {
+        sent: false,
+        status: 'FAILED',
+        quota: quotaResult.quota,
+        errorMessage: errMsg,
+        formattedMessage,
+      };
     }
 
     let metaErrorCode = Number(result.data?.error?.code || 0);
@@ -995,34 +991,37 @@ export class WhatsAppWorker implements OnModuleInit {
           errorMessage: errMsg,
         } as any,
       });
-      return { sent: false, status: 'FAILED', errorMessage: errMsg, formattedMessage };
+      return {
+        sent: false,
+        status: 'FAILED',
+        quota: quotaResult.quota,
+        errorMessage: errMsg,
+        formattedMessage,
+      };
     }
 
     const providerMessageId = result.data?.messages?.[0]?.id || null;
-    runtimeCache.set(quotaCacheKey, sentThisMonth + 1, 60_000);
-    await Promise.all([
-      this.prisma.whatsAppLog.create({
-        data: {
-          tenantId,
-          orderId: order.id,
-          customerPhone: toPhone,
-          templateName,
-          status: 'SENT',
-          providerMessageId,
-        } as any,
-      }),
-      this.prisma.tenant
-        .update({
-          where: { id: tenantId },
-          data: { waUsedCurrent: { increment: 1 } } as any,
-        })
-        .catch(() => null),
-    ]);
+    await this.prisma.whatsAppLog.create({
+      data: {
+        tenantId,
+        orderId: order.id,
+        customerPhone: toPhone,
+        templateName,
+        status: 'SENT',
+        providerMessageId,
+      } as any,
+    });
 
     this.logger.log(
       `WhatsApp [${templateName}] sent to ${toPhone} for ${order.orderNumber} (wamid: ${providerMessageId})`,
     );
-    return { sent: true, status: 'SENT', providerMessageId, formattedMessage };
+    return {
+      sent: true,
+      status: 'SENT',
+      quota: quotaResult.quota,
+      providerMessageId,
+      formattedMessage,
+    };
   }
 
   async handleWebhookStatusUpdate(payload: any): Promise<void> {

@@ -92,6 +92,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const currentTier = planSummary.tier;
   const planVisual = planSummary.visual;
 
+  const monthlyQuota = Math.max(0, Number(tenant?.waQuotaMonthly ?? planSummary.waQuota ?? 0));
+  const waUsed = Math.max(0, Number(tenant?.waUsedCurrent ?? 0));
+  const waAddonRemaining = Math.max(0, Number(tenant?.waAddonRemaining ?? 0));
+  const totalQuota = monthlyQuota + waAddonRemaining;
+  const remainingQuota = Math.max(0, totalQuota - waUsed);
+
   const maxStaffCount = planSummary.maxStaff;
   const activeStaffCount = staffList.filter((m) => m.isActive !== false).length;
   const staffCapReached =
@@ -201,15 +207,27 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           }),
         }).catch(() => null);
 
-        updatedTenant = {
+        const merged = {
           ...tenant,
           ...(updatedTenant || {}),
           ...(storeRes?.tenant || storeRes || {}),
+        };
+
+        updatedTenant = {
+          ...merged,
           name: storeName.trim() || tenant?.name,
           upiId: upiId.trim(),
           address: storeAddress.trim(),
           expressFee: Math.max(0, Number(expressFee) || 0),
           gstEnabled,
+          waQuotaMonthly:
+            merged.waQuotaMonthly !== undefined ? Number(merged.waQuotaMonthly) : monthlyQuota,
+          waUsedCurrent:
+            merged.waUsedCurrent !== undefined ? Number(merged.waUsedCurrent) : waUsed,
+          waAddonRemaining:
+            merged.waAddonRemaining !== undefined
+              ? Number(merged.waAddonRemaining)
+              : waAddonRemaining,
         };
       }
 
@@ -478,6 +496,22 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       className="w-4 h-4 accent-[#4F46E5] rounded"
                     />
                   </label>
+                  <div className="sm:col-span-2 rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                    <span className="font-semibold text-slate-700">WhatsApp Quota</span>
+                    <span className="font-extrabold text-slate-900">
+                      {waUsed.toLocaleString('en-IN')} / {totalQuota.toLocaleString('en-IN')}{' '}
+                      <span className="text-emerald-700">
+                        ({remainingQuota.toLocaleString('en-IN')} left)
+                      </span>
+                      {waAddonRemaining > 0 && (
+                        <span className="text-indigo-700 font-semibold">
+                          {' '}
+                          · {monthlyQuota.toLocaleString('en-IN')}/mo +{' '}
+                          {waAddonRemaining.toLocaleString('en-IN')} add-on
+                        </span>
+                      )}
+                    </span>
+                  </div>
                 </div>
               )}
             </form>

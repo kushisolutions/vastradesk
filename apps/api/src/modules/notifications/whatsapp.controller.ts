@@ -106,6 +106,8 @@ export class WhatsappController {
     return {
       queued: result.sent,
       status: result.status,
+      quotaExceeded: Boolean(result.quotaExceeded),
+      quota: result.quota || null,
       errorMessage: result.errorMessage || null,
       event,
       orderNumber: order.orderNumber,
