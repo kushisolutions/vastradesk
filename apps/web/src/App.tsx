@@ -30,6 +30,12 @@ const ReportsPage = lazy(() =>
 const PublicTrackPage = lazy(() =>
   import('./pages/PublicTrackPage').then((m) => ({ default: m.PublicTrackPage })),
 );
+const PublicFeedbackPage = lazy(() =>
+  import('./pages/PublicFeedbackPage').then((m) => ({ default: m.PublicFeedbackPage })),
+);
+const CustomerFeedbackPage = lazy(() =>
+  import('./pages/CustomerFeedbackPage').then((m) => ({ default: m.CustomerFeedbackPage })),
+);
 const PublicCustomerOrderPage = lazy(() =>
   import('./pages/PublicCustomerOrderPage').then((m) => ({ default: m.PublicCustomerOrderPage })),
 );
@@ -68,6 +74,7 @@ interface TenantSettings {
   maxStaffCount?: number;
   waQuotaMonthly?: number;
   waUsedCurrent?: number;
+  isFeedbackEnabled?: boolean;
 }
 
 const DEFAULT_TENANT: TenantSettings = {
@@ -119,11 +126,25 @@ function isSubscriptionExpired(tenantSettings: TenantSettings): boolean {
   return false;
 }
 
+function isProFeedbackSubscriptionActive(tenantSettings: TenantSettings): boolean {
+  const tier = String(tenantSettings.planTier || '').toUpperCase();
+  const subStatus = String(tenantSettings.subscriptionStatus || '').toUpperCase();
+  if (tier !== 'PRO' || subStatus !== 'ACTIVE') return false;
+  if (tenantSettings.currentPeriodEnd) {
+    const periodEndMs = new Date(tenantSettings.currentPeriodEnd).getTime();
+    if (!Number.isNaN(periodEndMs) && Date.now() > periodEndMs) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function pathToPortalRoute(pathname: string, canAccessOwnerRoutes = true): PortalRoute {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
   if (clean === '/orders') return 'orders';
   if (clean === '/pricing') return canAccessOwnerRoutes ? 'pricing' : 'pos';
   if (clean === '/reports') return canAccessOwnerRoutes ? 'reports' : 'pos';
+  if (clean === '/feedback') return canAccessOwnerRoutes ? 'feedback' : 'pos';
   return 'pos';
 }
 
@@ -131,6 +152,7 @@ function portalRouteToPath(route: PortalRoute): string {
   if (route === 'orders') return '/orders';
   if (route === 'pricing') return '/pricing';
   if (route === 'reports') return '/reports';
+  if (route === 'feedback') return '/feedback';
   return '/';
 }
 
@@ -157,6 +179,10 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   useVisitorAnalytics(analyticsTrackedPath, currentUser?.role || 'GUEST', gpsFix);
 
   const isStoreOwner = isOwnerOrAdminRole(currentUser?.role);
+  const isProFeedbackActive = useMemo(
+    () => isProFeedbackSubscriptionActive(tenant),
+    [tenant],
+  );
   const subscriptionLocked = useMemo(
     () => (Boolean(currentUser) ? isSubscriptionExpired(tenant) : false),
     [currentUser, tenant],
@@ -178,7 +204,10 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       const normalizedPath = rawPathname || '/';
       const resolvedRoute = pathToPortalRoute(normalizedPath, allowOwnerRoutes);
       const effectivePath =
-        (normalizedPath === '/pricing' || normalizedPath === '/reports') && !allowOwnerRoutes
+        (normalizedPath === '/pricing' ||
+          normalizedPath === '/reports' ||
+          normalizedPath === '/feedback') &&
+        !allowOwnerRoutes
           ? portalRouteToPath(resolvedRoute)
           : normalizedPath;
       const queryString = rawSearch ? `?${rawSearch}` : '';
@@ -378,6 +407,22 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
           }
         >
           <PublicTrackPage onNavigate={navigatePath} />
+        </Suspense>
+      </>
+    );
+  }
+  if (pathname.startsWith('/feedback/') && pathname.length > '/feedback/'.length) {
+    return (
+      <>
+        <ToastContainer />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
+            </div>
+          }
+        >
+          <PublicFeedbackPage onNavigate={navigatePath} />
         </Suspense>
       </>
     );
@@ -597,6 +642,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         isOnline={true}
         userName={currentUser.name}
         isStoreOwner={isStoreOwner}
+        canAccessFeedback={isProFeedbackActive}
       />
 
       <main className="pb-20 lg:pb-0">
@@ -634,6 +680,18 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             <ReportsPage
               tenant={tenant}
               onJumpToOrders={(filter) => navigatePortalRoute('orders', filter)}
+            />
+          )}
+
+          {activeRoute === 'feedback' && isStoreOwner && (
+            <CustomerFeedbackPage
+              tenant={tenant}
+              isProActive={isProFeedbackActive}
+              onOpenBilling={() => {
+                setSettingsSection('billing');
+                setSettingsModalOpen(true);
+              }}
+              onNavigate={navigatePath}
             />
           )}
         </Suspense>

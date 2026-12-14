@@ -13,6 +13,8 @@ const EN_TO_TE: Record<string, string> = {
   'Orders & Rack Tracking': 'ఆర్డర్లు & ర్యాక్ ట్రాకింగ్',
   'Services & Pricing': 'సేవలు & ధరల పట్టిక',
   'Reports & Insights': 'నివేదికలు & విశ్లేషణ',
+  '⭐ Customer Feedback': '⭐ కస్టమర్ ఫీడ్‌బ్యాక్',
+  'Feedback': 'ఫీడ్‌బ్యాక్',
   'powered by VastraDesk': 'VastraDesk ఆధారితం',
   'Store Owner': 'షాపు యజమాని',
   'Counter Staff': 'కౌంటర్ సిబ్బంది',

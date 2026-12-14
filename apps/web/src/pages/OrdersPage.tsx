@@ -12,6 +12,7 @@ import {
   Loader2,
   X,
   IndianRupee,
+  Star,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -66,6 +67,7 @@ interface OrderRecord {
   expectedDeliveryAt?: string | null;
   createdAt?: string;
   publicToken?: string;
+  feedbackToken?: string | null;
   notes?: string | null;
   customer?: {
     id?: string;
@@ -941,6 +943,29 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           <Printer className="w-3 h-3 text-slate-400" />
                         </button>
                       )}
+
+                      {order.feedbackToken &&
+                        String(order.status || '').toUpperCase() === 'DELIVERED' &&
+                        String(tenant?.planTier || '').toUpperCase() === 'PRO' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const url = `${window.location.origin}/feedback/${order.feedbackToken}`;
+                              if (navigator.clipboard?.writeText) {
+                                navigator.clipboard
+                                  .writeText(url)
+                                  .then(() => toast.success('Customer feedback link copied!'))
+                                  .catch(() => window.open(url, '_blank'));
+                              } else {
+                                window.open(url, '_blank');
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-800 inline-flex items-center gap-1"
+                          >
+                            <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                            <span>Feedback Link</span>
+                          </button>
+                        )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
