@@ -83,8 +83,9 @@ model Tenant {
   currentPeriodStart     DateTime?
   currentPeriodEnd       DateTime?
   maxStaffCount          Int                @default(1)
-  waQuotaMonthly         Int                @default(150)
+  waQuotaMonthly         Int                @default(700)
   waUsedCurrent          Int                @default(0)
+  waAddonRemaining       Int                @default(0)
   lastOrderSeq           Int                @default(0)
   status                 String             @default("ACTIVE") // ACTIVE, TRIAL, SUSPENDED
   createdAt              DateTime           @default(now())
@@ -98,6 +99,7 @@ model Tenant {
   orders               Order[]
   whatsappLogs         WhatsAppLog[]
   subscriptionPayments SubscriptionPayment[]
+  waTopupOrders        WaTopupOrder[]
   mediaAssets          MediaAsset[]
   customerFeedbacks    CustomerFeedback[]
 }
@@ -124,6 +126,23 @@ model SubscriptionPayment {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, createdAt])
+}
+
+model WaTopupOrder {
+  id                String   @id @default(uuid())
+  tenantId          String
+  packCode          String
+  messagesAdded     Int
+  amountRupees      Int
+  razorpayOrderId   String   @unique
+  razorpayPaymentId String?
+  status            String   @default("CREATED")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status])
 }
 
 model WebhookEvent {
@@ -315,8 +334,8 @@ model Order {
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
-  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  customer     Customer      @relation(fields: [customerId], references: [id])
+  tenant       Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer     Customer         @relation(fields: [customerId], references: [id])
   items        OrderItem[]
   whatsappLogs WhatsAppLog[]
   feedback     CustomerFeedback?

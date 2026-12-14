@@ -21,6 +21,7 @@ import {
   Star,
   Camera,
   Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiFetch, clearApiCache } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -92,6 +93,11 @@ interface BillingRulesSnapshot {
 }
 
 type ServiceFilterTab = 'ALL' | 'ON' | 'OFF';
+
+type PendingDeleteTarget =
+  | { kind: 'service'; service: StoreServiceItem }
+  | { kind: 'rate'; row: PriceMappingRow }
+  | null;
 
 function parseExplicitBoolean(val: unknown): boolean | undefined {
   if (typeof val === 'boolean') return val;
@@ -246,6 +252,24 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
   const [modalServiceRows, setModalServiceRows] = useState<ModalServiceRow[]>([]);
   const [savingModalGarment, setSavingModalGarment] = useState(false);
   const garmentPickerRef = useRef<HTMLDivElement | null>(null);
+
+  // Styled Confirmation Modal State for deleting a service or price row
+  const [pendingDelete, setPendingDelete] = useState<PendingDeleteTarget>(null);
+  const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
+  const [deletingRateId, setDeletingRateId] = useState<string | null>(null);
+
+  const isConfirmingDelete = Boolean(deletingServiceId || deletingRateId);
+
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isConfirmingDelete) {
+        setPendingDelete(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete, isConfirmingDelete]);
 
   useEffect(() => {
     const nextRules: BillingRulesSnapshot = {
@@ -675,41 +699,45 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
     );
   };
 
-  const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
-  const [deletingRateId, setDeletingRateId] = useState<string | null>(null);
-
-  const handleDeleteStoreService = async (svc: StoreServiceItem) => {
-    const confirmed = window.confirm(
-      `Delete service "${svc.name}" from your store? This will also remove its mapped garment price rows.`,
-    );
-    if (!confirmed) return;
-    setDeletingServiceId(svc.id);
-    try {
-      await apiFetch(`/api/v1/store/services/${svc.id}`, { method: 'DELETE' });
-      setStoreServices((prev) => prev.filter((s) => s.id !== svc.id));
-      setSavedServicesSnapshot((prev) => prev.filter((s) => s.id !== svc.id));
-      setRows((prev) => prev.filter((r) => r.serviceName.toLowerCase() !== svc.name.toLowerCase()));
-      setSavedRowsSnapshot((prev) =>
-        prev.filter((r) => r.serviceName.toLowerCase() !== svc.name.toLowerCase()),
-      );
-      toast.success(`Deleted service "${svc.name}"`);
-    } catch (err: any) {
-      toast.error('Delete failed', err?.message || 'Could not delete service.');
-    } finally {
-      setDeletingServiceId(null);
-    }
+  const handleDeleteStoreService = (svc: StoreServiceItem) => {
+    setPendingDelete({ kind: 'service', service: svc });
   };
 
-  const handleDeleteRateRow = async (row: PriceMappingRow) => {
-    const confirmed = window.confirm(
-      `Delete "${row.garmentName} -> ${row.serviceName}" from your pricing catalog?`,
-    );
-    if (!confirmed) return;
+  const handleDeleteRateRow = (row: PriceMappingRow) => {
+    setPendingDelete({ kind: 'rate', row });
+  };
+
+  const handleConfirmPendingDelete = async () => {
+    if (!pendingDelete) return;
+
+    if (pendingDelete.kind === 'service') {
+      const svc = pendingDelete.service;
+      setDeletingServiceId(svc.id);
+      try {
+        await apiFetch(`/api/v1/store/services/${svc.id}`, { method: 'DELETE' });
+        setStoreServices((prev) => prev.filter((s) => s.id !== svc.id));
+        setSavedServicesSnapshot((prev) => prev.filter((s) => s.id !== svc.id));
+        setRows((prev) => prev.filter((r) => r.serviceName.toLowerCase() !== svc.name.toLowerCase()));
+        setSavedRowsSnapshot((prev) =>
+          prev.filter((r) => r.serviceName.toLowerCase() !== svc.name.toLowerCase()),
+        );
+        setPendingDelete(null);
+        toast.success(`Deleted service "${svc.name}"`);
+      } catch (err: any) {
+        toast.error('Delete failed', err?.message || 'Could not delete service.');
+      } finally {
+        setDeletingServiceId(null);
+      }
+      return;
+    }
+
+    const row = pendingDelete.row;
     setDeletingRateId(row.id);
     try {
       await apiFetch(`/api/v1/store/rates/${row.id}`, { method: 'DELETE' });
       setRows((prev) => prev.filter((r) => r.id !== row.id));
       setSavedRowsSnapshot((prev) => prev.filter((r) => r.id !== row.id));
+      setPendingDelete(null);
       toast.success(`Deleted ${row.garmentName} (${row.serviceName})`);
     } catch (err: any) {
       toast.error('Delete failed', err?.message || 'Could not delete item.');
@@ -1155,7 +1183,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                   <button
                     type="button"
                     disabled={deletingServiceId === svc.id}
-                    onClick={() => void handleDeleteStoreService(svc)}
+                    onClick={() => handleDeleteStoreService(svc)}
                     title={`Delete ${svc.name}`}
                     aria-label={`Delete ${svc.name}`}
                     className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50 transition"
@@ -1334,7 +1362,7 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
                         <button
                           type="button"
                           disabled={deletingRateId === row.id}
-                          onClick={() => void handleDeleteRateRow(row)}
+                          onClick={() => handleDeleteRateRow(row)}
                           title={`Delete ${row.garmentName} (${row.serviceName})`}
                           aria-label={`Delete ${row.garmentName} (${row.serviceName})`}
                           className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50 transition"
@@ -1522,6 +1550,89 @@ export const ServicesPricingPage: React.FC<ServicesPricingPageProps> = ({
             )}
             <span>{savingAll ? tr('Saving...', lang) : tr('Save Changes', lang)}</span>
           </button>
+        </div>
+      )}
+
+      {/* Styled Delete Confirmation Modal */}
+      {pendingDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => {
+            if (!isConfirmingDelete) setPendingDelete(null);
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-rose-200/90 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200/80 text-rose-600 flex items-center justify-center shrink-0 mt-0.5">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    {pendingDelete.kind === 'service'
+                      ? `Delete service "${pendingDelete.service.name}"?`
+                      : `Delete "${pendingDelete.row.garmentName} → ${pendingDelete.row.serviceName}"?`}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                    {pendingDelete.kind === 'service'
+                      ? 'This will remove the service from your store and also delete its mapped garment price rows.'
+                      : 'This will remove this garment service rate from your store pricing catalog.'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isConfirmingDelete}
+                onClick={() => setPendingDelete(null)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-rose-50/70 border border-rose-200/80 p-3.5 text-xs text-rose-800 font-medium">
+              {pendingDelete.kind === 'service' ? (
+                <span>
+                  Service: <strong>{pendingDelete.service.name}</strong> · All linked price rows for this service will be removed immediately.
+                </span>
+              ) : (
+                <span>
+                  Item: <strong>{pendingDelete.row.garmentName}</strong> ({pendingDelete.row.categoryName}) · Service: <strong>{pendingDelete.row.serviceName}</strong> · Rate: <strong>₹{pendingDelete.row.basePrice}</strong>
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isConfirmingDelete}
+                onClick={() => setPendingDelete(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isConfirmingDelete}
+                onClick={() => void handleConfirmPendingDelete()}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition disabled:opacity-60"
+              >
+                {isConfirmingDelete ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>{isConfirmingDelete ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

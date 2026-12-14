@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   StoreHeader,
   PortalRoute,
@@ -8,6 +8,7 @@ import {
   ProfileSettingsModal,
   SettingsSection,
 } from './components/ProfileSettingsModal';
+import { SubscriptionModal } from './components/SubscriptionModal';
 import { PosPage } from './pages/PosPage';
 import { VastraDeskWordmark } from './components/VastraDeskWordmark';
 import { getPlanTierVisual } from './lib/planTierTheme';
@@ -45,7 +46,7 @@ const SuperAdminPage = lazy(() =>
 import { ToastContainer } from './components/Toast';
 import { apiFetch } from './lib/apiClient';
 import { useTheme } from './lib/useTheme';
-import { AlertTriangle, CreditCard, Loader2, LogOut } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Loader2, LogOut, X } from 'lucide-react';
 
 export type PlanTier = 'TRIAL' | 'STARTER' | 'GROWTH' | 'PRO';
 export type SubscriptionStatus = 'TRIALING' | 'ACTIVE' | 'PAST_DUE' | 'EXPIRED' | 'SUSPENDED';
@@ -98,6 +99,29 @@ const VALID_STATUS_FILTERS: OrderStatusFilter[] = [
   'CANCELLED',
 ];
 
+const EXPIRY_REMINDER_AUTO_HIDE_MS = 60_000; // 1 minute
+const SESSION_HINT_KEY = 'vastradesk_has_session';
+
+function readSessionHint(): boolean {
+  try {
+    return window.sessionStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSessionHint(active: boolean) {
+  try {
+    if (active) {
+      window.sessionStorage.setItem(SESSION_HINT_KEY, '1');
+    } else {
+      window.sessionStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage access issues
+  }
+}
+
 function isOwnerOrAdminRole(role: unknown): boolean {
   return ['OWNER', 'SUPER_ADMIN'].includes(String(role || '').toUpperCase());
 }
@@ -139,6 +163,74 @@ function isProFeedbackSubscriptionActive(tenantSettings: TenantSettings): boolea
   return true;
 }
 
+function resolveOwnerExpiryReminder(tenantSettings: TenantSettings) {
+  const accountStatus = String(tenantSettings?.subscriptionStatus || '').trim().toUpperCase();
+  if (accountStatus === 'EXPIRED' || accountStatus === 'SUSPENDED') {
+    return null;
+  }
+
+  const rawTier = String(tenantSettings?.planTier || '').trim().toUpperCase();
+  const isTrial = rawTier === 'TRIAL' || accountStatus === 'TRIALING' || !rawTier;
+
+  const endsAtRaw = isTrial
+    ? tenantSettings?.trialEndsAt || tenantSettings?.currentPeriodEnd || null
+    : tenantSettings?.currentPeriodEnd || tenantSettings?.trialEndsAt || null;
+
+  if (!endsAtRaw) return null;
+
+  const expiryMs = new Date(endsAtRaw).getTime();
+  if (Number.isNaN(expiryMs)) return null;
+
+  const remainingMs = expiryMs - Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
+  if (remainingMs < 0 || remainingMs > sevenDaysMs) {
+    return null;
+  }
+
+  const daysLeft = Math.max(0, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+  const planDisplayName = isTrial
+    ? '30-Day Free Trial'
+    : rawTier === 'STARTER'
+      ? 'Starter Plan'
+      : rawTier === 'GROWTH'
+        ? 'Growth Plan'
+        : rawTier === 'PRO'
+          ? 'Pro Plan'
+          : `${rawTier} Plan`;
+
+  const expiryDateText = new Date(expiryMs).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const reminderKey = `vastradesk_plan_expiry_reminder_${tenantSettings?.id || tenantSettings?.storeCode || 'store'}_${expiryMs}`;
+
+  return {
+    daysLeft,
+    isTrial,
+    planDisplayName,
+    expiryDateText,
+    reminderKey,
+  };
+}
+
+function clearExpiryReminderSessionKeys() {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith('vastradesk_plan_expiry_reminder_')) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => window.sessionStorage.removeItem(k));
+  } catch {
+    // Ignore storage access issues
+  }
+}
+
 function pathToPortalRoute(pathname: string, canAccessOwnerRoutes = true): PortalRoute {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
   if (clean === '/orders') return 'orders';
@@ -168,9 +260,15 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const { dark, toggleTheme } = useTheme();
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
 
-  const [authChecked, setAuthChecked] = useState(false);
+  const [hasSessionHint, setHasSessionHint] = useState<boolean>(() => readSessionHint());
   const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [tenant, setTenant] = useState<TenantSettings>(DEFAULT_TENANT);
+  const [expiryPopupVisible, setExpiryPopupVisible] = useState(false);
+
+  // Shared SubscriptionModal state across Profile, Renew Popover, and Expired Login
+  const [subscriptionModalOpen, setSubscriptionModalOpen] = useState(false);
+  const [subscriptionExpiredNotice, setSubscriptionExpiredNotice] = useState(false);
+  const wasOwnerLockedRef = useRef(false);
 
   const analyticsTrackedPath =
     String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN' && !currentUser?.tenantId
@@ -178,7 +276,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       : pathname;
   useVisitorAnalytics(analyticsTrackedPath, currentUser?.role || 'GUEST', gpsFix);
 
-  const isStoreOwner = isOwnerOrAdminRole(currentUser?.role);
+  const effectiveUser = currentUser || (hasSessionHint ? { name: 'Store User', role: 'OWNER' } : null);
+  const isStoreOwner = isOwnerOrAdminRole(effectiveUser?.role);
   const isProFeedbackActive = useMemo(
     () => isProFeedbackSubscriptionActive(tenant),
     [tenant],
@@ -186,6 +285,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const subscriptionLocked = useMemo(
     () => (Boolean(currentUser) ? isSubscriptionExpired(tenant) : false),
     [currentUser, tenant],
+  );
+  const isMandatorySubscriptionLock = Boolean(
+    currentUser && isStoreOwner && subscriptionLocked,
   );
 
   const [activeRoute, setActiveRoute] = useState<PortalRoute>(() =>
@@ -198,7 +300,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('profile');
 
   const navigatePath = useCallback(
-    (nextPath: string, allowOwnerRoutes = isOwnerOrAdminRole(currentUser?.role)) => {
+    (nextPath: string, allowOwnerRoutes = isOwnerOrAdminRole(effectiveUser?.role)) => {
       const [pathAndQuery, targetHash] = nextPath.split('#');
       const [rawPathname, rawSearch] = (pathAndQuery || '/').split('?');
       const normalizedPath = rawPathname || '/';
@@ -227,12 +329,12 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         setOrdersFilter(parsedFilter);
       }
     },
-    [currentUser?.role],
+    [effectiveUser?.role],
   );
 
   const navigatePortalRoute = useCallback(
     (route: PortalRoute, nextOrderFilter?: OrderStatusFilter) => {
-      const allowOwnerRoutes = isOwnerOrAdminRole(currentUser?.role);
+      const allowOwnerRoutes = isOwnerOrAdminRole(effectiveUser?.role);
       const safeRoute: PortalRoute =
         (route === 'pricing' || route === 'reports') && !allowOwnerRoutes ? 'pos' : route;
 
@@ -247,12 +349,87 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
           : '';
       navigatePath(`${basePath}${query}`, allowOwnerRoutes);
     },
-    [currentUser?.role, navigatePath],
+    [effectiveUser?.role, navigatePath],
+  );
+
+  // Dynamically lock on expired plan and automatically close + launch Counter page once active
+  useEffect(() => {
+    if (!currentUser || !isStoreOwner) {
+      wasOwnerLockedRef.current = false;
+      return;
+    }
+
+    if (subscriptionLocked) {
+      wasOwnerLockedRef.current = true;
+      setSubscriptionExpiredNotice(true);
+      setSubscriptionModalOpen(true);
+      return;
+    }
+
+    if (wasOwnerLockedRef.current) {
+      wasOwnerLockedRef.current = false;
+      setSubscriptionExpiredNotice(false);
+      setSubscriptionModalOpen(false);
+      setActiveRoute('pos');
+      navigatePath('/', true);
+    }
+  }, [currentUser, isStoreOwner, subscriptionLocked, navigatePath]);
+
+  const ownerExpiryReminder = useMemo(
+    () =>
+      currentUser && isStoreOwner && !subscriptionLocked
+        ? resolveOwnerExpiryReminder(tenant)
+        : null,
+    [
+      currentUser,
+      isStoreOwner,
+      subscriptionLocked,
+      tenant?.id,
+      tenant?.storeCode,
+      tenant?.planTier,
+      tenant?.subscriptionStatus,
+      tenant?.trialEndsAt,
+      tenant?.currentPeriodEnd,
+    ],
+  );
+
+  const expiryReminderKey = ownerExpiryReminder?.reminderKey || null;
+
+  useEffect(() => {
+    if (!expiryReminderKey) {
+      setExpiryPopupVisible(false);
+      return;
+    }
+
+    try {
+      if (window.sessionStorage.getItem(expiryReminderKey) === 'shown') {
+        return;
+      }
+      window.sessionStorage.setItem(expiryReminderKey, 'shown');
+    } catch {
+      // Ignore storage access issues
+    }
+
+    setExpiryPopupVisible(true);
+
+    const timer = window.setTimeout(() => {
+      setExpiryPopupVisible(false);
+    }, EXPIRY_REMINDER_AUTO_HIDE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [expiryReminderKey]);
+
+  const openSubscriptionModal = useCallback(
+    (isExpired = false) => {
+      setSubscriptionExpiredNotice(isExpired || isMandatorySubscriptionLock);
+      setSubscriptionModalOpen(true);
+    },
+    [isMandatorySubscriptionLock],
   );
 
   useEffect(() => {
     const onPopState = () => {
-      const allowOwnerRoutes = isOwnerOrAdminRole(currentUser?.role);
+      const allowOwnerRoutes = isOwnerOrAdminRole(effectiveUser?.role);
       const nextPathname = window.location.pathname;
       const resolvedRoute = pathToPortalRoute(nextPathname, allowOwnerRoutes);
       setPathname(nextPathname);
@@ -264,11 +441,11 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [currentUser?.role]);
+  }, [effectiveUser?.role]);
 
   useEffect(() => {
-    if (!currentUser) return;
-    const allowOwnerRoutes = isOwnerOrAdminRole(currentUser.role);
+    if (!effectiveUser) return;
+    const allowOwnerRoutes = isOwnerOrAdminRole(effectiveUser.role);
     if (!allowOwnerRoutes && (activeRoute === 'pricing' || activeRoute === 'reports')) {
       setActiveRoute('pos');
       setPathname('/');
@@ -276,27 +453,29 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         window.history.replaceState({}, '', '/');
       }
     }
-  }, [currentUser, activeRoute]);
+  }, [effectiveUser, activeRoute]);
 
+  // Run /api/v1/auth/me and store settings asynchronously in the background without blocking initial UI paint
   useEffect(() => {
     if (pathname === '/order' || pathname.startsWith('/order/') || pathname.startsWith('/track/')) {
-      setAuthChecked(true);
       return;
     }
 
     let active = true;
 
-    const settingsPromise = apiFetch('/api/v1/store/settings', { suppress401Log: true }).catch(() => null);
-    apiFetch('/api/v1/auth/me')
+    void apiFetch('/api/v1/auth/me', { suppress401Log: true })
       .then(async (meRes) => {
         if (!active) return;
         if (!meRes?.user) {
+          writeSessionHint(false);
+          setHasSessionHint(false);
           setCurrentUser(null);
           return;
         }
 
-        // If account still requires forced password reset + 8-char WhatsApp code, do not open store portal
         if (meRes.user.mustChangePassword) {
+          writeSessionHint(false);
+          setHasSessionHint(false);
           setCurrentUser(null);
           if (window.location.pathname !== '/login') {
             navigatePath('/login', false);
@@ -304,13 +483,17 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
           return;
         }
 
+        writeSessionHint(true);
+        setHasSessionHint(true);
         setCurrentUser(meRes.user);
         const allowOwnerRoutes = isOwnerOrAdminRole(meRes.user?.role);
         setActiveRoute((prev) =>
           !allowOwnerRoutes && (prev === 'pricing' || prev === 'reports') ? 'pos' : prev,
         );
 
-        const settingsRes = await settingsPromise;
+        const settingsRes = await apiFetch('/api/v1/store/settings', {
+          suppress401Log: true,
+        }).catch(() => null);
         if (!active) return;
 
         const mergedTenant = {
@@ -353,10 +536,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       })
       .catch(() => {
         if (!active) return;
+        writeSessionHint(false);
+        setHasSessionHint(false);
         setCurrentUser(null);
-      })
-      .finally(() => {
-        if (active) setAuthChecked(true);
       });
 
     return () => {
@@ -367,9 +549,19 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const handleProfileMenuAction = async (action: ProfileMenuAction) => {
     if (action === 'logout') {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+      writeSessionHint(false);
+      setHasSessionHint(false);
+      clearExpiryReminderSessionKeys();
+      wasOwnerLockedRef.current = false;
+      setExpiryPopupVisible(false);
+      setSubscriptionModalOpen(false);
       setCurrentUser(null);
       setTenant(DEFAULT_TENANT);
       navigatePath('/', true);
+      return;
+    }
+    if (action === 'billing') {
+      openSubscriptionModal(false);
       return;
     }
     setSettingsSection(action);
@@ -428,8 +620,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  // Render LoginPage immediately on /login without waiting for /api/v1/auth/me
-  if (pathname === '/login' && !currentUser) {
+  if (pathname === '/login' && !effectiveUser) {
     return (
       <>
         <ToastContainer />
@@ -438,8 +629,10 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             if (user?.mustChangePassword) {
               return;
             }
+            writeSessionHint(true);
+            setHasSessionHint(true);
+            clearExpiryReminderSessionKeys();
             setCurrentUser(user);
-            setAuthChecked(true);
             if (nextTenant) {
               setTenant((prev) => ({ ...prev, ...nextTenant }));
             }
@@ -450,16 +643,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  if (!authChecked) {
-    return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-        <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-      </div>
-    );
-  }
-
-  // Render PublicSitePage for unauthenticated visitors on "/" and public pages
-  if (!currentUser) {
+  // Render PublicSitePage immediately for unauthenticated visitors without blocking on /auth/me
+  if (!effectiveUser) {
     return (
       <>
         <ToastContainer />
@@ -468,14 +653,16 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  // Guard: If an unactivated user state ever reaches AppInner, force LoginPage
-  if (currentUser.mustChangePassword) {
+  if (currentUser?.mustChangePassword) {
     return (
       <>
         <ToastContainer />
         <LoginPage
           onLoginSuccess={({ user, tenant: nextTenant }) => {
             if (user?.mustChangePassword) return;
+            writeSessionHint(true);
+            setHasSessionHint(true);
+            clearExpiryReminderSessionKeys();
             setCurrentUser(user);
             if (nextTenant) {
               setTenant((prev) => ({ ...prev, ...nextTenant }));
@@ -487,8 +674,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  const isSuperAdmin = String(currentUser.role || '').toUpperCase() === 'SUPER_ADMIN';
-  if (isSuperAdmin && !currentUser.tenantId) {
+  const isSuperAdmin = String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN';
+  if (isSuperAdmin && !currentUser?.tenantId) {
     return (
       <>
         <ToastContainer />
@@ -508,6 +695,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
               const res = await apiFetch(`/api/v1/auth/switch-store/${tenantId}`, {
                 method: 'POST',
               });
+              writeSessionHint(true);
+              setHasSessionHint(true);
+              clearExpiryReminderSessionKeys();
               if (res?.user) setCurrentUser(res.user);
               if (res?.tenant) setTenant((prev) => ({ ...prev, ...res.tenant }));
               navigatePortalRoute('pos');
@@ -519,7 +709,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  if (subscriptionLocked && !isSuperAdmin) {
+  // Non-owner staff blocked view when subscription is expired
+  if (subscriptionLocked && !isStoreOwner) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
         <ToastContainer />
@@ -561,70 +752,31 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
               <AlertTriangle className="w-5 h-5" />
             </div>
-
-            {isStoreOwner ? (
-              <>
-                <h1 className="text-lg font-extrabold text-slate-900">
-                  Trial / Subscription Expired
-                </h1>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Your 30-day trial or active subscription period for{' '}
-                  <span className="font-semibold text-slate-900">
-                    {tenant.name || 'your store'}
-                  </span>{' '}
-                  has ended. Choose a VastraDesk plan to continue counter billing, rack tracking,
-                  and customer notifications.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
-                  {[
-                    { tier: 'STARTER' as const, name: 'Starter', price: '₹999/mo', sub: '800 WA · 1 Staff' },
-                    { tier: 'GROWTH' as const, name: 'Growth', price: '₹1,499/mo', sub: '2,500 WA · Photo Proof' },
-                    { tier: 'PRO' as const, name: 'Pro', price: '₹2,499/mo', sub: '6,000 WA · Multi-Staff' },
-                  ].map((item) => {
-                    const tv = getPlanTierVisual(item.tier);
-                    return (
-                      <div key={item.tier} className={`rounded-xl border p-3 ${tv.cardClass}`}>
-                        <p className="font-bold text-slate-900 flex items-center gap-1.5">
-                          <span>{tv.emoji}</span>
-                          <span>{item.name}</span>
-                        </p>
-                        <p className={`text-base font-extrabold mt-0.5 ${tv.priceClass}`}>{item.price}</p>
-                        <p className="text-slate-600 mt-1">{item.sub}</p>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="pt-2 flex items-center justify-end gap-3">
-                  <button
-                    type="button"
-                    onClick={() => navigatePortalRoute('pos')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold transition"
-                  >
-                    <CreditCard className="w-4 h-4" />
-                    <span>Subscribe to a Plan</span>
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <h1 className="text-lg font-extrabold text-slate-900">
-                  Store Subscription Inactive
-                </h1>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  The trial or subscription period for{' '}
-                  <span className="font-semibold text-slate-900">
-                    {tenant.name || 'this store'}
-                  </span>{' '}
-                  has ended. Please contact your Store Owner to subscribe to a VastraDesk plan so
-                  counter operations can continue.
-                </p>
-              </>
-            )}
+            <h1 className="text-lg font-extrabold text-slate-900">
+              Store Subscription Inactive
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              The trial or subscription period for{' '}
+              <span className="font-semibold text-slate-900">
+                {tenant.name || 'this store'}
+              </span>{' '}
+              has ended. Please contact your Store Owner to subscribe to a VastraDesk plan so
+              counter operations can continue.
+            </p>
           </div>
         </main>
       </div>
     );
   }
+
+  const isUrgentExpiry = ownerExpiryReminder ? ownerExpiryReminder.daysLeft <= 1 : false;
+  const expiryTimingSummary = ownerExpiryReminder
+    ? ownerExpiryReminder.daysLeft === 0
+      ? 'ends today'
+      : ownerExpiryReminder.daysLeft === 1
+        ? 'ends tomorrow'
+        : `ends in ${ownerExpiryReminder.daysLeft} days`
+    : '';
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
@@ -632,20 +784,132 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
       <StoreHeader
         activeRoute={activeRoute}
-        onNavigate={(route) => navigatePortalRoute(route)}
+        onNavigate={(route) => {
+          if (!isMandatorySubscriptionLock) navigatePortalRoute(route);
+        }}
         onProfileAction={handleProfileMenuAction}
         storeName={tenant.name}
         storeId={tenant.storeCode || tenant.id}
-        staffName={currentUser.name}
+        staffName={currentUser?.name || effectiveUser.name}
         storeCode={tenant.storeCode}
         planTier={tenant.planTier}
         isOnline={true}
-        userName={currentUser.name}
+        userName={currentUser?.name || effectiveUser.name}
         isStoreOwner={isStoreOwner}
         canAccessFeedback={isProFeedbackActive}
       />
 
-      <main className="pb-20 lg:pb-0">
+      {/* Non-blocking 7-day Plan Renewal Notice (shown when active & within 7 days; auto-hides after 1 min) */}
+      {!isMandatorySubscriptionLock && expiryPopupVisible && ownerExpiryReminder && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-5 right-4 sm:right-6 z-40 max-w-sm w-[calc(100vw-2rem)] sm:w-[376px] pointer-events-none"
+        >
+          <div className="pointer-events-auto rounded-2xl bg-white border border-slate-200/90 shadow-lg overflow-hidden">
+            <div
+              className={`h-1 w-full ${
+                isUrgentExpiry ? 'bg-rose-600' : 'bg-amber-600'
+              }`}
+            />
+
+            <div className="p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                      isUrgentExpiry
+                        ? 'bg-rose-50 border-rose-200/80 text-rose-700'
+                        : 'bg-amber-50 border-amber-200/80 text-amber-700'
+                    }`}
+                  >
+                    <CalendarClock className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-900 truncate">
+                        Subscription Renewal
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                          isUrgentExpiry
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200/70'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                        }`}
+                      >
+                        {ownerExpiryReminder.daysLeft === 0
+                          ? 'Due Today'
+                          : ownerExpiryReminder.daysLeft === 1
+                            ? '1d left'
+                            : `${ownerExpiryReminder.daysLeft}d left`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-medium text-slate-500 truncate">
+                      {ownerExpiryReminder.planDisplayName} · Valid through{' '}
+                      {ownerExpiryReminder.expiryDateText}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setExpiryPopupVisible(false)}
+                  aria-label="Dismiss renewal notice"
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="mt-2.5 text-xs text-slate-600 leading-relaxed">
+                Your{' '}
+                <strong className="font-semibold text-slate-900">
+                  {ownerExpiryReminder.planDisplayName}
+                </strong>{' '}
+                {expiryTimingSummary}.{' '}
+                {ownerExpiryReminder.isTrial
+                  ? 'Select a paid plan to keep billing, racks, and customer updates uninterrupted.'
+                  : 'Complete renewal ahead of time to keep shop billing uninterrupted.'}
+              </p>
+
+              <div className="mt-3.5 pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpiryPopupVisible(false);
+                    openSubscriptionModal(false);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-semibold transition"
+                >
+                  {ownerExpiryReminder.isTrial ? 'Choose Plan' : 'Renew Plan'}
+                </button>
+
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  Auto-closes in 60s
+                </span>
+              </div>
+            </div>
+
+            <div className="h-0.5 w-full bg-slate-100">
+              <div
+                style={{ animationDuration: `${EXPIRY_REMINDER_AUTO_HIDE_MS}ms` }}
+                className={`h-full origin-left animate-[appExpiryBarShrink_linear_forwards] ${
+                  isUrgentExpiry ? 'bg-rose-500/80' : 'bg-amber-500/80'
+                }`}
+              />
+            </div>
+          </div>
+
+          <style>{`
+            @keyframes appExpiryBarShrink {
+              from { transform: scaleX(1); }
+              to { transform: scaleX(0); }
+            }
+          `}</style>
+        </div>
+      )}
+
+      {/* Store workspace renders in background; locked behind SubscriptionModal until renewed */}
+      <main className={`pb-20 lg:pb-0 ${isMandatorySubscriptionLock ? 'pointer-events-none select-none' : ''}`}>
         <Suspense
           fallback={
             <div className="min-h-[40vh] flex items-center justify-center">
@@ -697,15 +961,34 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         </Suspense>
       </main>
 
-      <ProfileSettingsModal
-        open={settingsModalOpen}
-        initialSection={settingsSection}
-        onClose={() => setSettingsModalOpen(false)}
-        user={currentUser}
+      {!isMandatorySubscriptionLock && (
+        <ProfileSettingsModal
+          open={settingsModalOpen}
+          initialSection={settingsSection}
+          onClose={() => setSettingsModalOpen(false)}
+          user={currentUser || effectiveUser}
+          tenant={tenant}
+          onOpenSubscription={() => openSubscriptionModal(false)}
+          onUpdated={(nextUser, nextTenant) => {
+            if (nextUser) setCurrentUser(nextUser);
+            if (nextTenant) setTenant((prev) => ({ ...prev, ...nextTenant }));
+          }}
+        />
+      )}
+
+      <SubscriptionModal
+        open={subscriptionModalOpen || isMandatorySubscriptionLock}
+        onClose={() => {
+          if (!isMandatorySubscriptionLock) {
+            setSubscriptionModalOpen(false);
+          }
+        }}
+        user={currentUser || effectiveUser}
         tenant={tenant}
-        onUpdated={(nextUser, nextTenant) => {
-          if (nextUser) setCurrentUser(nextUser);
-          if (nextTenant) setTenant((prev) => ({ ...prev, ...nextTenant }));
+        expiredNotice={subscriptionExpiredNotice || isMandatorySubscriptionLock}
+        mandatory={isMandatorySubscriptionLock}
+        onSubscriptionUpdated={(nextTenant) => {
+          setTenant((prev) => ({ ...prev, ...nextTenant }));
         }}
       />
     </div>
