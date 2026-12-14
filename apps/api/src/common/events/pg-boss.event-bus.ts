@@ -20,7 +20,8 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
 
     this.boss = new PgBoss({
       connectionString,
-      max: 2,
+      max: 1,
+      pollingIntervalSeconds: 30,
       ssl: { rejectUnauthorized: false },
     });
 

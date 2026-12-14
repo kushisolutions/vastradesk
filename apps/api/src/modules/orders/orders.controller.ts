@@ -167,9 +167,10 @@ export class OrdersController {
     tenantId: string,
     orderId: string,
     event: OrderWaEvent,
+    prefetched?: { tenant?: any; order?: any },
   ): Promise<void> {
     if (this.whatsAppWorker) {
-      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event);
+      await this.whatsAppWorker.sendOrderNotification(tenantId, orderId, event, prefetched);
       return;
     }
     if (this.eventBus && typeof this.eventBus.publish === 'function') {
@@ -796,7 +797,7 @@ export class OrdersController {
     });
 
     runtimeCache.invalidateOrders(tenantId);
-    this.dispatchOrderWhatsApp(tenantId, created.id, 'ORDER_CREATED').catch(() => {});
+    this.dispatchOrderWhatsApp(tenantId, created.id, 'ORDER_CREATED', { tenant, order: created }).catch(() => {});
 
     return created;
   }
@@ -858,7 +859,7 @@ export class OrdersController {
     });
 
     runtimeCache.invalidateOrders(claims.tenantId);
-    this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_READY').catch(() => {});
+    this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_READY', { tenant, order: updated }).catch(() => {});
 
     return updated;
   }
@@ -911,7 +912,7 @@ export class OrdersController {
 
     runtimeCache.invalidateOrders(claims.tenantId);
     if (shouldDeliver) {
-      this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_DELIVERED').catch(() => {});
+      this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_DELIVERED', { tenant, order: updated }).catch(() => {});
     }
 
     return updated;
