@@ -102,6 +102,28 @@ function normalizePlanTier(raw?: string | null, legacyStatus?: string | null): S
   return 'TRIAL';
 }
 
+function computeTenantQuotaSummary(tenant: any) {
+  const t = tenant || {};
+  const tier = normalizePlanTier(t.planTier, t.subscriptionStatus || t.status);
+  const monthlyQuota = Math.max(
+    0,
+    Number(t.waQuotaMonthly ?? PLAN_CONFIG[tier].waQuotaMonthly),
+  );
+  const usedCurrent = Math.max(0, Number(t.waUsedCurrent ?? 0));
+  const addonRemaining = Math.max(0, Number(t.waAddonRemaining ?? 0));
+  const baseRemaining = Math.max(0, monthlyQuota - usedCurrent);
+  const totalQuota = monthlyQuota + addonRemaining;
+  const remainingQuota = baseRemaining + addonRemaining;
+
+  return {
+    monthlyQuota,
+    usedCurrent,
+    addonRemaining,
+    totalQuota,
+    remainingQuota,
+  };
+}
+
 function isMissingColumnError(err: any): boolean {
   const code = String(err?.code || err?.meta?.code || '');
   const msg = String(err?.message || '');
@@ -249,8 +271,9 @@ export class AdminController {
   @Get('tenants')
   async listTenants(@Req() req: any, @Headers('authorization') authHeader?: string) {
     this.requireSuperAdmin(req, authHeader);
+    let rows: any[];
     try {
-      return await this.prisma.tenant.findMany({
+      rows = await this.prisma.tenant.findMany({
         include: {
           users: {
             where: { role: 'OWNER' },
@@ -272,7 +295,7 @@ export class AdminController {
       });
     } catch (err: any) {
       if (!isMissingColumnError(err)) throw err;
-      return this.prisma.tenant.findMany({
+      rows = await this.prisma.tenant.findMany({
         include: {
           users: {
             where: { role: 'OWNER' },
@@ -290,6 +313,19 @@ export class AdminController {
         orderBy: { createdAt: 'desc' },
       });
     }
+
+    return rows.map((t: any) => {
+      const quota = computeTenantQuotaSummary(t);
+      return {
+        ...t,
+        waQuotaMonthly: quota.monthlyQuota,
+        waUsedCurrent: quota.usedCurrent,
+        waAddonRemaining: quota.addonRemaining,
+        totalQuota: quota.totalQuota,
+        remainingQuota: quota.remainingQuota,
+        quota,
+      };
+    });
   }
 
   @Get('owners')
@@ -340,8 +376,8 @@ export class AdminController {
     return owners.map((o: any) => {
       const t: any = o.tenant || {};
       const resolvedTier = normalizePlanTier(t.planTier, t.subscriptionStatus || t.status);
-      const defaultQuota = PLAN_CONFIG[resolvedTier].waQuotaMonthly;
       const defaultStaff = PLAN_CONFIG[resolvedTier].maxStaffCount;
+      const quota = computeTenantQuotaSummary(t);
       const resolvedStatus =
         t.subscriptionStatus ||
         (t.status === 'SUSPENDED' || t.status === 'EXPIRED' ? t.status : 'ACTIVE');
@@ -368,7 +404,12 @@ export class AdminController {
         currentPeriodStart: t.currentPeriodStart || null,
         currentPeriodEnd: t.currentPeriodEnd || null,
         maxStaffCount: t.maxStaffCount ?? defaultStaff,
-        waQuotaMonthly: t.waQuotaMonthly ?? defaultQuota,
+        waQuotaMonthly: quota.monthlyQuota,
+        waUsedCurrent: quota.usedCurrent,
+        waAddonRemaining: quota.addonRemaining,
+        totalQuota: quota.totalQuota,
+        remainingQuota: quota.remainingQuota,
+        quota,
         ordersCount: t?._count?.orders || 0,
         whatsappSentCount: t?._count?.whatsappLogs || 0,
       };
@@ -688,7 +729,7 @@ export class AdminController {
       currentPeriodStart?: string | null;
       currentPeriodEnd?: string | null;
       extendDays?: number;
-      setExpiryInDays?: number; // Temporary test helper for expiry reminder verification
+      setExpiryInDays?: number;
       waQuotaMonthly?: number;
       maxStaffCount?: number;
       notes?: string;
@@ -731,7 +772,6 @@ export class AdminController {
           : null
         : existing.currentPeriodEnd || null;
 
-    // Temporary testing override: set expiry N days from now without shell quoting issues
     if (
       typeof body.setExpiryInDays === 'number' &&
       Number.isFinite(body.setExpiryInDays) &&
@@ -825,8 +865,12 @@ export class AdminController {
 
     runtimeCache.invalidateTenant(id);
     runtimeCache.invalidatePrefix('public:stores');
+    const quota = computeTenantQuotaSummary(updated);
     return {
       ...updated,
+      totalQuota: quota.totalQuota,
+      remainingQuota: quota.remainingQuota,
+      quota,
       ...(typeof body.setExpiryInDays === 'number'
         ? { _temporaryTestExpiryAppliedInDays: body.setExpiryInDays }
         : {}),
@@ -852,7 +896,13 @@ export class AdminController {
     });
     runtimeCache.invalidateTenant(id);
     runtimeCache.invalidatePrefix('public:stores');
-    return updatedTenant;
+    const quota = computeTenantQuotaSummary(updatedTenant);
+    return {
+      ...updatedTenant,
+      totalQuota: quota.totalQuota,
+      remainingQuota: quota.remainingQuota,
+      quota,
+    };
   }
 
   @Patch('users/:userId')

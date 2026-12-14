@@ -220,9 +220,14 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
 
   if (!open || !isStoreOwner) return null;
 
-  const effectiveQuota = Number(tenant?.waQuotaMonthly || getQuotaForTier(tenant?.planTier));
-  const waUsed = Number(tenant?.waUsedCurrent ?? 0);
-  const waAddonRemaining = Number(tenant?.waAddonRemaining ?? 0);
+  const effectiveQuota = Math.max(
+    0,
+    Number(tenant?.waQuotaMonthly ?? getQuotaForTier(tenant?.planTier)),
+  );
+  const waUsed = Math.max(0, Number(tenant?.waUsedCurrent ?? 0));
+  const waAddonRemaining = Math.max(0, Number(tenant?.waAddonRemaining ?? 0));
+  const totalQuota = effectiveQuota + waAddonRemaining;
+  const remainingTotal = Math.max(0, totalQuota - waUsed);
 
   const selectedPlanObj =
     PLAN_TIER_LIST.find((p) => p.tier === selectedPlanTier) || PLAN_TIER_LIST[1];
@@ -361,7 +366,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               onSubscriptionUpdated?.(refreshedTenant);
               toast.success(
                 'WhatsApp Quota Added',
-                `+${selectedPack.messages} WhatsApp messages added to your store.`,
+                `+${selectedPack.messages.toLocaleString('en-IN')} WhatsApp messages added to your store.`,
               );
               setSubmitting(false);
               setSelectedPackCode(null);
@@ -461,7 +466,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             toast.success(
               'Subscription Active',
               addonMessages > 0
-                ? `${selectedPlanTier} active + ${addonMessages} WhatsApp messages added.`
+                ? `${selectedPlanTier} active + ${addonMessages.toLocaleString('en-IN')} WhatsApp messages added.`
                 : `Plan updated to ${selectedPlanTier} (${selectedCycle.toLowerCase()}).`,
             );
             setSubmitting(false);
@@ -609,20 +614,20 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                       <strong className="text-slate-900">{formattedExpiry}</strong> ·{' '}
                     </>
                   ) : null}
-                  Monthly Quota:{' '}
+                  WhatsApp Quota:{' '}
                   <strong className="text-slate-900">
-                    {waUsed} / {effectiveQuota}
+                    {waUsed.toLocaleString('en-IN')} / {totalQuota.toLocaleString('en-IN')}
                   </strong>{' '}
-                  <span className="text-slate-400">(resets monthly)</span>
-                  {waAddonRemaining > 0 ? (
-                    <>
-                      {' '}
-                      · Extra Balance:{' '}
-                      <strong className="text-indigo-700">
-                        +{waAddonRemaining.toLocaleString('en-IN')} msgs
-                      </strong>
-                    </>
-                  ) : null}
+                  <span className="font-semibold text-emerald-700">
+                    ({remainingTotal.toLocaleString('en-IN')} left)
+                  </span>{' '}
+                  <span className="text-slate-500">
+                    · {effectiveQuota.toLocaleString('en-IN')}/mo
+                    {waAddonRemaining > 0
+                      ? ` + ${waAddonRemaining.toLocaleString('en-IN')} add-on`
+                      : ''}{' '}
+                    (base resets monthly)
+                  </span>
                 </p>
               </div>
             </div>
@@ -876,7 +881,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   <p className="text-[11px] text-slate-500 tabular-nums">
                     {isSelectedPlanValid
                       ? `Base quota: ${selectedPlanObj.waQuotaMonthly.toLocaleString('en-IN')} WA/mo`
-                      : `Current monthly quota: ${waUsed} / ${effectiveQuota}`}
+                      : `Current quota: ${waUsed.toLocaleString('en-IN')} / ${totalQuota.toLocaleString('en-IN')}`}
                     {addonMessages > 0
                       ? ` + ${addonMessages.toLocaleString('en-IN')} extra msgs`
                       : ''}

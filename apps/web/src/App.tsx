@@ -75,6 +75,9 @@ interface TenantSettings {
   maxStaffCount?: number;
   waQuotaMonthly?: number;
   waUsedCurrent?: number;
+  waAddonRemaining?: number;
+  totalQuota?: number;
+  remainingQuota?: number;
   isFeedbackEnabled?: boolean;
 }
 
@@ -89,6 +92,7 @@ const DEFAULT_TENANT: TenantSettings = {
   gstInclusive: true,
   planTier: 'TRIAL',
   subscriptionStatus: 'TRIALING',
+  waAddonRemaining: 0,
 };
 
 const VALID_STATUS_FILTERS: OrderStatusFilter[] = [
@@ -265,7 +269,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const [tenant, setTenant] = useState<TenantSettings>(DEFAULT_TENANT);
   const [expiryPopupVisible, setExpiryPopupVisible] = useState(false);
 
-  // Shared SubscriptionModal state across Profile, Renew Popover, and Expired Login
   const [subscriptionModalOpen, setSubscriptionModalOpen] = useState(false);
   const [subscriptionExpiredNotice, setSubscriptionExpiredNotice] = useState(false);
   const wasOwnerLockedRef = useRef(false);
@@ -352,7 +355,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     [effectiveUser?.role, navigatePath],
   );
 
-  // Dynamically lock on expired plan and automatically close + launch Counter page once active
   useEffect(() => {
     if (!currentUser || !isStoreOwner) {
       wasOwnerLockedRef.current = false;
@@ -455,7 +457,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     }
   }, [effectiveUser, activeRoute]);
 
-  // Run /api/v1/auth/me and store settings asynchronously in the background without blocking initial UI paint
   useEffect(() => {
     if (pathname === '/order' || pathname.startsWith('/order/') || pathname.startsWith('/track/')) {
       return;
@@ -463,7 +464,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
     let active = true;
 
-    void apiFetch('/api/v1/auth/me', { suppress401Log: true })
+    void apiFetch('/api/v1/auth/me', { suppress401Log: true, bypassCache: true })
       .then(async (meRes) => {
         if (!active) return;
         if (!meRes?.user) {
@@ -493,6 +494,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
         const settingsRes = await apiFetch('/api/v1/store/settings', {
           suppress401Log: true,
+          bypassCache: true,
         }).catch(() => null);
         if (!active) return;
 
@@ -504,6 +506,18 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
           setTenant((prev) => ({
             ...prev,
             ...mergedTenant,
+            waAddonRemaining:
+              mergedTenant.waAddonRemaining !== undefined
+                ? Number(mergedTenant.waAddonRemaining)
+                : prev.waAddonRemaining ?? 0,
+            waUsedCurrent:
+              mergedTenant.waUsedCurrent !== undefined
+                ? Number(mergedTenant.waUsedCurrent)
+                : prev.waUsedCurrent ?? 0,
+            waQuotaMonthly:
+              mergedTenant.waQuotaMonthly !== undefined
+                ? Number(mergedTenant.waQuotaMonthly)
+                : prev.waQuotaMonthly,
             expressFee:
               mergedTenant.expressFee !== undefined
                 ? Number(mergedTenant.expressFee)
@@ -643,7 +657,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  // Render PublicSitePage immediately for unauthenticated visitors without blocking on /auth/me
   if (!effectiveUser) {
     return (
       <>
@@ -709,7 +722,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  // Non-owner staff blocked view when subscription is expired
   if (subscriptionLocked && !isStoreOwner) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
@@ -799,7 +811,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         canAccessFeedback={isProFeedbackActive}
       />
 
-      {/* Non-blocking 7-day Plan Renewal Notice (shown when active & within 7 days; auto-hides after 1 min) */}
       {!isMandatorySubscriptionLock && expiryPopupVisible && ownerExpiryReminder && (
         <div
           aria-live="polite"
@@ -908,7 +919,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         </div>
       )}
 
-      {/* Store workspace renders in background; locked behind SubscriptionModal until renewed */}
       <main className={`pb-20 lg:pb-0 ${isMandatorySubscriptionLock ? 'pointer-events-none select-none' : ''}`}>
         <Suspense
           fallback={
