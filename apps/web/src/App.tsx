@@ -993,6 +993,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             setSubscriptionModalOpen(false);
           }
         }}
+        onLogout={() => handleProfileMenuAction('logout')}
         user={currentUser || effectiveUser}
         tenant={tenant}
         expiredNotice={subscriptionExpiredNotice || isMandatorySubscriptionLock}
