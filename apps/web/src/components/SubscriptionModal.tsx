@@ -118,6 +118,9 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     isActivePaidSubscription && remainingMs <= SEVEN_DAYS_MS;
 
   const canBuyWaAddon = isActivePaidSubscription;
+  const showLogoutButton = Boolean(
+    onLogout && (!isActivePaidSubscription || mandatory || isPeriodExpired),
+  );
 
   const formattedExpiry =
     activeExpiry && !Number.isNaN(expiryMs)
@@ -370,6 +373,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               );
               setSubmitting(false);
               setSelectedPackCode(null);
+              onClose();
             } catch (err: any) {
               const msg = err?.message || 'Top-up verification failed.';
               setErrorMessage(msg);
@@ -451,6 +455,10 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
               }),
             });
 
+            const fallbackPeriodEnd = new Date(
+              Date.now() + (selectedCycle === 'ANNUAL' ? 365 : 30) * 24 * 60 * 60 * 1000,
+            ).toISOString();
+
             const refreshedTenant = verifyRes?.tenant
               ? { ...tenant, ...verifyRes.tenant }
               : {
@@ -460,6 +468,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   waQuotaMonthly: getQuotaForTier(selectedPlanTier),
                   waAddonRemaining: waAddonRemaining + addonMessages,
                   subscriptionStatus: 'ACTIVE',
+                  currentPeriodEnd: fallbackPeriodEnd,
                 };
 
             onSubscriptionUpdated?.(refreshedTenant);
@@ -470,9 +479,8 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 : `Plan updated to ${selectedPlanTier} (${selectedCycle.toLowerCase()}).`,
             );
             setSubmitting(false);
-            if (!mandatory) {
-              onClose();
-            }
+            setSelectedPackCode(null);
+            onClose();
           } catch (err: any) {
             const msg = err?.message || 'Payment verification failed.';
             setErrorMessage(msg);
@@ -527,8 +535,8 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             </p>
           </div>
 
-          {mandatory ? (
-            onLogout ? (
+          <div className="flex items-center gap-2 shrink-0">
+            {showLogoutButton && (
               <button
                 type="button"
                 onClick={onLogout}
@@ -536,19 +544,20 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 text-rose-600 text-xs font-semibold transition disabled:opacity-50 shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
+                <span>Log Out</span>
               </button>
-            ) : null
-          ) : (
-            <button
-              type="button"
-              onClick={requestClose}
-              className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
-              aria-label="Close modal"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          )}
+            )}
+            {!mandatory && (
+              <button
+                type="button"
+                onClick={requestClose}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Body */}
