@@ -7,20 +7,23 @@ import {
   Req,
 } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'crypto';
-import Razorpay from 'razorpay';
+import Razorpay = require('razorpay');
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { WA_ADDON_PACK_MAP, WaAddonPackCode } from '../../common/billing/wa-plans.config';
 
+const RazorpayCtor =
+  (Razorpay as unknown as { default?: typeof Razorpay }).default || Razorpay;
+
 @Controller(['billing/topup', 'api/v1/billing/topup'])
 export class WaTopupController {
-  private readonly razorpay: Razorpay;
+  private readonly razorpay: InstanceType<typeof RazorpayCtor>;
 
   constructor(private readonly prisma: PrismaService) {
     const keyId = process.env.RAZORPAY_KEY_ID || '';
     const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
-    this.razorpay = new Razorpay({
+    this.razorpay = new RazorpayCtor({
       key_id: keyId,
       key_secret: keySecret,
     });
