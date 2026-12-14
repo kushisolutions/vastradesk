@@ -129,6 +129,12 @@ export class WhatsAppWorker implements OnModuleInit {
     })}`;
   }
 
+  private formatPlainAmount(amount: number): string {
+    const rounded = Number((Number(amount) || 0).toFixed(2));
+    const isWhole = Math.abs(rounded - Math.round(rounded)) < 0.005;
+    return isWhole ? String(Math.round(rounded)) : rounded.toFixed(2);
+  }
+
   private formatPaymentMode(raw?: string | null): string {
     const up = String(raw || '').trim().toUpperCase();
     if (!up) return '';
@@ -340,85 +346,41 @@ export class WhatsAppWorker implements OnModuleInit {
   }
 
   /**
-   * Template 1: ORDER CONFIRMED
+   * Template 1: ORDER CONFIRMED (exact match to Meta approved template)
    */
   composeOrderReceivedMessage(ctx: OrderNotificationContext): string {
-    const pieceLabel = `${ctx.totalPieces} ${ctx.totalPieces === 1 ? 'pc' : 'pcs'}`;
-    const lines: string[] = [
-      `Order confirmed`,
-      `Thank you ${ctx.customerName}!`,
-      '',
-      `Order ${ctx.orderNumber} from ${ctx.businessName} (${pieceLabel} · ${ctx.paymentParenSummary}) has been received.`,
-      ...ctx.itemLines,
-    ];
-
-    if (ctx.hasNotes) {
-      lines.push(`Notes: ${ctx.notesSummary}`);
-    }
-
-    lines.push(
-      `Expected delivery: ${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}.`,
-      '',
-      `Receipt: ${ctx.trackUrl}`,
-    );
-
-    if (ctx.hasPhotos) {
-      lines.push(`Garment photos: ${ctx.photoLinksCompact}`);
-    }
-
-    return lines.join('\n');
+    const plainTotal = this.formatPlainAmount(ctx.totalAmount);
+    const deliveryValue = `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`;
+    return [
+      `Hello ${ctx.customerName},`,
+      `Your order ${ctx.orderNumber} at ${ctx.businessName} (${ctx.totalPieces} items,`,
+      `Total: ₹${plainTotal}) is confirmed.`,
+      `Expected delivery: ${deliveryValue}.`,
+      `Thank you for choosing us 🙂`,
+    ].join('\n');
   }
 
   /**
-   * Template 2: READY FOR PICKUP
+   * Template 2: READY FOR PICKUP (exact match to Meta approved template)
    */
   composeReadyForPickupMessage(ctx: OrderNotificationContext): string {
-    const pieceLabel = `${ctx.totalPieces} ${ctx.totalPieces === 1 ? 'pc' : 'pcs'}`;
-    const readyDetails = [
-      pieceLabel,
-      ctx.rackLocation ? `Rack ${ctx.rackLocation}` : '',
-      ctx.paymentParenSummary,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-
-    const lines: string[] = [
-      `It’s time to pick up your order`,
-      `Thank you ${ctx.customerName}!`,
-      '',
-      `Order ${ctx.orderNumber} from ${ctx.businessName} is ready for pickup (${readyDetails}).`,
-    ];
-
-    if (ctx.storeAddress || ctx.storePhone) {
-      const pickupMeta = [
-        ctx.storeAddress ? `Address: ${ctx.storeAddress}` : '',
-        ctx.storePhone ? `Contact: ${ctx.storePhone}` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      lines.push(pickupMeta);
-    }
-
-    lines.push('', `Receipt: ${ctx.trackUrl}`);
-
-    if (ctx.hasPhotos) {
-      lines.push(`Garment photos: ${ctx.photoLinksCompact}`);
-    }
-
-    return lines.join('\n');
+    return [
+      `Hello ${ctx.customerName},`,
+      `Your order ${ctx.orderNumber} is ready for pickup at ${ctx.businessName}.`,
+      `Please collect it by 6:00 PM today.`,
+      `Thank you for choosing us 🙂`,
+    ].join('\n');
   }
 
   /**
-   * Template 3: ORDER DELIVERED
+   * Template 3: ORDER DELIVERED (exact match to Meta approved template)
    */
   composeOrderDeliveredMessage(ctx: OrderNotificationContext): string {
     return [
-      `Your order has been delivered`,
-      `Thank you ${ctx.customerName}!`,
-      '',
-      `Order ${ctx.orderNumber} from ${ctx.businessName} has been delivered (${ctx.paymentParenSummary}).`,
-      '',
-      `Receipt: ${ctx.trackUrl}`,
+      `Hello ${ctx.customerName},`,
+      `Your order ${ctx.orderNumber} from ${ctx.businessName} was delivered on ${ctx.deliveredDateStr}.`,
+      `We hope you enjoy it.`,
+      `Thank you for choosing us 🙂`,
     ].join('\n');
   }
 
@@ -435,125 +397,37 @@ export class WhatsAppWorker implements OnModuleInit {
     paramCount: number,
   ): string[] {
     if (event === 'ORDER_CREATED') {
-      const itemsSummary = [
-        `${ctx.totalPieces} pcs: ${ctx.itemListCompact}`,
-        ctx.hasNotes ? `Notes: ${ctx.notesSummary}` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
-
-      const deliveryAndReceipt = `${ctx.expectedDeliveryStr}${
-        ctx.isExpress ? ' (Express)' : ''
-      } · Receipt: ${ctx.trackUrl}`;
-
-      if (paramCount === 7) {
-        return [
-          ctx.customerName,
-          ctx.orderNumber,
-          ctx.businessName,
-          itemsSummary,
-          ctx.paymentParenSummary,
-          `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`,
-          ctx.trackUrl,
-        ].map((v) => this.sanitizeMetaParam(v));
-      }
-
-      if (paramCount === 6) {
-        return [
-          ctx.customerName,
-          ctx.orderNumber,
-          ctx.businessName,
-          itemsSummary,
-          ctx.paymentParenSummary,
-          deliveryAndReceipt,
-        ].map((v) => this.sanitizeMetaParam(v));
-      }
-
-      const fullParams = [
+      const plainTotal = this.formatPlainAmount(ctx.totalAmount);
+      const deliveryValue = `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`;
+      const ordered6 = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        itemsSummary,
-        ctx.paymentParenSummary,
-        `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`,
-        ctx.trackUrl,
-        ctx.notesSummary,
-        ctx.priorityLabel,
+        String(ctx.totalPieces),
+        plainTotal,
+        deliveryValue,
       ];
-      return fullParams.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
     if (event === 'ORDER_READY') {
-      const readyDetails = [
-        `${ctx.totalPieces} pcs`,
-        ctx.rackLocation ? `Rack ${ctx.rackLocation}` : '',
-        ctx.paymentParenSummary,
-      ]
-        .filter(Boolean)
-        .join(' · ');
-
-      if (paramCount === 5) {
-        return [
-          ctx.customerName,
-          ctx.orderNumber,
-          ctx.businessName,
-          readyDetails,
-          ctx.trackUrl,
-        ].map((v) => this.sanitizeMetaParam(v));
-      }
-
-      if (paramCount === 4) {
-        const readyWithLink = `${readyDetails} · Receipt: ${ctx.trackUrl}`;
-        return [
-          ctx.customerName,
-          ctx.orderNumber,
-          ctx.businessName,
-          readyWithLink,
-        ].map((v) => this.sanitizeMetaParam(v));
-      }
-
-      const fullParams = [
+      const ordered4 = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        readyDetails,
-        ctx.trackUrl,
-        ctx.storeAddress || 'Store Counter',
-        ctx.storePhone || 'Store Desk',
+        '6:00 PM today',
       ];
-      return fullParams.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
     // ORDER_DELIVERED
-    if (paramCount === 5) {
-      return [
-        ctx.customerName,
-        ctx.orderNumber,
-        ctx.businessName,
-        ctx.paymentParenSummary,
-        ctx.trackUrl,
-      ].map((v) => this.sanitizeMetaParam(v));
-    }
-
-    if (paramCount === 4) {
-      const deliveredWithLink = `${ctx.paymentParenSummary} · Receipt: ${ctx.trackUrl}`;
-      return [
-        ctx.customerName,
-        ctx.orderNumber,
-        ctx.businessName,
-        deliveredWithLink,
-      ].map((v) => this.sanitizeMetaParam(v));
-    }
-
-    const fullParams = [
+    const ordered4 = [
       ctx.customerName,
       ctx.orderNumber,
       ctx.businessName,
-      ctx.paymentParenSummary,
-      ctx.trackUrl,
       ctx.deliveredDateStr,
     ];
-    return fullParams.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
   }
 
   private async postTemplateMessage(params: {
@@ -741,7 +615,7 @@ export class WhatsAppWorker implements OnModuleInit {
       templateName = 'hello_world';
       languageCode = 'en_US';
     } else {
-      const defaultParamCount = event === 'ORDER_CREATED' ? 6 : 5;
+      const defaultParamCount = event === 'ORDER_CREATED' ? 6 : 4;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
     }
