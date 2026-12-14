@@ -9,14 +9,13 @@ import {
   Pencil,
   Trash2,
   Power,
-  CreditCard,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { UpiQrCode } from './UpiQrCode';
 import { toast } from './Toast';
 import { useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
-import { getPlanTierVisual, getStorePlanSummary } from '../lib/planTierTheme';
+import { getStorePlanSummary } from '../lib/planTierTheme';
 
 export type SettingsSection = 'profile' | 'upi' | 'password' | 'staff' | 'billing';
 
@@ -26,6 +25,7 @@ interface ProfileSettingsModalProps {
   onClose: () => void;
   user: any;
   tenant: any;
+  onOpenSubscription?: () => void;
   onUpdated?: (nextUser: any, nextTenant: any) => void;
 }
 
@@ -37,61 +37,13 @@ const SECTION_TITLES: Record<SettingsSection, string> = {
   billing: 'Subscription & Plan',
 };
 
-const TIER_RANK: Record<string, number> = {
-  TRIAL: 0,
-  STARTER: 1,
-  GROWTH: 2,
-  PRO: 3,
-};
-
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-const PLAN_OPTIONS: Array<{
-  tier: 'STARTER' | 'GROWTH' | 'PRO';
-  name: string;
-  monthlyPrice: number;
-  annualPrice: number;
-  waQuota: number;
-  staffLimitLabel: string;
-  maxStaff: number;
-  popular?: boolean;
-}> = [
-  {
-    tier: 'STARTER',
-    name: 'Starter',
-    monthlyPrice: 999,
-    annualPrice: 9990,
-    waQuota: 800,
-    staffLimitLabel: '1 Staff',
-    maxStaff: 1,
-  },
-  {
-    tier: 'GROWTH',
-    name: 'Growth',
-    monthlyPrice: 1499,
-    annualPrice: 14990,
-    waQuota: 2500,
-    staffLimitLabel: 'Up to 5 Staff',
-    maxStaff: 5,
-    popular: true,
-  },
-  {
-    tier: 'PRO',
-    name: 'Pro',
-    monthlyPrice: 2499,
-    annualPrice: 24990,
-    waQuota: 6000,
-    staffLimitLabel: 'Unlimited Staff',
-    maxStaff: 999,
-  },
-];
-
 export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   open,
   initialSection = 'profile',
   onClose,
   user,
   tenant,
+  onOpenSubscription,
   onUpdated,
 }) => {
   const { lang } = useLanguage();
@@ -133,83 +85,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   } | null>(null);
   const [copiedCred, setCopiedCred] = useState(false);
 
-  const [selectedPlanTier, setSelectedPlanTier] = useState<'STARTER' | 'GROWTH' | 'PRO'>(
-    (['STARTER', 'GROWTH', 'PRO'].includes(String(tenant?.planTier || '').toUpperCase())
-      ? String(tenant.planTier).toUpperCase()
-      : 'GROWTH') as 'STARTER' | 'GROWTH' | 'PRO',
-  );
-  const [selectedCycle, setSelectedCycle] = useState<'MONTHLY' | 'ANNUAL'>(
-    String(tenant?.billingCycle || '').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY',
-  );
-  const [initiatingCheckout, setInitiatingCheckout] = useState(false);
-
   const role = String(user?.role || 'OWNER').toUpperCase();
   const isStoreOwner = role === 'OWNER' || role === 'SUPER_ADMIN';
 
   const planSummary = getStorePlanSummary(tenant);
   const currentTier = planSummary.tier;
-  const isTrialAccount = planSummary.isTrial;
   const planVisual = planSummary.visual;
-
-  const currentCycle: 'MONTHLY' | 'ANNUAL' =
-    String(tenant?.billingCycle || '').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
-  const activeExpiry = planSummary.endsAt;
-  const expiryMs = activeExpiry ? new Date(activeExpiry).getTime() : NaN;
-  const remainingMs = !Number.isNaN(expiryMs) ? expiryMs - Date.now() : Infinity;
-
-  const isPeriodExpired = planSummary.accessState === 'EXPIRED';
-  const isActivePaidSubscription =
-    !isTrialAccount && planSummary.accessState === 'ACTIVE';
-  const isWithin7DayRenewalWindow =
-    isActivePaidSubscription && remainingMs <= SEVEN_DAYS_MS;
-
-  const formattedExpiry =
-    activeExpiry && !Number.isNaN(expiryMs)
-      ? new Date(activeExpiry).toLocaleDateString('en-IN', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-        })
-      : null;
-
-  const isPlanSelectableForCycle = (
-    tier: 'STARTER' | 'GROWTH' | 'PRO',
-    cycle: 'MONTHLY' | 'ANNUAL',
-  ) => {
-    if (!isActivePaidSubscription) return true;
-
-    const targetRank = TIER_RANK[tier] || 0;
-    const currentRank = TIER_RANK[currentTier] || 0;
-
-    if (targetRank > currentRank) return true;
-
-    if (targetRank === currentRank) {
-      if (currentCycle === 'MONTHLY' && cycle === 'ANNUAL') return true;
-      if (currentCycle === cycle && isWithin7DayRenewalWindow) return true;
-    }
-
-    return false;
-  };
-
-  const isPlanSelectable = (tier: 'STARTER' | 'GROWTH' | 'PRO') =>
-    isPlanSelectableForCycle(tier, selectedCycle);
-
-  const hasAnyActionablePlan = PLAN_OPTIONS.some((opt) => isPlanSelectable(opt.tier));
-  const isSelectedPlanDisabled =
-    !isPlanSelectable(selectedPlanTier) ||
-    (isActivePaidSubscription && !hasAnyActionablePlan);
-
-  const isSameTierCycleUpgrade =
-    isActivePaidSubscription &&
-    selectedPlanTier === currentTier &&
-    currentCycle === 'MONTHLY' &&
-    selectedCycle === 'ANNUAL';
-
-  const isSameTierEarlyRenewal =
-    isActivePaidSubscription &&
-    selectedPlanTier === currentTier &&
-    currentCycle === selectedCycle &&
-    isWithin7DayRenewalWindow;
 
   const maxStaffCount = planSummary.maxStaff;
   const activeStaffCount = staffList.filter((m) => m.isActive !== false).length;
@@ -218,6 +99,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    if (section === 'billing' && isStoreOwner && onOpenSubscription) {
+      onClose();
+      onOpenSubscription();
+      return;
+    }
+
     setFullName(user?.name || '');
     setPhone(user?.phone || '');
     setStoreName(tenant?.name || '');
@@ -225,44 +112,11 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setExpressFee(String(tenant?.expressFee ?? 40));
     setGstEnabled(Boolean(tenant?.gstEnabled));
     setUpiId(tenant?.upiId || tenant?.upiVpa || '');
-    const initCycle: 'MONTHLY' | 'ANNUAL' =
-      String(tenant?.billingCycle || '').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
-    setSelectedCycle(initCycle);
     setStatusMessage(null);
     setErrorMessage(null);
     setSharedCredential(null);
     setEditingMemberId(null);
     setPendingDeleteStaff(null);
-
-    if (section === 'billing') {
-      const summary = getStorePlanSummary(tenant);
-      const effectiveTier = summary.tier;
-      const initialTier: 'STARTER' | 'GROWTH' | 'PRO' = ['STARTER', 'GROWTH', 'PRO'].includes(
-        effectiveTier,
-      )
-        ? (effectiveTier as 'STARTER' | 'GROWTH' | 'PRO')
-        : 'GROWTH';
-
-      const tierRankVal = TIER_RANK[effectiveTier] || 0;
-      const expRaw = summary.endsAt;
-      const expTime = expRaw ? new Date(expRaw).getTime() : NaN;
-      const remTime = !Number.isNaN(expTime) ? expTime - Date.now() : Infinity;
-      const paidActive = !summary.isTrial && summary.accessState === 'ACTIVE';
-
-      if (paidActive) {
-        const within7Days = remTime <= SEVEN_DAYS_MS;
-        if (within7Days) {
-          setSelectedPlanTier(initialTier);
-        } else {
-          const nextUpgrade = PLAN_OPTIONS.find(
-            (opt) => (TIER_RANK[opt.tier] || 0) > tierRankVal,
-          );
-          setSelectedPlanTier(nextUpgrade ? nextUpgrade.tier : initialTier);
-        }
-      } else {
-        setSelectedPlanTier(initialTier);
-      }
-    }
 
     if (section === 'upi') {
       setTimeout(() => upiInputRef.current?.focus(), 60);
@@ -270,7 +124,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     if (section === 'staff' && isStoreOwner) {
       loadStaff();
     }
-  }, [open, section, user, tenant, isStoreOwner]);
+  }, [open, section, user, tenant, isStoreOwner, onClose, onOpenSubscription]);
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
@@ -291,18 +145,6 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     };
   }, [open]);
 
-  const handleCycleChange = (nextCycle: 'MONTHLY' | 'ANNUAL') => {
-    setSelectedCycle(nextCycle);
-    if (!isPlanSelectableForCycle(selectedPlanTier, nextCycle)) {
-      const firstValid = PLAN_OPTIONS.find((opt) =>
-        isPlanSelectableForCycle(opt.tier, nextCycle),
-      );
-      if (firstValid) {
-        setSelectedPlanTier(firstValid.tier);
-      }
-    }
-  };
-
   const loadStaff = async () => {
     setLoadingStaff(true);
     setErrorMessage(null);
@@ -320,7 +162,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     }
   };
 
-  if (!open) return null;
+  if (!open || (section === 'billing' && isStoreOwner)) return null;
 
   const handleSaveProfileOrUpi = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -456,110 +298,6 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     }
   };
 
-  const handleStartSubscriptionCheckout = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSelectedPlanDisabled) return;
-    setInitiatingCheckout(true);
-    setStatusMessage(null);
-    setErrorMessage(null);
-
-    try {
-      const RazorpayCtor = (window as any).Razorpay;
-      if (typeof RazorpayCtor !== 'function') {
-        throw new Error(
-          'Razorpay Checkout script did not load. Ensure https://checkout.razorpay.com/v1/checkout.js is included.',
-        );
-      }
-
-      const orderRes = await apiFetch('/api/v1/billing/create-order', {
-        method: 'POST',
-        body: JSON.stringify({
-          planTier: selectedPlanTier,
-          billingCycle: selectedCycle,
-        }),
-      });
-
-      const key =
-        (import.meta as any).env?.VITE_RAZORPAY_KEY_ID ||
-        orderRes?.key_id ||
-        '';
-      if (!key) {
-        throw new Error('Missing VITE_RAZORPAY_KEY_ID in frontend environment.');
-      }
-
-      const rzp = new RazorpayCtor({
-        key,
-        amount: orderRes.amount,
-        currency: orderRes.currency || 'INR',
-        name: 'VastraDesk',
-        description: `${selectedPlanTier} (${selectedCycle === 'ANNUAL' ? 'Annual' : 'Monthly'}) Subscription`,
-        order_id: orderRes.order_id,
-        prefill: {
-          name: fullName || user?.name || '',
-          contact: phone || user?.phone || '',
-        },
-        theme: { color: '#4F46E5' },
-        handler: async (response: {
-          razorpay_payment_id: string;
-          razorpay_order_id: string;
-          razorpay_signature: string;
-        }) => {
-          try {
-            const verifyRes = await apiFetch('/api/v1/billing/verify-payment', {
-              method: 'POST',
-              body: JSON.stringify({
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-                planTier: selectedPlanTier,
-                billingCycle: selectedCycle,
-              }),
-            });
-
-            if (verifyRes?.tenant) {
-              onUpdated?.(user, { ...tenant, ...verifyRes.tenant });
-            }
-            toast.success(
-              'Subscription Active',
-              `Plan updated to ${selectedPlanTier} (${selectedCycle.toLowerCase()}).`,
-            );
-            setInitiatingCheckout(false);
-            onClose();
-          } catch (err: any) {
-            const msg = err?.message || 'Payment verification failed.';
-            setErrorMessage(msg);
-            toast.error('Verification Failed', msg);
-            setInitiatingCheckout(false);
-          }
-        },
-        modal: {
-          ondismiss: () => {
-            setInitiatingCheckout(false);
-            setErrorMessage('Payment was cancelled before completion.');
-            toast.error('Payment Cancelled', 'Checkout window closed.');
-          },
-        },
-      });
-
-      rzp.on('payment.failed', (failedEvent: any) => {
-        setInitiatingCheckout(false);
-        const msg =
-          failedEvent?.error?.description ||
-          failedEvent?.error?.reason ||
-          'Razorpay payment failed. Please try again.';
-        setErrorMessage(msg);
-        toast.error('Payment Failed', msg);
-      });
-
-      rzp.open();
-    } catch (err: any) {
-      const msg = err?.message || 'Could not initiate subscription payment.';
-      setErrorMessage(msg);
-      toast.error('Billing Error', msg);
-      setInitiatingCheckout(false);
-    }
-  };
-
   const handleSaveEditStaff = async (memberId: string) => {
     setSavingEdit(true);
     try {
@@ -615,9 +353,6 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setCopiedCred(true);
     setTimeout(() => setCopiedCred(false), 2000);
   };
-
-  const selectedPlanObj = PLAN_OPTIONS.find((p) => p.tier === selectedPlanTier);
-  const selectedPlanLabel = selectedPlanObj?.name || selectedPlanTier;
 
   return (
     <div
@@ -1010,345 +745,6 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               )}
             </div>
           )}
-
-          {section === 'billing' && isStoreOwner && (
-            <form
-              id="billing-checkout-form"
-              onSubmit={handleStartSubscriptionCheckout}
-              className="space-y-4"
-            >
-              {/* Current Active Plan Banner */}
-              <div
-                className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${planVisual.bannerClass}`}
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-700">Current Plan:</span>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full font-extrabold inline-flex items-center gap-1 ${planVisual.badgeClass}`}
-                    >
-                      {planVisual.emoji && <span>{planVisual.emoji}</span>}
-                      <span>
-                        {planVisual.shortLabel}
-                        {!isTrialAccount
-                          ? ` · ${currentCycle === 'ANNUAL' ? 'Annual' : 'Monthly'}`
-                          : ''}
-                      </span>
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                        isPeriodExpired
-                          ? 'bg-rose-100 text-rose-800'
-                          : isWithin7DayRenewalWindow
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      {isPeriodExpired
-                        ? 'EXPIRED'
-                        : isWithin7DayRenewalWindow
-                          ? 'RENEWAL DUE'
-                          : planSummary.stateLabel.toUpperCase()}
-                    </span>
-                  </div>
-                  <p className="text-slate-600 tabular-nums">
-                    {formattedExpiry ? (
-                      <>
-                        {isPeriodExpired ? 'Plan expired on' : 'Plan valid until'}{' '}
-                        <strong className="text-slate-900">{formattedExpiry}</strong> ·{' '}
-                      </>
-                    ) : null}
-                    Monthly WhatsApp Quota:{' '}
-                    <strong className="text-slate-900">
-                      {Number(tenant?.waUsedCurrent ?? 0)} / {planSummary.waQuota}
-                    </strong>{' '}
-                    <span className="text-slate-400">(resets monthly)</span>
-                  </p>
-                </div>
-              </div>
-
-              {/* Billing Cycle Toggle Above Plan Cards */}
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-800">
-                  {isActivePaidSubscription ? 'Upgrade or Extend Plan' : 'Choose a Plan'}
-                </span>
-                <div className="inline-flex items-center gap-2">
-                  <span className="text-[11px] font-semibold text-emerald-700">
-                    Annual saves 2 months
-                  </span>
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-[#F8FAFC] p-0.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => handleCycleChange('MONTHLY')}
-                      className={`px-3 py-1 rounded-lg font-bold transition ${
-                        selectedCycle === 'MONTHLY'
-                          ? 'bg-[#4F46E5] text-white shadow-2xs'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      Monthly
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCycleChange('ANNUAL')}
-                      className={`px-3 py-1 rounded-lg font-bold transition ${
-                        selectedCycle === 'ANNUAL'
-                          ? 'bg-[#4F46E5] text-white shadow-2xs'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      Annual
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-stretch pt-1">
-                {PLAN_OPTIONS.map((opt) => {
-                  const selectable = isPlanSelectable(opt.tier);
-                  const chosen = selectedPlanTier === opt.tier && selectable;
-                  const isCurrentTierCard = currentTier === opt.tier;
-                  const canSwitchToAnnualHere =
-                    isActivePaidSubscription &&
-                    isCurrentTierCard &&
-                    currentCycle === 'MONTHLY' &&
-                    selectedCycle === 'ANNUAL';
-                  const canRenewEarlyHere =
-                    isActivePaidSubscription &&
-                    isCurrentTierCard &&
-                    currentCycle === selectedCycle &&
-                    isWithin7DayRenewalWindow;
-                  const isLowerOrCurrentLocked = isActivePaidSubscription && !selectable;
-                  const price = selectedCycle === 'ANNUAL' ? opt.annualPrice : opt.monthlyPrice;
-
-                  const tv = getPlanTierVisual(opt.tier);
-                  return (
-                    <button
-                      key={opt.tier}
-                      type="button"
-                      disabled={!selectable}
-                      onClick={() => selectable && setSelectedPlanTier(opt.tier)}
-                      className={`text-left rounded-2xl border transition overflow-hidden flex flex-col justify-between ${
-                        !selectable
-                          ? `${tv.cardClass} opacity-65 cursor-not-allowed`
-                          : chosen
-                            ? tv.cardSelectedClass
-                            : tv.cardClass
-                      }`}
-                    >
-                      {opt.popular ? (
-                        <div className="w-full py-1 px-2 bg-[#3F3F46] text-white text-[10px] font-bold tracking-wide text-center">
-                          Most Popular
-                        </div>
-                      ) : null}
-
-                      <div
-                        className={`p-4 flex-1 flex flex-col justify-between gap-2 ${
-                          !opt.popular ? 'pt-6' : ''
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <p className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                            <span>{tv.emoji}</span>
-                            <span>{opt.name}</span>
-                          </p>
-                          {canSwitchToAnnualHere ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
-                              Switch to Annual
-                            </span>
-                          ) : canRenewEarlyHere ? (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
-                              Renew Early
-                            </span>
-                          ) : isCurrentTierCard ? (
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${tv.buttonClass}`}
-                            >
-                              Current Plan
-                            </span>
-                          ) : isLowerOrCurrentLocked ? (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">
-                              Included
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className={`text-lg font-extrabold tabular-nums ${tv.priceClass}`}>
-                          ₹{price.toLocaleString('en-IN')}
-                          <span className="text-[11px] font-medium text-slate-500">
-                            /{selectedCycle === 'ANNUAL' ? 'yr' : 'mo'}
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-slate-600 tabular-nums">
-                          {opt.waQuota.toLocaleString('en-IN')} WA/mo · {opt.staffLimitLabel}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Accepted Payment Methods */}
-              <div
-                className="pt-2.5 border-t border-slate-100 space-y-1.5"
-                aria-label="Accepted payment methods"
-              >
-                <p className="text-[10px] font-semibold tracking-wide text-slate-400 text-center">
-                  All payments accepted
-                </p>
-                <div className="flex flex-nowrap items-center justify-center gap-1.5 overflow-x-auto no-scrollbar">
-                  <span
-                    title="Visa"
-                    aria-label="Visa"
-                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
-                  >
-                    <svg viewBox="0 0 48 16" className="w-6 h-2.5" aria-hidden="true">
-                      <text
-                        x="24"
-                        y="13"
-                        textAnchor="middle"
-                        fill="#1A1F71"
-                        fontFamily="Arial, sans-serif"
-                        fontWeight="900"
-                        fontStyle="italic"
-                        fontSize="13"
-                        letterSpacing="0.5"
-                      >
-                        VISA
-                      </text>
-                    </svg>
-                  </span>
-
-                  <span
-                    title="Mastercard"
-                    aria-label="Mastercard"
-                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
-                  >
-                    <svg viewBox="0 0 36 22" className="w-4 h-3" aria-hidden="true">
-                      <circle cx="13" cy="11" r="8.5" fill="#EB001B" />
-                      <circle cx="23" cy="11" r="8.5" fill="#F79E1B" fillOpacity="0.9" />
-                    </svg>
-                  </span>
-
-                  <span
-                    title="RuPay"
-                    aria-label="RuPay"
-                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
-                  >
-                    <svg viewBox="0 0 60 18" className="w-8 h-2.5" aria-hidden="true">
-                      <text
-                        x="25"
-                        y="13.5"
-                        textAnchor="middle"
-                        fill="#1E3A8A"
-                        fontFamily="Arial, sans-serif"
-                        fontWeight="800"
-                        fontStyle="italic"
-                        fontSize="11.5"
-                      >
-                        RuPay
-                      </text>
-                      <polygon points="48,3 54,9 48,15 50.5,9" fill="#F97316" />
-                      <polygon points="52.5,3 58.5,9 52.5,15 55,9" fill="#16A34A" />
-                    </svg>
-                  </span>
-
-                  <span
-                    title="American Express"
-                    aria-label="American Express"
-                    className="h-5 px-1.5 rounded bg-[#006FCF] border border-[#005BB0] inline-flex items-center justify-center shrink-0 shadow-2xs"
-                  >
-                    <svg viewBox="0 0 42 16" className="w-6 h-2.5" aria-hidden="true">
-                      <text
-                        x="21"
-                        y="12"
-                        textAnchor="middle"
-                        fill="#FFFFFF"
-                        fontFamily="Arial, sans-serif"
-                        fontWeight="900"
-                        fontSize="10"
-                        letterSpacing="0.4"
-                      >
-                        AMEX
-                      </text>
-                    </svg>
-                  </span>
-
-                  <span
-                    title="UPI"
-                    aria-label="UPI"
-                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center justify-center shrink-0 shadow-2xs"
-                  >
-                    <svg viewBox="0 0 46 18" className="w-6 h-2.5" aria-hidden="true">
-                      <text
-                        x="17"
-                        y="13.5"
-                        textAnchor="middle"
-                        fill="#334155"
-                        fontFamily="Arial, sans-serif"
-                        fontWeight="900"
-                        fontStyle="italic"
-                        fontSize="12"
-                      >
-                        UPI
-                      </text>
-                      <polygon points="32,3 38,9 32,15 34.5,9" fill="#F97316" />
-                      <polygon points="36.5,3 42.5,9 36.5,15 39,9" fill="#16A34A" />
-                    </svg>
-                  </span>
-
-                  <span
-                    title="PhonePe"
-                    aria-label="PhonePe"
-                    className="h-5 px-1.5 rounded bg-[#5F259F] inline-flex items-center justify-center shrink-0 shadow-2xs"
-                  >
-                    <svg viewBox="0 0 24 24" className="w-3 h-3 shrink-0" fill="none" aria-hidden="true">
-                      <path
-                        d="M7 7.5h10M13.5 7.5v9M13.5 11.2c0 2-1.4 3.2-3.3 3.2-1.5 0-2.5-.9-2.5-2.3 0-1.3.9-2.2 2.2-2.2h3.6"
-                        stroke="#FFFFFF"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M12.2 5.2l2.3 2.3"
-                        stroke="#FFFFFF"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </span>
-
-                  <span
-                    title="Google Pay"
-                    aria-label="Google Pay"
-                    className="h-5 px-1.5 rounded bg-white border border-slate-200 inline-flex items-center gap-0.5 justify-center shrink-0 shadow-2xs"
-                  >
-                    <svg viewBox="0 0 24 24" className="w-2.5 h-2.5 shrink-0" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M20.64 12.2c0-.64-.06-1.25-.16-1.84H12v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 21c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.83.86-3.04.86-2.34 0-4.33-1.58-5.04-3.7H3.95v2.33A9 9 0 0 0 12 21Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M6.96 13.72A5.4 5.4 0 0 1 6.68 12c0-.6.1-1.18.28-1.72V7.95H3.95A9 9 0 0 0 3 12c0 1.45.35 2.82.95 4.05l3.01-2.33Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 6.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C16.46 3.9 14.43 3 12 3a9 9 0 0 0-8.05 4.95l3.01 2.33c.71-2.12 2.7-3.7 5.04-3.7Z"
-                      />
-                    </svg>
-                    <span className="text-[9px] font-bold text-slate-600 tracking-tight leading-none">
-                      Pay
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </form>
-          )}
         </div>
 
         {/* Bottom-Right Actions Footer */}
@@ -1406,38 +802,6 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             >
               {creatingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>{tr('Create Staff Login', lang)}</span>
-            </button>
-          )}
-
-          {section === 'billing' && isStoreOwner && (
-            <button
-              type="submit"
-              form="billing-checkout-form"
-              disabled={initiatingCheckout || isSelectedPlanDisabled}
-              className="px-5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              {initiatingCheckout ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CreditCard className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {!hasAnyActionablePlan && isActivePaidSubscription
-                  ? 'Top Tier Active'
-                  : isSelectedPlanDisabled
-                    ? 'Select an Upgrade Plan'
-                    : isSameTierCycleUpgrade
-                      ? `Switch ${selectedPlanLabel} to Annual`
-                      : isSameTierEarlyRenewal
-                        ? `Renew ${selectedPlanLabel} (+${
-                            selectedCycle === 'ANNUAL' ? '365' : '30'
-                          }d)`
-                        : isActivePaidSubscription
-                          ? `Upgrade to ${selectedPlanLabel}`
-                          : isPeriodExpired && currentTier === selectedPlanTier
-                            ? `Renew ${selectedPlanLabel}`
-                            : 'Continue to Payment'}
-              </span>
             </button>
           )}
         </div>

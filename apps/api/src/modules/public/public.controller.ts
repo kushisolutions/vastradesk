@@ -61,6 +61,10 @@ export class PublicController {
     @Optional() @Inject(EVENT_BUS) private readonly eventBus?: any,
   ) {}
 
+  private get siteVisitDelegate(): any {
+    return (this.prisma as any).siteVisit ?? null;
+  }
+
   private async dispatchOrderWhatsApp(
     tenantId: string,
     orderId: string,
@@ -80,69 +84,69 @@ export class PublicController {
     const totalDays = Math.min(31, Math.max(1, days));
     const startKey = toIstDateKey(new Date());
     return runtimeCache.getOrLoad(`orders:slots:${tenant.id}:${startKey}:${totalDays}`, 15_000, async () => {
-    const endKey = addDaysToDateKey(startKey, totalDays - 1);
-    const { start } = getIstDayBounds(startKey);
-    const { end } = getIstDayBounds(endKey);
+      const endKey = addDaysToDateKey(startKey, totalDays - 1);
+      const { start } = getIstDayBounds(startKey);
+      const { end } = getIstDayBounds(endKey);
 
-    const existingOrders = await this.prisma.order.findMany({
-      where: {
-        tenantId: tenant.id,
-        status: { not: 'CANCELLED' } as any,
-        expectedDeliveryAt: {
-          gte: start,
-          lte: end,
+      const existingOrders = await this.prisma.order.findMany({
+        where: {
+          tenantId: tenant.id,
+          status: { not: 'CANCELLED' } as any,
+          expectedDeliveryAt: {
+            gte: start,
+            lte: end,
+          },
         },
-      },
-      select: {
-        expectedDeliveryAt: true,
-        expressDelivery: true,
-        expressFee: true,
-      } as any,
-    });
+        select: {
+          expectedDeliveryAt: true,
+          expressDelivery: true,
+          expressFee: true,
+        } as any,
+      });
 
-    const totalLimit = Math.max(0, Number(tenant.dailyDeliverySlotLimit || 0));
-    const expressLimit = Math.max(0, Number(tenant.dailyExpressSlotLimit || 0));
-    const countsByDate = new Map<string, { total: number; express: number }>();
+      const totalLimit = Math.max(0, Number(tenant.dailyDeliverySlotLimit || 0));
+      const expressLimit = Math.max(0, Number(tenant.dailyExpressSlotLimit || 0));
+      const countsByDate = new Map<string, { total: number; express: number }>();
 
-    for (const ord of existingOrders as any[]) {
-      const key = toIstDateKey(ord.expectedDeliveryAt);
-      const curr = countsByDate.get(key) || { total: 0, express: 0 };
-      curr.total += 1;
-      if (Boolean(ord.expressDelivery) || Number(ord.expressFee || 0) > 0) {
-        curr.express += 1;
+      for (const ord of existingOrders as any[]) {
+        const key = toIstDateKey(ord.expectedDeliveryAt);
+        const curr = countsByDate.get(key) || { total: 0, express: 0 };
+        curr.total += 1;
+        if (Boolean(ord.expressDelivery) || Number(ord.expressFee || 0) > 0) {
+          curr.express += 1;
+        }
+        countsByDate.set(key, curr);
       }
-      countsByDate.set(key, curr);
-    }
 
-    const slots = [];
-    for (let i = 0; i < totalDays; i++) {
-      const dateKey = addDaysToDateKey(startKey, i);
-      const bucket = countsByDate.get(dateKey) || { total: 0, express: 0 };
-      const totalRemaining = totalLimit > 0 ? Math.max(0, totalLimit - bucket.total) : null;
-      const expressRemaining =
-        expressLimit > 0 ? Math.max(0, expressLimit - bucket.express) : null;
-      const isFull = totalLimit > 0 && bucket.total >= totalLimit;
-      const isExpressFull =
-        isFull || (expressLimit > 0 && bucket.express >= expressLimit);
+      const slots = [];
+      for (let i = 0; i < totalDays; i++) {
+        const dateKey = addDaysToDateKey(startKey, i);
+        const bucket = countsByDate.get(dateKey) || { total: 0, express: 0 };
+        const totalRemaining = totalLimit > 0 ? Math.max(0, totalLimit - bucket.total) : null;
+        const expressRemaining =
+          expressLimit > 0 ? Math.max(0, expressLimit - bucket.express) : null;
+        const isFull = totalLimit > 0 && bucket.total >= totalLimit;
+        const isExpressFull =
+          isFull || (expressLimit > 0 && bucket.express >= expressLimit);
 
-      slots.push({
-        date: dateKey,
-        totalBooked: bucket.total,
-        expressBooked: bucket.express,
+        slots.push({
+          date: dateKey,
+          totalBooked: bucket.total,
+          expressBooked: bucket.express,
+          totalLimit,
+          expressLimit,
+          totalRemaining,
+          expressRemaining,
+          isFull,
+          isExpressFull,
+        });
+      }
+
+      return {
         totalLimit,
         expressLimit,
-        totalRemaining,
-        expressRemaining,
-        isFull,
-        isExpressFull,
-      });
-    }
-
-    return {
-      totalLimit,
-      expressLimit,
-      slots,
-    };
+        slots,
+      };
     });
   }
 
@@ -271,100 +275,100 @@ export class PublicController {
             }),
           ]);
 
-    const categories = globalCatalog.categories as any[];
-    const garmentTypes = globalCatalog.garmentTypes as any[];
-    const services = (globalCatalog.services as any[]).filter((s) => s.isActive !== false);
+        const categories = globalCatalog.categories as any[];
+        const garmentTypes = globalCatalog.garmentTypes as any[];
+        const services = (globalCatalog.services as any[]).filter((s) => s.isActive !== false);
 
-    const svcSettingMap = new Map(serviceSettings.map((s) => [s.serviceId, s.isEnabled]));
-    const enabledServices = services
-      .filter((s) => svcSettingMap.get(s.id) ?? true)
-      .map((s) => ({
-        id: s.id,
-        name: s.name,
-        nameTe: (s as any).nameTe || null,
-        slug: s.slug,
-        sortOrder: s.sortOrder,
-      }));
-    const enabledServiceMap = new Map(enabledServices.map((s) => [s.id, s]));
+        const svcSettingMap = new Map(serviceSettings.map((s) => [s.serviceId, s.isEnabled]));
+        const enabledServices = services
+          .filter((s) => svcSettingMap.get(s.id) ?? true)
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+            nameTe: (s as any).nameTe || null,
+            slug: s.slug,
+            sortOrder: s.sortOrder,
+          }));
+        const enabledServiceMap = new Map(enabledServices.map((s) => [s.id, s]));
 
-    const garmentSettingMap = new Map<string, any>(
-      (garmentSettings as any[]).map((g) => [g.garmentTypeId, g]),
-    );
-    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+        const garmentSettingMap = new Map<string, any>(
+          (garmentSettings as any[]).map((g) => [g.garmentTypeId, g]),
+        );
+        const categoryMap = new Map(categories.map((c) => [c.id, c]));
 
-    const ratesByGarment = new Map<string, any[]>();
-    for (const r of rates as any[]) {
-      const svc = enabledServiceMap.get(r.serviceId);
-      if (!svc) continue;
-      const list = ratesByGarment.get(r.garmentTypeId) || [];
-      list.push({
-        rateId: r.id,
-        serviceId: r.serviceId,
-        serviceName: svc.name,
-        serviceNameTe: svc.nameTe || null,
-        serviceSlug: svc.slug,
-        sortOrder: svc.sortOrder ?? 999,
-        basePrice: Number(r.basePrice),
-      });
-      ratesByGarment.set(r.garmentTypeId, list);
-    }
-    for (const list of ratesByGarment.values()) {
-      list.sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
-    }
+        const ratesByGarment = new Map<string, any[]>();
+        for (const r of rates as any[]) {
+          const svc = enabledServiceMap.get(r.serviceId);
+          if (!svc) continue;
+          const list = ratesByGarment.get(r.garmentTypeId) || [];
+          list.push({
+            rateId: r.id,
+            serviceId: r.serviceId,
+            serviceName: svc.name,
+            serviceNameTe: svc.nameTe || null,
+            serviceSlug: svc.slug,
+            sortOrder: svc.sortOrder ?? 999,
+            basePrice: Number(r.basePrice),
+          });
+          ratesByGarment.set(r.garmentTypeId, list);
+        }
+        for (const list of ratesByGarment.values()) {
+          list.sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
+        }
 
-    const garments = garmentTypes
-      .map((g: any) => {
-        const override = garmentSettingMap.get(g.id);
-        const isEnabled = override ? Boolean(override.isEnabled) : true;
-        if (!isEnabled) return null;
-        const cat = categoryMap.get(g.categoryId);
-        if (!cat) return null;
-        const garmentRates = ratesByGarment.get(g.id) || [];
-        if (garmentRates.length === 0) return null;
+        const garments = garmentTypes
+          .map((g: any) => {
+            const override = garmentSettingMap.get(g.id);
+            const isEnabled = override ? Boolean(override.isEnabled) : true;
+            if (!isEnabled) return null;
+            const cat = categoryMap.get(g.categoryId);
+            if (!cat) return null;
+            const garmentRates = ratesByGarment.get(g.id) || [];
+            if (garmentRates.length === 0) return null;
+
+            return {
+              id: g.id,
+              categoryId: cat.id,
+              categoryName: cat.name,
+              categoryNameTe: (cat as any).nameTe || null,
+              categorySlug: cat.slug,
+              name: g.name,
+              nameTe: g.nameTe || null,
+              slug: g.slug,
+              imageUrl: override?.customImageUrl || g.imageUrl || null,
+              isPopular: override ? Boolean(override.isPopular) : Boolean(g.isPopular),
+              defaultTurnaroundDays: g.defaultTurnaroundDays,
+              rates: garmentRates,
+            };
+          })
+          .filter(Boolean);
 
         return {
-          id: g.id,
-          categoryId: cat.id,
-          categoryName: cat.name,
-          categoryNameTe: (cat as any).nameTe || null,
-          categorySlug: cat.slug,
-          name: g.name,
-          nameTe: g.nameTe || null,
-          slug: g.slug,
-          imageUrl: override?.customImageUrl || g.imageUrl || null,
-          isPopular: override ? Boolean(override.isPopular) : Boolean(g.isPopular),
-          defaultTurnaroundDays: g.defaultTurnaroundDays,
-          rates: garmentRates,
+          store: {
+            id: tenant.id,
+            name: tenant.name,
+            storeCode: tenant.storeCode,
+            planTier: String((tenant as any).planTier || 'TRIAL').toUpperCase(),
+            phone: (tenant as any).phone || '',
+            address: (tenant as any).address || '',
+            upiId: (tenant as any).upiVpa || '',
+            gstEnabled: Boolean((tenant as any).gstEnabled),
+            gstRate: Number((tenant as any).gstRate ?? 18),
+            gstInclusive: Boolean((tenant as any).gstInclusive),
+            expressFee: Number((tenant as any).expressFee ?? 40),
+            dailyDeliverySlotLimit: Number((tenant as any).dailyDeliverySlotLimit ?? 0),
+            dailyExpressSlotLimit: Number((tenant as any).dailyExpressSlotLimit ?? 0),
+          },
+          categories: categories.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            nameTe: c.nameTe || null,
+            slug: c.slug,
+            sortOrder: c.sortOrder,
+          })),
+          services: enabledServices,
+          garments,
         };
-      })
-      .filter(Boolean);
-
-    return {
-      store: {
-        id: tenant.id,
-        name: tenant.name,
-        storeCode: tenant.storeCode,
-        planTier: String((tenant as any).planTier || 'TRIAL').toUpperCase(),
-        phone: (tenant as any).phone || '',
-        address: (tenant as any).address || '',
-        upiId: (tenant as any).upiVpa || '',
-        gstEnabled: Boolean((tenant as any).gstEnabled),
-        gstRate: Number((tenant as any).gstRate ?? 18),
-        gstInclusive: Boolean((tenant as any).gstInclusive),
-        expressFee: Number((tenant as any).expressFee ?? 40),
-        dailyDeliverySlotLimit: Number((tenant as any).dailyDeliverySlotLimit ?? 0),
-        dailyExpressSlotLimit: Number((tenant as any).dailyExpressSlotLimit ?? 0),
-      },
-      categories: categories.map((c: any) => ({
-        id: c.id,
-        name: c.name,
-        nameTe: c.nameTe || null,
-        slug: c.slug,
-        sortOrder: c.sortOrder,
-      })),
-      services: enabledServices,
-      garments,
-    };
       },
     );
 
@@ -751,6 +755,11 @@ export class PublicController {
 
   @Post('analytics/visit')
   async trackVisitorActivity(@Req() req: any, @Body() rawBody: any) {
+    const siteVisit = this.siteVisitDelegate;
+    if (!siteVisit) {
+      return { ok: true };
+    }
+
     let body = rawBody;
     if (typeof rawBody === 'string') {
       try {
@@ -838,7 +847,7 @@ export class PublicController {
         }
       }
 
-      await this.prisma.siteVisit.update({
+      await siteVisit.update({
         where: { visitKey },
         data: {
           ipAddress: resolvedIp,
@@ -865,7 +874,7 @@ export class PublicController {
       userRole: true,
     };
 
-    const existing = await this.prisma.siteVisit.findUnique({
+    const existing = await siteVisit.findUnique({
       where: { visitKey },
       select: visitSelect,
     });
@@ -879,7 +888,7 @@ export class PublicController {
         locationLabel = geo.locationLabel;
       }
       try {
-        await this.prisma.siteVisit.create({
+        await siteVisit.create({
           data: {
             visitKey,
             visitorId,
@@ -908,7 +917,7 @@ export class PublicController {
         });
       } catch (err: any) {
         if (err?.code === 'P2002') {
-          const raced = await this.prisma.siteVisit.findUnique({
+          const raced = await siteVisit.findUnique({
             where: { visitKey },
             select: visitSelect,
           });

@@ -115,6 +115,10 @@ export class AdminController {
     private readonly storeService: StoreService,
   ) {}
 
+  private get siteVisitModel(): any {
+    return (this.prisma as any).siteVisit ?? null;
+  }
+
   private requireSuperAdmin(req: any, authHeader?: string) {
     const claims = verifyRequestSession(req, authHeader);
     if (String(claims.role || '').toUpperCase() !== 'SUPER_ADMIN') {
@@ -585,7 +589,7 @@ export class AdminController {
       });
     }
 
-    let deliveryStatus: 'SENT' | 'PENDING_SHARE' | 'NOT_REQUIRED';
+    let deliveryStatus: 'SENT' | 'PENDING_SHARE' | 'NOT_REQUIRED' = 'NOT_REQUIRED';
     const createdOwner = tenant?.users?.[0] || null;
 
     if (forceChange && plainActivationCode && createdOwner) {
@@ -684,6 +688,7 @@ export class AdminController {
       currentPeriodStart?: string | null;
       currentPeriodEnd?: string | null;
       extendDays?: number;
+      setExpiryInDays?: number; // Temporary test helper for expiry reminder verification
       waQuotaMonthly?: number;
       maxStaffCount?: number;
       notes?: string;
@@ -726,7 +731,22 @@ export class AdminController {
           : null
         : existing.currentPeriodEnd || null;
 
-    if (body.extendDays && Number(body.extendDays) > 0) {
+    // Temporary testing override: set expiry N days from now without shell quoting issues
+    if (
+      typeof body.setExpiryInDays === 'number' &&
+      Number.isFinite(body.setExpiryInDays) &&
+      body.setExpiryInDays >= 0
+    ) {
+      const targetExpiry = new Date(
+        Date.now() + Math.floor(body.setExpiryInDays) * 24 * 60 * 60 * 1000,
+      );
+      if (isTrial) {
+        nextTrialEndsAt = targetExpiry;
+      } else {
+        nextPeriodStart = new Date();
+        nextPeriodEnd = targetExpiry;
+      }
+    } else if (body.extendDays && Number(body.extendDays) > 0) {
       const addMs = Number(body.extendDays) * 24 * 60 * 60 * 1000;
       if (isTrial) {
         const baseMs = Math.max(
@@ -805,7 +825,12 @@ export class AdminController {
 
     runtimeCache.invalidateTenant(id);
     runtimeCache.invalidatePrefix('public:stores');
-    return updated;
+    return {
+      ...updated,
+      ...(typeof body.setExpiryInDays === 'number'
+        ? { _temporaryTestExpiryAppliedInDays: body.setExpiryInDays }
+        : {}),
+    };
   }
 
   @Patch('tenants/:id')
@@ -994,6 +1019,24 @@ export class AdminController {
   ) {
     this.requireSuperAdmin(req, authHeader);
 
+    const siteVisit = this.siteVisitModel;
+    if (!siteVisit) {
+      return {
+        summary: {
+          totalVisits: 0,
+          uniqueVisitors: 0,
+          uniqueIps: 0,
+          liveActiveNow: 0,
+          avgDurationSeconds: 0,
+          fullScrollCount: 0,
+          fullScrollRatePct: 0,
+          deviceBreakdown: { Mobile: 0, Tablet: 0, Desktop: 0 },
+          topPages: [],
+        },
+        visits: [],
+      };
+    }
+
     const range = String(rangeRaw || '7d').trim().toLowerCase();
     const now = new Date();
     let sinceDate: Date | null = null;
@@ -1009,7 +1052,7 @@ export class AdminController {
     }
 
     const windowWhere: any = sinceDate ? { startedAt: { gte: sinceDate } } : {};
-    const allWindowRows = await this.prisma.siteVisit.findMany({
+    const allWindowRows = await siteVisit.findMany({
       where: windowWhere,
       select: {
         visitorId: true,
@@ -1112,7 +1155,7 @@ export class AdminController {
       ? Math.max(10, Math.min(250, Math.round(parsedLimit)))
       : 150;
 
-    const visits = await this.prisma.siteVisit.findMany({
+    const visits = await siteVisit.findMany({
       where: listWhere,
       orderBy: { lastSeenAt: 'desc' },
       take,
@@ -1165,15 +1208,20 @@ export class AdminController {
     @Query('olderThanDays') olderThanDaysRaw?: string,
   ) {
     this.requireSuperAdmin(req, authHeader);
+    const siteVisit = this.siteVisitModel;
+    if (!siteVisit) {
+      return { deleted: 0 };
+    }
+
     const days = Number(olderThanDaysRaw);
     if (Number.isFinite(days) && days > 0) {
       const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-      const res = await this.prisma.siteVisit.deleteMany({
+      const res = await siteVisit.deleteMany({
         where: { lastSeenAt: { lt: cutoff } },
       });
       return { deleted: res.count };
     }
-    const res = await this.prisma.siteVisit.deleteMany({});
+    const res = await siteVisit.deleteMany({});
     return { deleted: res.count };
   }
 }

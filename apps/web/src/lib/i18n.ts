@@ -1,10 +1,10 @@
 import { AppLanguage } from './useLanguage';
 
 /**
- * Full-application English -> Telugu UI translation dictionary.
- * Covers navigation, headers, POS counter billing, Orders & Racks,
- * Services & Pricing, Reports & Insights, Profile/Staff modals,
- * Customer Online Ordering, Digital Receipt, and Login/Tracking steps.
+- Full-application English -> Telugu UI translation dictionary.
+- Covers navigation, headers, POS counter billing, Orders & Racks,
+- Services & Pricing, Reports & Insights, Profile/Staff modals,
+- Customer Online Ordering, Digital Receipt, and Login/Tracking steps.
  */
 const EN_TO_TE: Record<string, string> = {
   // Store Header & Navigation
@@ -15,7 +15,7 @@ const EN_TO_TE: Record<string, string> = {
   'Reports & Insights': 'నివేదికలు & విశ్లేషణ',
   '⭐ Customer Feedback': '⭐ కస్టమర్ ఫీడ్‌బ్యాక్',
   'Feedback': 'ఫీడ్‌బ్యాక్',
-  'powered by VastraDesk': 'VastraDesk ఆధారితం',
+  'powered by Vastra Desk': 'Vastra Desk ఆధారితం',
   'Store Owner': 'షాపు యజమాని',
   'Counter Staff': 'కౌంటర్ సిబ్బంది',
   'Manage Profile & Store': 'ప్రొఫైల్ & దుకాణం వివరాలు',

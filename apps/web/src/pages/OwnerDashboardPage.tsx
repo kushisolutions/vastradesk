@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   IndianRupee,
   Wallet,
@@ -9,10 +9,14 @@ import {
   AlertTriangle,
   KeyRound,
   ShoppingBag,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import { StoreReport, StaffMember, ReportRange } from '../types';
 
 interface OwnerDashboardPageProps {
+  tenant?: any;
+  onOpenSubscription?: () => void;
   report: StoreReport | null;
   reportRange: ReportRange;
   customFrom: string;
@@ -36,7 +40,90 @@ const RANGES: { id: ReportRange; label: string }[] = [
   { id: 'custom', label: 'Custom Dates' },
 ];
 
+const EXPIRY_REMINDER_AUTO_HIDE_MS = 60_000; // 1 minute
+
+// Set to a number (e.g. 3) only when locally testing; keep null for real tenant expiry dates
+const TEST_EXPIRY_IN_DAYS: number | null = null;
+
+function resolvePlanExpiryReminder(tenant?: any, testDaysOverride?: number | null) {
+  const hasTestOverride =
+    typeof testDaysOverride === 'number' &&
+    Number.isFinite(testDaysOverride) &&
+    testDaysOverride >= 0;
+
+  if (!tenant && !hasTestOverride) {
+    return null;
+  }
+
+  const accountStatus = String(tenant?.status || '').trim().toUpperCase();
+  const rawTier = String(tenant?.planTier || '').trim().toUpperCase();
+  const rawStatus = String(tenant?.subscriptionStatus || tenant?.status || '')
+    .trim()
+    .toUpperCase();
+
+  if (accountStatus === 'SUSPENDED' || rawStatus === 'EXPIRED') {
+    return null;
+  }
+
+  const isTrial =
+    rawTier === 'TRIAL' ||
+    rawStatus === 'TRIALING' ||
+    accountStatus === 'TRIAL' ||
+    !rawTier;
+
+  const endsAtRaw = isTrial
+    ? tenant?.trialEndsAt || tenant?.currentPeriodEnd || null
+    : tenant?.currentPeriodEnd || tenant?.trialEndsAt || null;
+
+  if (!endsAtRaw && !hasTestOverride) return null;
+
+  const expiryMs = hasTestOverride
+    ? Date.now() + Math.floor(testDaysOverride) * 24 * 60 * 60 * 1000
+    : new Date(endsAtRaw).getTime();
+
+  if (Number.isNaN(expiryMs)) return null;
+
+  const remainingMs = expiryMs - Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
+  // Show only when within 7 days prior to expiry
+  if (remainingMs < 0 || remainingMs > sevenDaysMs) {
+    return null;
+  }
+
+  const daysLeft = Math.max(0, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+  const planDisplayName = isTrial
+    ? '30-Day Free Trial'
+    : rawTier === 'STARTER'
+      ? 'Starter Plan'
+      : rawTier === 'GROWTH'
+        ? 'Growth Plan'
+        : rawTier === 'PRO'
+          ? 'Pro Plan'
+          : rawTier
+            ? `${rawTier} Plan`
+            : 'Current Plan';
+
+  const expiryDateText = new Date(expiryMs).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const reminderKey = `vastradesk_plan_expiry_reminder_${tenant?.id || tenant?.storeCode || 'store'}_${hasTestOverride ? `test_${Math.floor(testDaysOverride)}` : expiryMs}`;
+
+  return {
+    daysLeft,
+    isTrial,
+    planDisplayName,
+    expiryDateText,
+    reminderKey,
+  };
+}
+
 export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
+  tenant,
+  onOpenSubscription,
   report,
   reportRange,
   customFrom,
@@ -61,6 +148,38 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
   const [curPass, setCurPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [passMsg, setPassMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [expiryPopupOpen, setExpiryPopupOpen] = useState(false);
+
+  const expiryReminder = useMemo(
+    () => resolvePlanExpiryReminder(tenant, TEST_EXPIRY_IN_DAYS),
+    [tenant],
+  );
+
+  useEffect(() => {
+    if (!expiryReminder) {
+      setExpiryPopupOpen(false);
+      return;
+    }
+
+    try {
+      if (window.sessionStorage.getItem(expiryReminder.reminderKey) === 'shown') {
+        setExpiryPopupOpen(false);
+        return;
+      }
+      window.sessionStorage.setItem(expiryReminder.reminderKey, 'shown');
+    } catch {
+      // Ignore storage errors in restricted browser modes
+    }
+
+    setExpiryPopupOpen(true);
+
+    const hideTimer = window.setTimeout(() => {
+      setExpiryPopupOpen(false);
+    }, EXPIRY_REMINDER_AUTO_HIDE_MS);
+
+    return () => window.clearTimeout(hideTimer);
+  }, [expiryReminder]);
 
   const handleStaffSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,12 +210,99 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
     }
   };
 
+  const urgencyPhrase = expiryReminder
+    ? expiryReminder.daysLeft === 0
+      ? 'is expiring today'
+      : expiryReminder.daysLeft === 1
+        ? 'is going to expire in 1 day'
+        : `is going to expire in ${expiryReminder.daysLeft} days`
+    : '';
+
   return (
     <div className="space-y-6">
+      {/* Non-blocking 7-day Plan Expiry Reminder (auto-hides after 1 minute) */}
+      {expiryPopupOpen && expiryReminder && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-5 right-4 sm:right-6 z-50 max-w-sm w-[calc(100vw-2rem)] sm:w-96 pointer-events-none"
+        >
+          <div className="pointer-events-auto rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-amber-300/90 dark:border-amber-700/80 shadow-xl overflow-hidden">
+            <div className="p-4 flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                <Clock className="w-4 h-4" />
+              </div>
+
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                    Plan Renewal Reminder
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setExpiryPopupOpen(false)}
+                    aria-label="Close reminder"
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <p className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                  Your{' '}
+                  <span className="text-indigo-600 dark:text-indigo-400">
+                    {expiryReminder.planDisplayName}
+                  </span>{' '}
+                  {urgencyPhrase} ({expiryReminder.expiryDateText}).
+                </p>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {expiryReminder.isTrial
+                    ? 'Upgrade to Starter, Growth, or Pro before trial ends to continue smoothly.'
+                    : 'Renew your subscription before the end date to avoid any pause.'}
+                </p>
+
+                <div className="pt-1.5 flex items-center justify-between gap-2">
+                  {onOpenSubscription ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpiryPopupOpen(false);
+                        onOpenSubscription();
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>{expiryReminder.isTrial ? 'Upgrade Plan' : 'Renew Plan'}</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <span className="text-[10px] text-slate-400">Hides in 1 min</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="h-1 w-full bg-amber-100 dark:bg-amber-950/60">
+              <div
+                style={{ animationDuration: `${EXPIRY_REMINDER_AUTO_HIDE_MS}ms` }}
+                className="h-full bg-amber-500 origin-left animate-[expiryProgressShrink_linear_forwards]"
+              />
+            </div>
+          </div>
+
+          <style>{`
+            @keyframes expiryProgressShrink {
+              from { transform: scaleX(1); }
+              to { transform: scaleX(0); }
+            }
+          `}</style>
+        </div>
+      )}
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
-            Shop Sales, Staff & Settings
+            Shop Sales, Staff &amp; Settings
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
             Showing business summary from {report ? `${report.from} to ${report.to}` : 'today'}.
@@ -304,7 +510,7 @@ export const OwnerDashboardPage: React.FC<OwnerDashboardPageProps> = ({
         <div className="space-y-6">
           <div className="smooth-card p-5 space-y-4">
             <h2 className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Settings className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Shop Name & UPI Payment ID
+              <Settings className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Shop Name &amp; UPI Payment ID
             </h2>
             <form onSubmit={handleSettingsSubmit} className="space-y-3">
               <div className="space-y-1">

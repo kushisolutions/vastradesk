@@ -72,6 +72,12 @@ const CAROUSEL_SLIDES = [
 
 type CarouselSlideId = (typeof CAROUSEL_SLIDES)[number]['id'];
 
+const WA_ADDON_PACKS_DISPLAY = [
+  { price: '₹100', messages: '300 msgs' },
+  { price: '₹200', messages: '650 msgs' },
+  { price: '₹300', messages: '1,050 msgs' },
+] as const;
+
 const HERO_STYLES = `
 @keyframes vdWordEnter {
   0% {
@@ -333,7 +339,7 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to VastraDesk Home</span>
+                <span>Back to Vastra Desk Home</span>
               </a>
             </div>
             {cleanPath === '/privacy-policy' && <PrivacyPolicySection />}
@@ -1125,7 +1131,8 @@ const PricingSection: React.FC<{
         'Custom garment catalog & per-service shop rates',
         'Counter billing, digital receipts & UPI QR display',
         'Rack location tagging & order status workflow',
-        'Up to 800 transactional WhatsApp updates / month',
+        'Up to 700 transactional WhatsApp updates / month',
+        'Expanded monthly WhatsApp notification quota',
         'Owner + 1 counter staff login',
       ],
     },
@@ -1141,7 +1148,8 @@ const PricingSection: React.FC<{
       highlights: [
         'Everything in Starter',
         'Garment condition photo attachments on orders',
-        'Up to 2,500 transactional WhatsApp updates / month',
+        'Up to 2,000 transactional WhatsApp updates / month',
+        'Expanded monthly WhatsApp notification quota',
         'Multiple counter staff logins & owner analytics reports',
       ],
     },
@@ -1155,6 +1163,7 @@ const PricingSection: React.FC<{
       desc: 'For high-volume garment care operators and multi-counter outlets.',
       highlights: [
         'Everything in Growth',
+        'Up to 3,000 transactional WhatsApp updates / month',
         'Expanded monthly WhatsApp notification quota',
         `Dedicated support via ${SUPPORT_EMAIL_LABEL}`,
       ],
@@ -1184,57 +1193,80 @@ const PricingSection: React.FC<{
           {plans.map((plan) => {
             const tv = getPlanTierVisual(plan.tier);
             return (
-            <div
-              key={plan.name}
-              className={`h-full rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-6 border transition ${
-                plan.featured ? tv.cardSelectedClass : tv.cardClass
-              }`}
-            >
-              <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-                    <span className="text-xl leading-none" aria-hidden="true">{tv.emoji}</span>
-                    <span>{plan.name}</span>
-                  </h3>
-                  <span
-                    className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${tv.badgeClass}`}
-                  >
-                    {plan.badge}
-                  </span>
-                </div>
-
-                <div className="tabular-nums">
-                  <span className={`text-3xl font-extrabold ${tv.priceClass}`}>
-                    {plan.price}
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    {' '}
-                    {plan.period} (excl. taxes)
-                  </span>
-                </div>
-
-                <p className="text-xs text-slate-700 leading-relaxed">{plan.desc}</p>
-
-                <ul className="space-y-2.5 pt-3 border-t border-slate-900/10 text-xs text-slate-700">
-                  {plan.highlights.map((h) => (
-                    <li key={h} className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                      <span className="leading-relaxed">{h}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => onSelectPlan(plan.label)}
-                className={`w-full py-3 rounded-2xl text-xs font-bold transition shadow-xs ${tv.buttonClass}`}
+              <div
+                key={plan.name}
+                className={`h-full rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-6 border transition ${
+                  plan.featured ? tv.cardSelectedClass : tv.cardClass
+                }`}
               >
-                Select {plan.name}
-              </button>
-            </div>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                      <span className="text-xl leading-none" aria-hidden="true">{tv.emoji}</span>
+                      <span>{plan.name}</span>
+                    </h3>
+                    <span
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold shrink-0 ${tv.badgeClass}`}
+                    >
+                      {plan.badge}
+                    </span>
+                  </div>
+
+                  <div className="tabular-nums">
+                    <span className={`text-3xl font-extrabold ${tv.priceClass}`}>
+                      {plan.price}
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      {' '}
+                      {plan.period} (excl. taxes)
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-700 leading-relaxed">{plan.desc}</p>
+
+                  <ul className="space-y-2.5 pt-3 border-t border-slate-900/10 text-xs text-slate-700">
+                    {plan.highlights.map((h) => (
+                      <li key={h} className="flex items-start gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <span className="leading-relaxed">{h}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectPlan(plan.label)}
+                  className={`w-full py-3 rounded-2xl text-xs font-bold transition shadow-xs ${tv.buttonClass}`}
+                >
+                  Select {plan.name}
+                </button>
+              </div>
             );
           })}
+        </div>
+
+        {/* WhatsApp Top-Up Packs */}
+        <div className="rounded-2xl bg-[#F8FAFC] border border-slate-200/90 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <p className="text-xs font-extrabold text-slate-900">
+              Need Extra WhatsApp Notifications? Top-Up Packs for All Plans
+            </p>
+            <p className="text-xs text-slate-600">
+              Add extra transactional WhatsApp message capacity anytime without changing your base plan.
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-2.5 shrink-0">
+            {WA_ADDON_PACKS_DISPLAY.map((pack) => (
+              <div
+                key={pack.price}
+                className="rounded-xl bg-white border border-slate-200 px-3.5 py-2 text-center shadow-2xs"
+              >
+                <p className="text-xs font-extrabold text-[#4F46E5] tabular-nums">{pack.price}</p>
+                <p className="text-[11px] font-bold text-slate-800 tabular-nums">{pack.messages}</p>
+              </div>
+            ))}
+          </div>
         </div>
 
         <p className="text-xs text-slate-500">
