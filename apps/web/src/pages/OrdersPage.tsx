@@ -88,6 +88,18 @@ const EMPTY_COUNTS: Record<OrderStatusFilter, number> = {
   CANCELLED: 0,
 };
 
+function toWholeRupees(val: unknown): number {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num);
+}
+
+function toPaise(val: unknown): number {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num * 100);
+}
+
 function toIsoInputDate(d: Date): string {
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -242,8 +254,8 @@ function parseItemChip(item: OrderLineItem) {
       : '';
   const labelService = servicePart || svcName || '';
   const qty = Number(item.quantity) || 1;
-  const unitPrice = Number(item.unitPrice ?? item.service?.basePrice ?? 0);
-  const lineTotal = qty * unitPrice;
+  const unitPrice = toWholeRupees(item.unitPrice ?? item.service?.basePrice ?? 0);
+  const lineTotal = toWholeRupees(qty * unitPrice);
 
   return {
     id: item.id,
@@ -477,13 +489,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   };
 
   const handleCancelOrder = async (order: OrderRecord) => {
+    const displayTotal = toWholeRupees(order.totalAmount);
     const confirmed = await confirmDialog({
       title: `Cancel Order · ${order.orderNumber}`,
       message: `Are you sure you want to cancel order ${order.orderNumber} for ${
         order.customer?.name || 'Customer'
       }? It will move to the Cancelled filter.`,
       metaLabel: 'Order Total',
-      metaValue: `₹${Number(order.totalAmount || 0)}`,
+      metaValue: `₹${displayTotal}`,
       confirmText: 'Cancel Order',
       cancelText: 'Keep Order',
       destructive: true,
@@ -544,11 +557,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   };
 
   const openDeliverModal = (order: OrderRecord) => {
-    const total = Number(order.totalAmount || 0);
-    const paid = Number(order.paidAmount || 0);
-    const due = Math.max(0, total - paid);
+    const rawDue = Math.max(0, Number(order.totalAmount || 0) - Number(order.paidAmount || 0));
     setCheckoutOrder(order);
-    setCollectAmount(String(due));
+    setCollectAmount(String(toWholeRupees(rawDue)));
     setCollectMode('UPI');
   };
 
@@ -556,10 +567,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     e.preventDefault();
     if (!checkoutOrder) return;
 
-    const total = Number(checkoutOrder.totalAmount || 0);
-    const paid = Number(checkoutOrder.paidAmount || 0);
-    const due = Math.max(0, total - paid);
-    const extraPaid = Math.min(due, Math.max(0, Number(collectAmount) || 0));
+    const rawDue = Math.max(
+      0,
+      Number(checkoutOrder.totalAmount || 0) - Number(checkoutOrder.paidAmount || 0),
+    );
+    const maxDueWhole = toWholeRupees(rawDue);
+    const enteredWhole = toWholeRupees(collectAmount);
+    const extraPaid =
+      collectMode === 'CASH'
+        ? Math.min(maxDueWhole, enteredWhole)
+        : Math.min(rawDue, Math.max(0, Number(collectAmount) || 0));
 
     setCompletingPickup(true);
     try {
@@ -580,7 +597,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 ...rec,
                 status: rec?.status || 'DELIVERED',
                 paidAmount:
-                  rec?.paidAmount !== undefined ? rec.paidAmount : paid + extraPaid,
+                  rec?.paidAmount !== undefined
+                    ? rec.paidAmount
+                    : Number(checkoutOrder.paidAmount || 0) + extraPaid,
               }
             : row,
         ),
@@ -589,7 +608,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       void fetchOrdersPage({ offset: 0, append: false });
       toast.success(
         `Order ${checkoutOrder.orderNumber} delivered`,
-        extraPaid > 0 ? `Collected ₹${extraPaid} via ${collectMode}.` : 'Marked as delivered.',
+        extraPaid > 0
+          ? collectMode === 'UPI'
+            ? `Collected ${toPaise(extraPaid).toLocaleString('en-IN')} paise via UPI.`
+            : `Collected ₹${toWholeRupees(extraPaid).toLocaleString('en-IN')} via CASH.`
+          : 'Marked as delivered.',
       );
     } catch (err: any) {
       toast.error('Delivery failed', err?.message || 'Could not complete delivery.');
@@ -613,6 +636,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     { key: 'YEARLY', label: tr('Yearly', lang) },
     { key: 'CUSTOM', label: tr('Custom Range', lang) },
   ];
+
+  const modalRawDue = checkoutOrder
+    ? Math.max(0, Number(checkoutOrder.totalAmount || 0) - Number(checkoutOrder.paidAmount || 0))
+    : 0;
+  const modalDueWhole = toWholeRupees(modalRawDue);
+  const modalCollectedWhole = toWholeRupees(collectAmount);
+  const modalCollectedPaise = toPaise(collectAmount);
 
   return (
     <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3.5 sm:py-6 space-y-3.5 sm:space-y-5 overflow-x-clip">
@@ -760,10 +790,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             const firstConnectorDone = isReady || isDelivered;
             const secondConnectorDone = isDelivered;
 
-            const expressFeeVal = Number(order.expressFee || 0);
+            const expressFeeVal = toWholeRupees(order.expressFee || 0);
             const isExpressOrder = Boolean(order.expressDelivery) || expressFeeVal > 0;
-            const totalAmount = Number(order.totalAmount || 0);
-            const paidAmount = Number(order.paidAmount || 0);
+            const totalAmount = toWholeRupees(order.totalAmount || 0);
+            const paidAmount = toWholeRupees(order.paidAmount || 0);
             const balanceDue = Math.max(0, totalAmount - paidAmount);
             const isBusy = busyOrderId === order.id;
 
@@ -1155,34 +1185,35 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 flex items-center justify-between text-xs tabular-nums">
                 <span className="font-semibold text-slate-600">{tr('Balance Due', lang)}</span>
                 <span className="text-base font-extrabold text-slate-900">
-                  ₹
-                  {Math.max(
-                    0,
-                    Number(checkoutOrder.totalAmount || 0) -
-                      Number(checkoutOrder.paidAmount || 0),
-                  )}
+                  {collectMode === 'UPI'
+                    ? `${toPaise(modalRawDue).toLocaleString('en-IN')} paise`
+                    : `₹${modalDueWhole.toLocaleString('en-IN')}`}
                 </span>
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-800">
-                  {tr('Amount Collected Now (₹)', lang)}
+                  {collectMode === 'UPI'
+                    ? `${tr('Amount Collected Now', lang)} (Paise)`
+                    : `${tr('Amount Collected Now (₹)', lang)}`}
                 </label>
                 <div className="relative">
                   <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="number"
+                    step={collectMode === 'UPI' ? 'any' : '1'}
                     min={0}
-                    max={Math.max(
-                      0,
-                      Number(checkoutOrder.totalAmount || 0) -
-                        Number(checkoutOrder.paidAmount || 0),
-                    )}
+                    max={collectMode === 'UPI' ? modalRawDue : modalDueWhole}
                     value={collectAmount}
                     onChange={(e) => setCollectAmount(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-bold text-slate-900 tabular-nums"
                   />
                 </div>
+                <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                  {collectMode === 'UPI'
+                    ? `UPI Amount: ${modalCollectedPaise.toLocaleString('en-IN')} paise`
+                    : `Cash Round Figure: ₹${modalCollectedWhole.toLocaleString('en-IN')}`}
+                </p>
               </div>
 
               <div className="flex items-center gap-2">
@@ -1190,7 +1221,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   <button
                     key={tr(m, lang)}
                     type="button"
-                    onClick={() => setCollectMode(m)}
+                    onClick={() => {
+                      setCollectMode(m);
+                      if (m === 'CASH') {
+                        setCollectAmount(String(toWholeRupees(collectAmount)));
+                      }
+                    }}
                     className={`flex-1 py-2 rounded-xl border text-xs font-bold transition ${
                       collectMode === m
                         ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
