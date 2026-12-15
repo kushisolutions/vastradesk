@@ -804,17 +804,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       <CheckCircle2 className="w-3.5 h-3.5" />
                     </span>
                     <span className="truncate">{tr('In Process', lang)}</span>
-                    <span
-                      className={`hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        inProcessDone
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : isInProcess
-                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                            : 'bg-slate-50 text-slate-400 border border-slate-200'
-                      }`}
-                    >
-                      {inProcessDone ? 'Completed' : isInProcess ? 'Current' : 'Pending'}
-                    </span>
+                    {isInProcess && (
+                      <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        Current
+                      </span>
+                    )}
                   </div>
 
                   {/* Connector 1: In Process -> Ready */}
@@ -826,14 +820,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     />
                   </div>
 
-                  {/* Stage 2: Ready (Orange) */}
+                  {/* Stage 2: Ready (Grey until Ready/Delivered, then Orange/Green) */}
                   <div
                     className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
                       readyDone
                         ? 'text-emerald-700 font-bold'
                         : isReady
                           ? 'text-orange-700 font-extrabold'
-                          : 'text-orange-500/80 font-semibold'
+                          : 'text-slate-400 font-semibold'
                     }`}
                   >
                     <span
@@ -842,7 +836,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           ? 'bg-emerald-600 text-white'
                           : isReady
                             ? 'bg-orange-500 text-white ring-4 ring-orange-100'
-                            : 'bg-orange-50 text-orange-500 border border-orange-200'
+                            : 'bg-slate-100 text-slate-400 border border-slate-200'
                       }`}
                     >
                       <PackageCheck className="w-3.5 h-3.5" />
@@ -851,17 +845,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       {tr('Ready', lang)}
                       {order.rackLocation ? ` · ${order.rackLocation}` : ''}
                     </span>
-                    <span
-                      className={`hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        readyDone
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : isReady
-                            ? 'bg-orange-50 text-orange-700 border border-orange-200'
-                            : 'bg-orange-50/70 text-orange-600 border border-orange-200/80'
-                      }`}
-                    >
-                      {readyDone ? 'Completed' : isReady ? 'Current' : 'Pending'}
-                    </span>
+                    {isReady && (
+                      <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
+                        Current
+                      </span>
+                    )}
                   </div>
 
                   {/* Connector 2: Ready -> Delivered */}
@@ -900,17 +888,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     </span>
                     <span className="truncate">
                       {isCancelled ? tr('Cancelled', lang) : tr('Delivered', lang)}
-                    </span>
-                    <span
-                      className={`hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        isDelivered
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : isCancelled
-                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                            : 'bg-slate-50 text-slate-400 border border-slate-200'
-                      }`}
-                    >
-                      {isDelivered ? 'Completed' : isCancelled ? 'Cancelled' : 'Pending'}
                     </span>
                   </div>
                 </div>
