@@ -146,6 +146,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [ownerName, setOwnerName] = useState('');
   const [ownerUsername, setOwnerUsername] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
+  const [ownerAadhaar, setOwnerAadhaar] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('Owner@123');
   const [upiId, setUpiId] = useState('');
   const [planTier, setPlanTier] = useState<AdminPlanTier>('TRIAL');
@@ -338,6 +339,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       ).toISOString();
 
       const cleanedUsername = ownerUsername.trim().toLowerCase() || undefined;
+      const cleanedAadhaar = ownerAadhaar.replace(/\D/g, '') || undefined;
 
       const res = await apiFetch('/api/v1/admin/tenants', {
         method: 'POST',
@@ -346,6 +348,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           ownerName,
           ownerUsername: cleanedUsername,
           ownerPhone,
+          ownerAadhaar: cleanedAadhaar,
           ownerPassword,
           mustChangePassword: true,
           upiId,
@@ -383,6 +386,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       setOwnerName('');
       setOwnerUsername('');
       setOwnerPhone('');
+      setOwnerAadhaar('');
       setOwnerPassword('Owner@123');
       setUpiId('');
       setPlanTier('TRIAL');
@@ -932,7 +936,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 />
                 <input
                   type="text"
-                  placeholder="Owner Login Username (optional)"
+                  placeholder="Owner Login Username"
                   value={ownerUsername}
                   onChange={(e) => setOwnerUsername(e.target.value)}
                   className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-medium"
@@ -948,6 +952,19 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 />
                 <input
                   type="text"
+                  inputMode="numeric"
+                  maxLength={14}
+                  placeholder="Owner Aadhaar Number"
+                  value={ownerAadhaar}
+                  onChange={(e) => {
+                    const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 12);
+                    const formatted = digitsOnly.replace(/(\d{4})(?=\d)/g, '$1 ').trim();
+                    setOwnerAadhaar(formatted);
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-medium tabular-nums"
+                />
+                <input
+                  type="text"
                   required
                   minLength={6}
                   placeholder="Default Temporary Password"
@@ -957,7 +974,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 />
                 <input
                   type="text"
-                  placeholder="Store UPI ID (optional)"
+                  placeholder="Store UPI ID"
                   value={upiId}
                   onChange={(e) => setUpiId(e.target.value)}
                   className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-medium"
@@ -1035,7 +1052,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
                 <input
                   type="text"
-                  placeholder="Subscription / Payment Notes (optional)"
+                  placeholder="Subscription / Payment Notes"
                   value={subscriptionNotes}
                   onChange={(e) => setSubscriptionNotes(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs"
