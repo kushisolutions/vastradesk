@@ -29,6 +29,7 @@ import {
   ArrowRight,
   ReceiptText,
   Lock,
+  Split,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -133,6 +134,38 @@ interface CreatedOrderSlipSnapshot {
   grandTotal: number;
   balanceDue: number;
   garmentPhotos: OrderPhotoProof[];
+}
+
+function toWholeAmount(val: unknown): number {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num);
+}
+
+function formatRupeesNoDecimal(val: unknown): string {
+  return `₹${toWholeAmount(val).toLocaleString('en-IN')}`;
+}
+
+function splitServiceNames(raw: string): string[] {
+  return String(raw || '')
+    .split('+')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function joinServiceNames(names: string[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const n of names) {
+    const clean = String(n || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out.join(' + ');
 }
 
 const CachedGarmentTileVisual: React.FC<{
@@ -547,6 +580,27 @@ export const PosPage: React.FC<PosPageProps> = ({
     return map;
   }, [rates]);
 
+  const computeBundleRateAndPrice = useCallback(
+    (garmentKey: string, serviceNames: string[]): { rateId: string; unitPrice: number } | null => {
+      const cleanNames = joinServiceNames(serviceNames)
+        .split(' + ')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (cleanNames.length === 0) return null;
+
+      let totalUnit = 0;
+      let firstRateId = '';
+      for (const sName of cleanNames) {
+        const mapped = rateLookup.get(`${garmentKey}::${sName.toLowerCase()}`);
+        if (!mapped) return null;
+        if (!firstRateId) firstRateId = mapped.id;
+        totalUnit += toWholeAmount(mapped.basePrice);
+      }
+      return { rateId: firstRateId, unitPrice: toWholeAmount(totalUnit) };
+    },
+    [rateLookup],
+  );
+
   const garmentOptions = useMemo<GarmentOption[]>(() => {
     return catalogGarmentsSeed.map((seed) => {
       const ratesByService = new Map<string, CatalogRateEntry>();
@@ -711,29 +765,79 @@ export const PosPage: React.FC<PosPageProps> = ({
       validMappedSvcs.length === 1
         ? rateLookup.get(`${garment.key}::${validMappedSvcs[0].name.toLowerCase()}`)
         : undefined;
-    const newLineKey = `${garment.key}::${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const defaultServiceName = singleAutoRate ? validMappedSvcs[0].name : '';
+    const defaultRateId = singleAutoRate ? singleAutoRate.id : '';
+    const defaultUnitPrice = singleAutoRate ? toWholeAmount(singleAutoRate.basePrice) : 0;
 
+    let focusKey = '';
     setCart((prev) => {
+      const matchingIdx = prev.findIndex(
+        (c) =>
+          c.garmentKey === garment.key &&
+          String(c.serviceName || '').toLowerCase() === defaultServiceName.toLowerCase() &&
+          !String(c.note || '').trim() &&
+          !String(c.photoUrl || '').trim(),
+      );
+
+      if (matchingIdx !== -1) {
+        const target = prev[matchingIdx];
+        focusKey = target.lineKey;
+        return prev.map((item, idx) =>
+          idx === matchingIdx ? { ...item, quantity: item.quantity + 1 } : item,
+        );
+      }
+
+      const anyExistingIdx = prev.findIndex(
+        (c) =>
+          c.garmentKey === garment.key &&
+          !String(c.note || '').trim() &&
+          !String(c.photoUrl || '').trim(),
+      );
+      if (anyExistingIdx !== -1) {
+        const target = prev[anyExistingIdx];
+        focusKey = target.lineKey;
+        return prev.map((item, idx) =>
+          idx === anyExistingIdx ? { ...item, quantity: item.quantity + 1 } : item,
+        );
+      }
+
+      const newLineKey = `${garment.key}::${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      focusKey = newLineKey;
       const newItem: CartLineItem = {
         lineKey: newLineKey,
-        rateId: singleAutoRate ? singleAutoRate.id : '',
+        rateId: defaultRateId,
         garmentKey: garment.key,
         garmentName: garment.garmentName,
         categoryName: garment.categoryName,
-        serviceName: singleAutoRate ? validMappedSvcs[0].name : '',
-        unitPrice: singleAutoRate ? singleAutoRate.basePrice : 0,
+        serviceName: defaultServiceName,
+        unitPrice: defaultUnitPrice,
         quantity: 1,
       };
-      const next = [...prev, newItem];
-      const existingUnassigned = prev.find((c) => c.garmentKey === garment.key && !c.rateId);
-      if (!singleAutoRate) {
-        setActiveLineKey(existingUnassigned ? existingUnassigned.lineKey : newLineKey);
-      } else {
-        setActiveLineKey(newLineKey);
-      }
-      return next;
+      return [...prev, newItem];
     });
+
+    if (focusKey) setActiveLineKey(focusKey);
     setSelectedGarmentKey(garment.key);
+  };
+
+  const handleSplitSinglePiece = (item: CartLineItem) => {
+    if (item.quantity <= 1) return;
+    const newLineKey = `${item.garmentKey}::${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    setCart((prev) =>
+      prev.flatMap((row) => {
+        if (row.lineKey !== item.lineKey) return [row];
+        return [
+          { ...row, quantity: row.quantity - 1 },
+          {
+            ...row,
+            lineKey: newLineKey,
+            quantity: 1,
+          },
+        ];
+      }),
+    );
+    setSelectedGarmentKey(item.garmentKey);
+    setActiveLineKey(newLineKey);
   };
 
   const handleTileTapIncrement = (garment: GarmentOption) => {
@@ -789,36 +893,6 @@ export const PosPage: React.FC<PosPageProps> = ({
     });
   };
 
-  const handleAssignServiceToLine = (lineKey: string, garmentKey: string, serviceName: string) => {
-    const mappedRate = rateLookup.get(`${garmentKey}::${serviceName.toLowerCase()}`);
-    if (!mappedRate) {
-      showToast(`Price not available for this garment (${serviceName}).`);
-      return;
-    }
-    setCart((prev) => {
-      const next = prev.map((item) =>
-        item.lineKey === lineKey
-          ? {
-              ...item,
-              rateId: mappedRate.id,
-              serviceName,
-              unitPrice: mappedRate.basePrice,
-            }
-          : item,
-      );
-      const nextUnassigned =
-        next.find((c) => c.garmentKey === garmentKey && !c.rateId) ||
-        next.find((c) => !c.rateId);
-      if (nextUnassigned) {
-        setActiveLineKey(nextUnassigned.lineKey);
-        setSelectedGarmentKey(nextUnassigned.garmentKey);
-      } else {
-        setActiveLineKey(lineKey);
-      }
-      return next;
-    });
-  };
-
   const handleToggleService = (svc: EnabledStoreService) => {
     if (!selectedGarment) {
       showToast('Please select a garment first.');
@@ -851,7 +925,7 @@ export const PosPage: React.FC<PosPageProps> = ({
           garmentName: selectedGarment.garmentName,
           categoryName: selectedGarment.categoryName,
           serviceName: svc.name,
-          unitPrice: mappedRate.basePrice,
+          unitPrice: toWholeAmount(mappedRate.basePrice),
           quantity: 1,
           ...(itemNoteDraft.trim() ? { note: itemNoteDraft.trim() } : {}),
           ...(canAttachConditionPhotos && itemPhotoDraft.trim()
@@ -863,7 +937,72 @@ export const PosPage: React.FC<PosPageProps> = ({
       return;
     }
 
-    handleAssignServiceToLine(targetLine.lineKey, selectedGarment.key, svc.name);
+    const currentServices = splitServiceNames(targetLine.serviceName);
+    const existsIdx = currentServices.findIndex(
+      (s) => s.toLowerCase() === svc.name.toLowerCase(),
+    );
+
+    let nextServices: string[];
+    if (existsIdx !== -1) {
+      nextServices = currentServices.filter((_, i) => i !== existsIdx);
+    } else {
+      nextServices = [...currentServices, svc.name];
+    }
+
+    if (nextServices.length === 0) {
+      setCart((prev) =>
+        prev.map((row) =>
+          row.lineKey === targetLine.lineKey
+            ? { ...row, rateId: '', serviceName: '', unitPrice: 0 }
+            : row,
+        ),
+      );
+      setActiveLineKey(targetLine.lineKey);
+      return;
+    }
+
+    const bundle = computeBundleRateAndPrice(selectedGarment.key, nextServices);
+    if (!bundle) {
+      showToast(`Price not available for ${selectedGarment.garmentName} (${svc.name}).`);
+      return;
+    }
+
+    const mergedLabel = joinServiceNames(nextServices);
+
+    setCart((prev) => {
+      const duplicateIdx = prev.findIndex(
+        (row) =>
+          row.lineKey !== targetLine.lineKey &&
+          row.garmentKey === targetLine.garmentKey &&
+          row.serviceName.toLowerCase() === mergedLabel.toLowerCase() &&
+          String(row.note || '').trim() === String(targetLine.note || '').trim() &&
+          String(row.photoUrl || '').trim() === String(targetLine.photoUrl || '').trim(),
+      );
+
+      if (duplicateIdx !== -1) {
+        const dupLine = prev[duplicateIdx];
+        setActiveLineKey(dupLine.lineKey);
+        return prev
+          .filter((row) => row.lineKey !== targetLine.lineKey)
+          .map((row) =>
+            row.lineKey === dupLine.lineKey
+              ? { ...row, quantity: row.quantity + targetLine.quantity }
+              : row,
+          );
+      }
+
+      setActiveLineKey(targetLine.lineKey);
+      return prev.map((row) =>
+        row.lineKey === targetLine.lineKey
+          ? {
+              ...row,
+              rateId: bundle.rateId,
+              serviceName: mergedLabel,
+              unitPrice: bundle.unitPrice,
+            }
+          : row,
+      );
+    });
   };
 
   const handleCartItemQtyDelta = (lineKey: string, delta: number) => {
@@ -933,9 +1072,12 @@ export const PosPage: React.FC<PosPageProps> = ({
         setCart((prev) => {
           if (prev.length === 0) return prev;
           const updated = [...prev];
-          const lastIdx = updated.length - 1;
-          if (!updated[lastIdx].photoUrl) {
-            updated[lastIdx] = { ...updated[lastIdx], photoUrl: uploaded[0].url };
+          const targetIdx = activeCartLine
+            ? updated.findIndex((c) => c.lineKey === activeCartLine.lineKey)
+            : updated.length - 1;
+          const idx = targetIdx !== -1 ? targetIdx : updated.length - 1;
+          if (!updated[idx].photoUrl) {
+            updated[idx] = { ...updated[idx], photoUrl: uploaded[0].url };
           }
           return updated;
         });
@@ -966,9 +1108,12 @@ export const PosPage: React.FC<PosPageProps> = ({
     setCart((prev) => {
       if (prev.length === 0) return prev;
       const updated = [...prev];
-      const lastIdx = updated.length - 1;
-      updated[lastIdx] = {
-        ...updated[lastIdx],
+      const targetIdx = activeCartLine
+        ? updated.findIndex((c) => c.lineKey === activeCartLine.lineKey)
+        : updated.length - 1;
+      const idx = targetIdx !== -1 ? targetIdx : updated.length - 1;
+      updated[idx] = {
+        ...updated[idx],
         ...(cleanNote ? { note: cleanNote } : {}),
         ...(targetPhoto ? { photoUrl: targetPhoto } : {}),
       };
@@ -977,12 +1122,12 @@ export const PosPage: React.FC<PosPageProps> = ({
     setShowNoteDrawer(false);
     showToast(
       cleanPhoto
-        ? 'Note & photo attached to last bill item.'
-        : 'Note attached to last bill item.',
+        ? 'Note & photo attached to selected bill item.'
+        : 'Note attached to selected bill item.',
     );
   };
 
-  const expressFeeUnit = Math.max(0, Number(tenant?.expressFee ?? 40));
+  const expressFeeUnit = toWholeAmount(tenant?.expressFee ?? 40);
   const gstEnabled = Boolean(tenant?.gstEnabled);
   const gstRate = Math.max(0, Number(tenant?.gstRate ?? 18));
   const gstInclusive =
@@ -994,29 +1139,33 @@ export const PosPage: React.FC<PosPageProps> = ({
 
     for (const item of cart) {
       if (item.quantity <= 0) continue;
+      const unitWhole = toWholeAmount(item.unitPrice);
       totalPieces += item.quantity;
-      itemsSubtotal += item.unitPrice * item.quantity;
+      itemsSubtotal += unitWhole * item.quantity;
     }
 
     const expressSlabs = totalPieces > 0 ? Math.ceil(totalPieces / 10) : 0;
-    const appliedExpressFee = expressDelivery && totalPieces > 0 ? expressSlabs * expressFeeUnit : 0;
+    const appliedExpressFee =
+      expressDelivery && totalPieces > 0 ? toWholeAmount(expressSlabs * expressFeeUnit) : 0;
     const preTax = itemsSubtotal + appliedExpressFee;
 
-    let gstAmount = 0;
-    let grandTotal = preTax;
+    let rawGstAmount = 0;
+    let rawGrandTotal = preTax;
 
     if (gstEnabled && gstRate > 0 && preTax > 0) {
       if (gstInclusive) {
-        gstAmount = Number((preTax - preTax / (1 + gstRate / 100)).toFixed(2));
-        grandTotal = Number(preTax.toFixed(2));
+        rawGstAmount = preTax - preTax / (1 + gstRate / 100);
+        rawGrandTotal = preTax;
       } else {
-        gstAmount = Number(((preTax * gstRate) / 100).toFixed(2));
-        grandTotal = Number((preTax + gstAmount).toFixed(2));
+        rawGstAmount = (preTax * gstRate) / 100;
+        rawGrandTotal = preTax + rawGstAmount;
       }
     }
 
-    const advancePaid = Math.min(grandTotal, Math.max(0, Number(advancePaidRaw) || 0));
-    const balanceDue = Math.max(0, Number((grandTotal - advancePaid).toFixed(2)));
+    const gstAmount = toWholeAmount(rawGstAmount);
+    const grandTotal = toWholeAmount(rawGrandTotal);
+    const advancePaid = Math.min(grandTotal, toWholeAmount(advancePaidRaw));
+    const balanceDue = Math.max(0, grandTotal - advancePaid);
 
     return {
       totalPieces,
@@ -1098,7 +1247,7 @@ export const PosPage: React.FC<PosPageProps> = ({
     if (missingSvc) {
       setActiveLineKey(missingSvc.lineKey);
       setSelectedGarmentKey(missingSvc.garmentKey);
-      alert(`Please select a service for ${missingSvc.garmentName}.`);
+      alert(`Please select at least one service for ${missingSvc.garmentName}.`);
       return;
     }
     if (selectedDateBlocked) {
@@ -1123,6 +1272,7 @@ export const PosPage: React.FC<PosPageProps> = ({
         undefined;
       return {
         ...item,
+        unitPrice: toWholeAmount(item.unitPrice),
         ...(note ? { note } : {}),
         ...(photoUrl ? { photoUrl } : {}),
       };
@@ -1238,6 +1388,17 @@ export const PosPage: React.FC<PosPageProps> = ({
     onOrderCreatedRedirect?.();
   };
 
+  const activeLineServiceSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeCartLine || !selectedGarment || activeCartLine.garmentKey !== selectedGarment.key) {
+      return set;
+    }
+    for (const s of splitServiceNames(activeCartLine.serviceName)) {
+      set.add(s.toLowerCase());
+    }
+    return set;
+  }, [activeCartLine, selectedGarment]);
+
   return (
     <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3 sm:py-5 pb-20 lg:pb-5 space-y-3 sm:space-y-4 overflow-x-clip lg:h-[calc(100dvh-4.25rem)] lg:flex lg:flex-col">
       {toastMsg && (
@@ -1311,25 +1472,31 @@ export const PosPage: React.FC<PosPageProps> = ({
                   {tr('Garments', lang)} &amp; {tr('Services', lang)} ({orderSlip.totalPieces} {tr('pcs', lang)})
                 </p>
                 <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 px-3.5">
-                  {orderSlip.items.map((item) => (
-                    <div
-                      key={item.lineKey}
-                      className="py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums"
-                    >
-                      <div>
-                        <p className="font-extrabold text-slate-900">
-                          {tCat(item.garmentName)} ({tCat(item.serviceName)})
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {item.quantity} × ₹{item.unitPrice}
-                          {item.note ? ` · ${item.note}` : ''}
-                        </p>
+                  {orderSlip.items.map((item) => {
+                    const unitWhole = toWholeAmount(item.unitPrice);
+                    const serviceLabels = splitServiceNames(item.serviceName)
+                      .map((s) => tCat(s))
+                      .join(' + ');
+                    return (
+                      <div
+                        key={item.lineKey}
+                        className="py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums"
+                      >
+                        <div>
+                          <p className="font-extrabold text-slate-900">
+                            {tCat(item.garmentName)} ({serviceLabels})
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {item.quantity} × {formatRupeesNoDecimal(unitWhole)}
+                            {item.note ? ` · ${item.note}` : ''}
+                          </p>
+                        </div>
+                        <span className="font-extrabold text-slate-900">
+                          {formatRupeesNoDecimal(unitWhole * item.quantity)}
+                        </span>
                       </div>
-                      <span className="font-extrabold text-slate-900">
-                        ₹{item.unitPrice * item.quantity}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1365,23 +1532,29 @@ export const PosPage: React.FC<PosPageProps> = ({
               <div className="rounded-2xl bg-[#F8FAFC] border border-slate-200/80 p-3.5 space-y-1.5 text-xs tabular-nums">
                 <div className="flex justify-between text-slate-600">
                   <span>{tr('Subtotal', lang)}</span>
-                  <span className="font-bold text-slate-900">₹{orderSlip.itemsSubtotal}</span>
+                  <span className="font-bold text-slate-900">
+                    {formatRupeesNoDecimal(orderSlip.itemsSubtotal)}
+                  </span>
                 </div>
-                {orderSlip.expressFee > 0 && (
+                {toWholeAmount(orderSlip.expressFee) > 0 && (
                   <div className="flex justify-between text-amber-700">
                     <span>{tr('Express Priority', lang)}</span>
-                    <span className="font-bold">+₹{orderSlip.expressFee}</span>
+                    <span className="font-bold">
+                      +{formatRupeesNoDecimal(orderSlip.expressFee)}
+                    </span>
                   </div>
                 )}
-                {orderSlip.gstAmount > 0 && (
+                {toWholeAmount(orderSlip.gstAmount) > 0 && (
                   <div className="flex justify-between text-slate-500">
                     <span>GST</span>
-                    <span className="font-semibold">₹{orderSlip.gstAmount}</span>
+                    <span className="font-semibold">
+                      {formatRupeesNoDecimal(orderSlip.gstAmount)}
+                    </span>
                   </div>
                 )}
                 <div className="pt-1.5 border-t border-slate-200/80 flex justify-between text-sm font-extrabold text-slate-900">
                   <span>{tr('Grand Total', lang)}</span>
-                  <span>₹{orderSlip.grandTotal}</span>
+                  <span>{formatRupeesNoDecimal(orderSlip.grandTotal)}</span>
                 </div>
                 <div className="flex justify-between text-[11px] font-bold text-emerald-700">
                   <span>
@@ -1389,7 +1562,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                       ? `Advance Paid (${orderSlip.advanceMode})`
                       : 'Advance Paid'}
                   </span>
-                  <span>₹{orderSlip.advancePaid}</span>
+                  <span>{formatRupeesNoDecimal(orderSlip.advancePaid)}</span>
                 </div>
                 <div className="flex justify-between text-[11px] text-slate-600">
                   <span>{tr('Payment Mode', lang)}</span>
@@ -1399,7 +1572,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                 </div>
                 <div className="flex justify-between text-xs font-extrabold text-slate-800">
                   <span>{tr('Balance Due', lang)}</span>
-                  <span>₹{orderSlip.balanceDue}</span>
+                  <span>{formatRupeesNoDecimal(orderSlip.balanceDue)}</span>
                 </div>
               </div>
 
@@ -1513,7 +1686,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                   : 'bg-[#4F46E5] text-white'
               }`}
             >
-              {totals.totalPieces} · ₹{totals.grandTotal}
+              {totals.totalPieces} · {formatRupeesNoDecimal(totals.grandTotal)}
             </span>
           )}
         </button>
@@ -1565,8 +1738,6 @@ export const PosPage: React.FC<PosPageProps> = ({
                     </button>
                   )}
                 </div>
-
-
               </div>
 
               <div className="flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0">
@@ -1729,8 +1900,8 @@ export const PosPage: React.FC<PosPageProps> = ({
                     {selectedGarment ? (
                       <>
                         {activeCartLine && activeCartLine.garmentKey === selectedGarment.key && !activeCartLine.rateId
-                          ? (lang === 'te' ? 'సేవను ఎంచుకోండి:' : 'Select service for')
-                          : tr('Enabled services for', lang)}{' '}
+                          ? (lang === 'te' ? 'సేవలను ఎంచుకోండి:' : 'Tap one or more services for')
+                          : tr('Tap services to toggle for', lang)}{' '}
                         <strong className="text-indigo-700">
                           {pickLabel(selectedGarment.garmentName, selectedGarment.garmentNameTe, lang)}
                           {activeCartLine &&
@@ -1783,12 +1954,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                       ? rateLookup.get(`${selectedGarment.key}::${svc.name.toLowerCase()}`)
                       : undefined;
                     const isUnmappedForSelected = Boolean(selectedGarment && !mappedRate);
-                    const isSelectedInBill = Boolean(
-                      selectedGarment &&
-                        activeCartLine &&
-                        activeCartLine.garmentKey === selectedGarment.key &&
-                        activeCartLine.serviceName.toLowerCase() === svc.name.toLowerCase(),
-                    );
+                    const isSelectedInBill = activeLineServiceSet.has(svc.name.toLowerCase());
 
                     return (
                       <button
@@ -1827,7 +1993,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                                 : 'bg-slate-100 text-slate-700'
                             }`}
                           >
-                            ₹{mappedRate.basePrice}
+                            {formatRupeesNoDecimal(mappedRate.basePrice)}
                           </span>
                         )}
                       </button>
@@ -1941,13 +2107,12 @@ export const PosPage: React.FC<PosPageProps> = ({
                 <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
                   {cart.map((item) => {
                     const sameGarmentRows = cart.filter((c) => c.garmentKey === item.garmentKey);
-                    const pieceNum = sameGarmentRows.findIndex((c) => c.lineKey === item.lineKey) + 1;
-                    const showPieceNum = sameGarmentRows.length > 1;
+                    const rowIndex = sameGarmentRows.findIndex((c) => c.lineKey === item.lineKey) + 1;
+                    const showRowBadge = sameGarmentRows.length > 1;
                     const isFocused = activeCartLine?.lineKey === item.lineKey;
-                    const availableServices = enabledServices.filter((svc) =>
-                      Boolean(rateLookup.get(`${item.garmentKey}::${svc.name.toLowerCase()}`)),
-                    );
                     const needsService = !item.rateId || !item.serviceName;
+                    const unitWhole = toWholeAmount(item.unitPrice);
+                    const serviceList = splitServiceNames(item.serviceName);
 
                     return (
                       <div
@@ -1968,10 +2133,10 @@ export const PosPage: React.FC<PosPageProps> = ({
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-extrabold text-slate-900 truncate">
                               {tCat(item.garmentName)}
-                              {showPieceNum ? ` #${pieceNum}` : ''}
+                              {showRowBadge ? ` · Group ${rowIndex}` : ''}
                             </p>
-                            <p className="text-[11px] text-slate-500">
-                              {item.quantity} {tr('pc', lang)} · ₹{item.unitPrice}
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {item.quantity} {tr('pc', lang)} · {formatRupeesNoDecimal(unitWhole)} / pc
                               {item.note ? ` · ${item.note}` : ''}
                               {item.photoUrl ? ' · 📷' : ''}
                             </p>
@@ -2002,7 +2167,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                             </div>
 
                             <span className="text-xs font-extrabold text-slate-900 w-12 text-right">
-                              ₹{item.unitPrice * item.quantity}
+                              {formatRupeesNoDecimal(unitWhole * item.quantity)}
                             </span>
 
                             <button
@@ -2016,39 +2181,40 @@ export const PosPage: React.FC<PosPageProps> = ({
                           </div>
                         </div>
 
-                        <div onClick={(e) => e.stopPropagation()}>
-                          <select
-                            value={item.serviceName}
-                            onChange={(e) =>
-                              handleAssignServiceToLine(
-                                item.lineKey,
-                                item.garmentKey,
-                                e.target.value,
-                              )
-                            }
-                            aria-label={`Select service for ${item.garmentName}`}
-                            className={`w-full px-2.5 py-1.5 rounded-xl border text-[11px] font-bold bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 ${
-                              needsService
-                                ? 'border-amber-400 text-amber-800'
-                                : 'border-slate-200 text-slate-800'
-                            }`}
-                          >
-                            <option value="" disabled>
-                              {lang === 'te'
-                                ? 'సేవను ఎంచుకోండి...'
-                                : 'Select service for this item...'}
-                            </option>
-                            {availableServices.map((svc) => {
-                              const mapped = rateLookup.get(
-                                `${item.garmentKey}::${svc.name.toLowerCase()}`,
-                              );
-                              return (
-                                <option key={svc.id} value={svc.name}>
-                                  {pickLabel(svc.name, svc.nameTe, lang)} — ₹{mapped?.basePrice ?? 0}
-                                </option>
-                              );
-                            })}
-                          </select>
+                        {serviceList.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {serviceList.map((sName) => (
+                              <span
+                                key={sName}
+                                className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200/80 text-[#4338CA] text-[10px] font-bold"
+                              >
+                                {tCat(sName)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between pt-0.5">
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            {needsService
+                              ? 'Select services in Services panel'
+                              : isFocused
+                                ? 'Selected — tap Services to add/remove'
+                                : 'Tap card to edit services'}
+                          </span>
+                          {item.quantity > 1 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSplitSinglePiece(item);
+                              }}
+                              className="text-[10px] font-bold text-[#4338CA] hover:underline inline-flex items-center gap-1"
+                            >
+                              <Split className="w-3 h-3" />
+                              <span>Split 1 pc for different service</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -2276,15 +2442,17 @@ export const PosPage: React.FC<PosPageProps> = ({
                 <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
                   <Zap className="w-3.5 h-3.5 text-amber-500" />
                   <span>
-                    {tr('Express Priority', lang)} (+₹
-                    {totals.totalPieces > 0
-                      ? Math.ceil(totals.totalPieces / 10) * expressFeeUnit
-                      : expressFeeUnit}
+                    {tr('Express Priority', lang)} (+
+                    {formatRupeesNoDecimal(
+                      totals.totalPieces > 0
+                        ? Math.ceil(totals.totalPieces / 10) * expressFeeUnit
+                        : expressFeeUnit,
+                    ).replace(/^₹/, '')}
                     )
                   </span>
                 </span>
                 <p className="text-[10px] font-semibold text-slate-500 mt-0.5 tabular-nums">
-                  ₹{expressFeeUnit} / 10 pcs · 1 Express order/mobile/day
+                  {formatRupeesNoDecimal(expressFeeUnit)} / 10 pcs · 1 Express order/mobile/day
                   {slotLimits.expressLimit > 0 && selectedDateSlot
                     ? ` · ${selectedDateSlot.expressRemaining ?? 0}/${slotLimits.expressLimit} slots left`
                     : ''}
@@ -2318,6 +2486,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                   </span>
                   <input
                     type="number"
+                    step="1"
                     min={0}
                     max={totals.grandTotal || undefined}
                     placeholder="0"
@@ -2334,7 +2503,12 @@ export const PosPage: React.FC<PosPageProps> = ({
                     <button
                       key={tr(mode, lang)}
                       type="button"
-                      onClick={() => setAdvanceMode(mode)}
+                      onClick={() => {
+                        setAdvanceMode(mode);
+                        if (advancePaidRaw) {
+                          setAdvancePaidRaw(String(toWholeAmount(advancePaidRaw)));
+                        }
+                      }}
                       className={`px-3 py-1 rounded-lg transition ${
                         advanceMode === mode
                           ? 'bg-[#4F46E5] text-white'
@@ -2365,12 +2539,16 @@ export const PosPage: React.FC<PosPageProps> = ({
               </div>
               <div className="flex items-center justify-between text-slate-600">
                 <span>{tr('Subtotal', lang)}</span>
-                <span className="font-bold text-slate-900">₹{totals.itemsSubtotal}</span>
+                <span className="font-bold text-slate-900">
+                  {formatRupeesNoDecimal(totals.itemsSubtotal)}
+                </span>
               </div>
               {totals.appliedExpressFee > 0 && (
                 <div className="flex items-center justify-between text-amber-700">
                   <span>{tr('Express Priority', lang)}</span>
-                  <span className="font-bold">+₹{totals.appliedExpressFee}</span>
+                  <span className="font-bold">
+                    +{formatRupeesNoDecimal(totals.appliedExpressFee)}
+                  </span>
                 </div>
               )}
               {gstEnabled && totals.gstAmount > 0 && (
@@ -2378,17 +2556,19 @@ export const PosPage: React.FC<PosPageProps> = ({
                   <span>
                     GST ({gstRate}% {gstInclusive ? 'Incl.' : 'Excl.'})
                   </span>
-                  <span className="font-semibold">₹{totals.gstAmount}</span>
+                  <span className="font-semibold">
+                    {formatRupeesNoDecimal(totals.gstAmount)}
+                  </span>
                 </div>
               )}
               <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between text-sm font-extrabold text-slate-900">
                 <span>{tr('Grand Total', lang)}</span>
-                <span>₹{totals.grandTotal}</span>
+                <span>{formatRupeesNoDecimal(totals.grandTotal)}</span>
               </div>
               {totals.advancePaid > 0 && (
                 <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700">
                   <span>Balance Due at Pickup</span>
-                  <span>₹{totals.balanceDue}</span>
+                  <span>{formatRupeesNoDecimal(totals.balanceDue)}</span>
                 </div>
               )}
             </div>
@@ -2420,7 +2600,7 @@ export const PosPage: React.FC<PosPageProps> = ({
             className="w-full py-3 px-4 rounded-2xl bg-[#161B2E] text-white shadow-xl border border-slate-700 flex items-center justify-between text-xs font-extrabold tabular-nums"
           >
             <span>
-              {totals.totalPieces} {tr('pcs', lang)} · ₹{totals.grandTotal}
+              {totals.totalPieces} {tr('pcs', lang)} · {formatRupeesNoDecimal(totals.grandTotal)}
             </span>
             <span className="inline-flex items-center gap-1.5 text-indigo-300">
               <span>{lang === 'te' ? 'బిల్లు చూడండి' : 'Review Bill'}</span>
