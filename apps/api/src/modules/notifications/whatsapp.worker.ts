@@ -157,7 +157,7 @@ export class WhatsAppWorker implements OnModuleInit {
   }
 
   buildOrderContext(tenant: any, order: any): OrderNotificationContext {
-    const publicBase = (process.env.APP_PUBLIC_URL || 'http://localhost:5173')
+    const publicBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in')
       .trim()
       .replace(/\/$/, '');
     const publicToken = String(order?.publicToken || '').trim();
@@ -167,7 +167,7 @@ export class WhatsAppWorker implements OnModuleInit {
       isProFeedbackActive && order?.feedbackToken ? String(order.feedbackToken).trim() : '';
     const feedbackUrl = feedbackToken ? `${publicBase}/feedback/${feedbackToken}` : '';
 
-    const businessName = String(tenant?.name || 'Laundry Store').trim();
+    const businessName = String(tenant?.name || 'VastraDesk').trim();
     const storePhone = String(tenant?.phone || '').trim();
     const storeAddress = String(tenant?.address || '').trim();
     const customerName = String(order?.customer?.name || 'Customer').trim();
@@ -367,68 +367,47 @@ export class WhatsAppWorker implements OnModuleInit {
   }
 
   composeOrderReceivedMessage(ctx: OrderNotificationContext): string {
-    const serviceTypeLabel = ctx.isExpress ? 'Express Priority' : 'Standard';
+    const itemsDisplay = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
     const lines = [
-      `🎉 *ORDER RECEIVED — ${ctx.businessName}*`,
-      `Hello ${ctx.customerName}, your laundry order has been successfully confirmed!`,
-      `──────────────`,
-      `🧾 *Order ID:* ${ctx.orderNumber}`,
-      `👕 *Total Items:* ${ctx.totalPieces}`,
-      `💰 *Total Amount:* ${ctx.totalFormatted}`,
-      `💵 *Advance Paid:* ${ctx.advanceFormatted}${ctx.paymentModeLabel ? ` (${ctx.paymentModeLabel})` : ''}`,
-      `💳 *Balance Due:* ${ctx.balanceFormatted}`,
-      `📅 *Expected Delivery:* ${ctx.expectedDeliveryStr}`,
-      `⚡ *Service Type:* ${serviceTypeLabel}`,
+      `Hello *${ctx.customerName}*,`,
+      ``,
+      `Your order *${ctx.orderNumber}* at *${ctx.businessName}* has been confirmed.`,
+      `• *Items:* ${itemsDisplay}`,
+      `• *Total Bill:* *${ctx.totalFormatted}*`,
+      `• *Expected Delivery:* ${ctx.expectedDeliveryStr}`,
+      ``,
+      `Tap *View Bill* below to track your order.`,
     ];
-    if (ctx.hasNotes) {
-      lines.push(`📝 *Notes:* ${ctx.notesSummary}`);
-    }
-    lines.push(`🔗 *View Order:* ${ctx.trackUrl}`);
-    if (ctx.storePhone) {
-      lines.push(`📞 *Contact Shop:* ${ctx.storePhone}`);
-    }
-    lines.push(`Thank you for choosing *${ctx.businessName}*!`);
     return lines.join('\n');
   }
 
   composeReadyForPickupMessage(ctx: OrderNotificationContext): string {
+    const itemsDisplay = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
     const lines = [
-      `✅ *YOUR LAUNDRY ORDER IS READY!*`,
-      `Hello ${ctx.customerName}, your laundry is cleaned and ready for pickup!`,
-      `──────────────`,
-      `🧾 *Order ID:* ${ctx.orderNumber}`,
-      `🏪 *Shop:* ${ctx.businessName}`,
-      `📦 *Status:* Ready for Pickup`,
-      `💰 *Pending Amount:* ${ctx.balanceFormatted}`,
-      `Please visit the shop to collect your order.`,
+      `Good news, *${ctx.customerName}*! ✨`,
+      ``,
+      `Your order *${ctx.orderNumber}* at *${ctx.businessName}* is ready for pickup.`,
+      `• *Items:* ${itemsDisplay}`,
+      `• *Balance Due:* *${ctx.balanceFormatted}*`,
+      ``,
+      `Tap *View Bill* below for full details.`,
     ];
-    if (ctx.storeAddress) {
-      lines.push(`📍 *Pickup Address:* ${ctx.storeAddress}`);
-    }
-    lines.push(`🔗 *Track Order:* ${ctx.trackUrl}`);
-    if (ctx.storePhone) {
-      lines.push(`📞 *Contact Shop:* ${ctx.storePhone}`);
-    }
     return lines.join('\n');
   }
 
   composeOrderDeliveredMessage(ctx: OrderNotificationContext): string {
-    const paymentDisplay = ctx.isFullyPaid
-      ? `PAID (${ctx.totalFormatted}${ctx.paymentModeLabel ? ` via ${ctx.paymentModeLabel}` : ''})`
-      : `${ctx.paymentStatusLabel} — Balance Due: ${ctx.balanceFormatted}`;
+    const itemsDisplay = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
+    const paidAmount = ctx.isFullyPaid ? ctx.totalAmount : ctx.advancePaid;
+    const paidDisplay = this.formatInr(paidAmount);
     const lines = [
-      `🎉 *ORDER DELIVERED — ${ctx.businessName}*`,
-      `Hello ${ctx.customerName}, thank you for trusting us!`,
-      `──────────────`,
-      `🧾 *Order ID:* ${ctx.orderNumber}`,
-      `🚚 *Delivered:* ${ctx.deliveredDateStr}`,
-      `💳 *Payment:* ${paymentDisplay}`,
-      `🔗 *View Receipt:* ${ctx.trackUrl}`,
+      `Thank you, *${ctx.customerName}*! ✨`,
+      ``,
+      `Order *${ctx.orderNumber}* from *${ctx.businessName}* has been delivered.`,
+      `• *Items:* ${itemsDisplay}`,
+      `• *Paid:* *${paidDisplay}*`,
+      ``,
+      `Tap *View Bill* below to view your receipt or share quick feedback 😊`,
     ];
-    if (ctx.isProFeedbackActive && ctx.feedbackUrl) {
-      lines.push(`⭐ *Rate Our Service:* ${ctx.feedbackUrl}`);
-    }
-    lines.push(`Thank you for choosing our laundry service!`);
     return lines.join('\n');
   }
 
@@ -449,10 +428,40 @@ export class WhatsAppWorker implements OnModuleInit {
 
   private areTemplateButtonsEnabled(): boolean {
     return (
-      String(process.env.META_WA_ENABLE_BUTTONS || 'false')
+      String(process.env.META_WA_ENABLE_BUTTONS || 'true')
         .trim()
-        .toLowerCase() === 'true'
+        .toLowerCase() !== 'false'
     );
+  }
+
+  private getHeaderImageUrl(): string {
+    const explicitUrl = String(process.env.META_WA_HEADER_IMAGE_URL || '').trim();
+    if (explicitUrl) return explicitUrl;
+    const enableDefaultHeader =
+      String(process.env.META_WA_ENABLE_HEADER_IMAGE || 'false')
+        .trim()
+        .toLowerCase() === 'true';
+    if (!enableDefaultHeader) return '';
+    const publicBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in')
+      .trim()
+      .replace(/\/$/, '');
+    return `${publicBase}/whatsapp-header.jpg`;
+  }
+
+  private buildHeaderComponents(): Array<Record<string, any>> {
+    const imageUrl = this.getHeaderImageUrl();
+    if (!imageUrl) return [];
+    return [
+      {
+        type: 'header',
+        parameters: [
+          {
+            type: 'image',
+            image: { link: imageUrl },
+          },
+        ],
+      },
+    ];
   }
 
   private buildButtonComponents(
@@ -490,6 +499,11 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     paramCount: number,
   ): string[] {
+    const itemsSummary = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
+    const plainTotal = this.formatPlainAmount(ctx.totalAmount);
+    const plainPaid = this.formatPlainAmount(ctx.isFullyPaid ? ctx.totalAmount : ctx.advancePaid);
+    const plainBalance = this.formatPlainAmount(ctx.balanceDue);
+
     if (this.isAmazonTemplateStyle()) {
       if (event === 'ORDER_CREATED') {
         const orderedAmazon9 = [
@@ -497,9 +511,9 @@ export class WhatsAppWorker implements OnModuleInit {
           ctx.customerName,
           ctx.orderNumber,
           String(ctx.totalPieces),
-          this.formatPlainAmount(ctx.totalAmount),
+          plainTotal,
           this.formatPlainAmount(ctx.advancePaid),
-          this.formatPlainAmount(ctx.balanceDue),
+          plainBalance,
           ctx.expectedDeliveryStr,
           ctx.isExpress ? 'Express Priority' : 'Standard',
           ctx.businessName,
@@ -512,7 +526,7 @@ export class WhatsAppWorker implements OnModuleInit {
           ctx.customerName,
           ctx.orderNumber,
           ctx.businessName,
-          this.formatPlainAmount(ctx.balanceDue),
+          plainBalance,
         ];
         return orderedAmazon4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
       }
@@ -531,36 +545,36 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     if (event === 'ORDER_CREATED') {
-      const plainTotal = this.formatPlainAmount(ctx.totalAmount);
-      const deliveryValue = `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`;
       const ordered6 = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        String(ctx.totalPieces),
+        itemsSummary,
         plainTotal,
-        deliveryValue,
+        `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`,
       ];
       return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
     if (event === 'ORDER_READY') {
-      const ordered4 = [
+      const ordered5 = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        '6:00 PM today',
+        itemsSummary,
+        plainBalance,
       ];
-      return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
-    const ordered4 = [
+    const ordered5 = [
       ctx.customerName,
       ctx.orderNumber,
       ctx.businessName,
-      ctx.deliveredDateStr,
+      itemsSummary,
+      plainPaid,
     ];
-    return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
   }
 
   private async postTemplateMessage(params: {
@@ -570,6 +584,7 @@ export class WhatsAppWorker implements OnModuleInit {
     templateName: string;
     languageCode: string;
     bodyParams: string[];
+    headerComponents?: Array<Record<string, any>>;
     buttonComponents?: Array<Record<string, any>>;
   }): Promise<{ ok: boolean; status: number; data: any }> {
     const templatePayload: Record<string, any> = {
@@ -578,6 +593,13 @@ export class WhatsAppWorker implements OnModuleInit {
     };
 
     const components: Array<Record<string, any>> = [];
+    if (
+      params.templateName !== 'hello_world' &&
+      Array.isArray(params.headerComponents) &&
+      params.headerComponents.length > 0
+    ) {
+      components.push(...params.headerComponents);
+    }
     if (params.templateName !== 'hello_world' && params.bodyParams.length > 0) {
       components.push({
         type: 'body',
@@ -727,9 +749,9 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     const createdTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_confirmed';
+      process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_delivered';
     const readyTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_READY?.trim() || 'vastradesk_order_ready';
+      process.env.META_WA_TEMPLATE_ORDER_READY?.trim() || 'vastradesk_order_delivered';
     const deliveredTemplate =
       process.env.META_WA_TEMPLATE_ORDER_DELIVERED?.trim() || 'vastradesk_order_delivered';
     const deliveredProTemplate =
@@ -808,6 +830,7 @@ export class WhatsAppWorker implements OnModuleInit {
     const sendMode = String(process.env.META_WA_SEND_MODE || 'template').trim().toLowerCase();
 
     let bodyParams: string[] = [];
+    let headerComponents: Array<Record<string, any>> = [];
     let buttonComponents: Array<Record<string, any>> = [];
 
     if (useHelloWorld) {
@@ -819,14 +842,15 @@ export class WhatsAppWorker implements OnModuleInit {
         event === 'ORDER_CREATED'
           ? isAmazon
             ? 9
-            : 6
+            : 5
           : event === 'ORDER_READY'
-            ? 4
-            : isAmazon
-              ? 5
-              : 4;
+            ? isAmazon
+              ? 4
+              : 5
+            : 5;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
+      headerComponents = this.buildHeaderComponents();
       buttonComponents = this.buildButtonComponents(ctx, event, useDeliveredProTemplate);
     }
 
@@ -885,6 +909,7 @@ export class WhatsAppWorker implements OnModuleInit {
             templateName,
             languageCode,
             bodyParams,
+            headerComponents,
             buttonComponents,
           });
         }
@@ -896,6 +921,7 @@ export class WhatsAppWorker implements OnModuleInit {
           templateName,
           languageCode,
           bodyParams,
+          headerComponents,
           buttonComponents,
         });
       }
@@ -941,6 +967,7 @@ export class WhatsAppWorker implements OnModuleInit {
             templateName,
             languageCode,
             bodyParams: retryParams,
+            headerComponents,
             buttonComponents,
           });
           metaErrorCode = Number(result.data?.error?.code || 0);

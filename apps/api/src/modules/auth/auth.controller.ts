@@ -1016,46 +1016,108 @@ export class AuthController {
   }
 
   @Post('forgot-lookup')
-  async forgotLookup(@Body() body: { phone?: string; mobile?: string }) {
-    const phone = normalizePhone(body.phone || body.mobile || '');
-    if (!phone || phone.length < 10) {
-      throw new BadRequestException('Enter your registered 10-digit mobile number.');
+  async forgotLookup(
+    @Body() body: { identifier?: string; phone?: string; mobile?: string },
+  ) {
+    const raw = String(body.identifier || body.phone || body.mobile || '').trim();
+    if (!raw) {
+      throw new BadRequestException(
+        'Enter your registered 10-digit mobile number or full name.',
+      );
     }
 
-    const user = await this.findUserWithTenant({ phone });
+    const phone = normalizePhone(raw);
+    const hasPhone = phone.length >= 10;
 
-    if (!user) {
-      throw new NotFoundException('No account found with this mobile number.');
+    const users = await this.prisma.user.findMany({
+      where: hasPhone
+        ? { phone }
+        : {
+            OR: [
+              { name: { contains: raw, mode: 'insensitive' } },
+              { username: { equals: normalizeUsername(raw), mode: 'insensitive' } },
+            ],
+          },
+      include: { tenant: true },
+      take: 5,
+    });
+
+    if (!users.length) {
+      throw new NotFoundException('No account found with this mobile number or name.');
     }
 
+    const accounts = users.map((u: any) => ({
+      userId: u.id,
+      name: u.name,
+      phone: u.phone,
+      role: u.role,
+      storeName: u.tenant?.name || 'VastraDesk Platform',
+      storeCode: u.tenant?.storeCode || 'ADMIN',
+      accountStatus: u.isActive ? 'ACTIVE' : 'INACTIVE',
+    }));
+
+    const first = accounts[0];
     return {
       found: true,
-      name: user.name,
-      phone: user.phone,
-      role: user.role,
-      storeName: user.tenant?.name || 'VastraDesk Platform',
-      storeCode: user.tenant?.storeCode || 'ADMIN',
-      accountStatus: user.isActive ? 'ACTIVE' : 'INACTIVE',
+      accounts,
+      userId: first.userId,
+      name: first.name,
+      phone: first.phone,
+      role: first.role,
+      storeName: first.storeName,
+      storeCode: first.storeCode,
+      accountStatus: first.accountStatus,
     };
   }
 
   @Post('reset-password')
   async resetPassword(
-    @Body() body: { phone?: string; mobile?: string; newPassword?: string },
+    @Body()
+    body: {
+      userId?: string;
+      phone?: string;
+      mobile?: string;
+      verificationCode?: string;
+      newPassword?: string;
+    },
   ) {
+    const userId = String(body.userId || '').trim();
     const phone = normalizePhone(body.phone || body.mobile || '');
     const newPassword = (body.newPassword || '').trim();
+    const verificationCode = String(body.verificationCode || '').trim();
 
-    if (!phone || phone.length < 10) {
+    if (!userId && (!phone || phone.length < 10)) {
       throw new BadRequestException('Enter a valid 10-digit mobile number.');
     }
     if (!newPassword || newPassword.length < 6) {
       throw new BadRequestException('New password must be at least 6 characters.');
     }
 
-    const user = await this.findUserWithTenant({ phone });
+    const user = userId
+      ? await this.findUserByIdWithTenant(userId)
+      : await this.findUserWithTenant({ phone });
+
     if (!user) {
       throw new NotFoundException('No account found with this mobile number.');
+    }
+
+    if (verificationCode) {
+      const roleUpper = String(user.role || '').toUpperCase();
+      if (roleUpper === 'SUPER_ADMIN') {
+        const expectedRecoveryKey = String(
+          process.env.SUPER_ADMIN_RECOVERY_KEY || '',
+        ).trim();
+        if (expectedRecoveryKey && verificationCode !== expectedRecoveryKey) {
+          throw new BadRequestException('Invalid Super Admin Recovery Key.');
+        }
+      } else if (user.tenant?.storeCode) {
+        if (
+          verificationCode.toUpperCase() !==
+          String(user.tenant.storeCode).trim().toUpperCase()
+        ) {
+          throw new BadRequestException('Store Code does not match this account.');
+        }
+      }
     }
 
     try {

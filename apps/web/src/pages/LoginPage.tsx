@@ -47,6 +47,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [selectedAccount, setSelectedAccount] = useState<any | null>(null);
   const [verificationCode, setVerificationCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetDoneMsg, setResetDoneMsg] = useState<string | null>(null);
   const [forgotError, setForgotError] = useState<string | null>(null);
@@ -171,15 +172,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
   const handleLookupAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanLookup = lookupInput.trim();
+    if (!cleanLookup) return;
     setLookingUp(true);
     setForgotError(null);
     setFoundAccounts([]);
     setSelectedAccount(null);
+    setVerificationCode('');
+    setNewPassword('');
+    setShowResetPassword(false);
     setResetDoneMsg(null);
     try {
       const res = await apiFetch('/api/v1/auth/forgot-lookup', {
         method: 'POST',
-        body: JSON.stringify({ identifier: lookupInput }),
+        body: JSON.stringify({ identifier: cleanLookup }),
       });
       const list = res?.accounts || [];
       setFoundAccounts(list);
@@ -196,6 +202,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAccount) return;
+    const cleanCode = verificationCode.trim();
     setResetting(true);
     setForgotError(null);
     try {
@@ -203,13 +210,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         method: 'POST',
         body: JSON.stringify({
           userId: selectedAccount.userId,
-          verificationCode,
+          verificationCode: cleanCode,
           newPassword,
         }),
       });
       setResetDoneMsg(res.message || 'Password updated. You can now sign in.');
       setIdentifier(selectedAccount.phone);
       setPassword('');
+      setVerificationCode('');
+      setNewPassword('');
+      setShowResetPassword(false);
     } catch (err: any) {
       setForgotError(
         err?.message || 'Verification failed. Please check your Store Code or Recovery Key.',
@@ -322,6 +332,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   setMode('forgot');
                   setForgotError(null);
                   setResetDoneMsg(null);
+                  setVerificationCode('');
+                  setNewPassword('');
+                  setShowResetPassword(false);
                 }}
                 className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
               >
@@ -394,6 +407,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 type="text"
                 required
                 maxLength={8}
+                autoComplete="off"
+                data-lpignore="true"
                 placeholder="e.g. A7K9M2P4"
                 value={activationCode}
                 onChange={(e) =>
@@ -411,6 +426,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 type="password"
                 required
                 minLength={6}
+                autoComplete="new-password"
+                data-lpignore="true"
                 placeholder="Choose a strong new password"
                 value={activationNewPassword}
                 onChange={(e) => setActivationNewPassword(e.target.value)}
@@ -426,6 +443,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 type="password"
                 required
                 minLength={6}
+                autoComplete="new-password"
+                data-lpignore="true"
                 placeholder="Re-enter your new password"
                 value={activationConfirmPassword}
                 onChange={(e) => setActivationConfirmPassword(e.target.value)}
@@ -448,7 +467,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           <div className="space-y-4">
             <button
               type="button"
-              onClick={() => setMode('login')}
+              onClick={() => {
+                setMode('login');
+                setVerificationCode('');
+                setNewPassword('');
+                setShowResetPassword(false);
+              }}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-white"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -486,7 +510,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               </div>
             )}
 
-            <form onSubmit={handleLookupAccount} className="space-y-3">
+            <form onSubmit={handleLookupAccount} autoComplete="off" className="space-y-3">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Registered Mobile Number or Full Name
               </label>
@@ -494,6 +518,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 <input
                   type="text"
                   required
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-form-type="other"
                   placeholder="Enter mobile number or full name"
                   value={lookupInput}
                   onChange={(e) => setLookupInput(e.target.value)}
@@ -519,7 +548,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   <button
                     key={acc.userId}
                     type="button"
-                    onClick={() => setSelectedAccount(acc)}
+                    onClick={() => {
+                      setSelectedAccount(acc);
+                      setVerificationCode('');
+                      setNewPassword('');
+                      setShowResetPassword(false);
+                    }}
                     className={`w-full text-left p-3 rounded-xl border transition ${
                       selectedAccount?.userId === acc.userId
                         ? 'border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/40'
@@ -559,7 +593,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   </div>
                 ) : (
                   <form
+                    key={selectedAccount.userId}
                     onSubmit={handleResetPassword}
+                    autoComplete="off"
                     className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3"
                   >
                     <div>
@@ -571,6 +607,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                       <input
                         type="text"
                         required
+                        name="recovery-verification-code"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        data-lpignore="true"
+                        data-form-type="other"
                         placeholder={
                           selectedAccount.role === 'SUPER_ADMIN'
                             ? 'Enter Admin Recovery Key'
@@ -586,15 +628,33 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                       <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                         New Password (min 6 characters)
                       </label>
-                      <input
-                        type="password"
-                        required
-                        minLength={6}
-                        placeholder="Create a strong new password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                      />
+                      <div className="relative">
+                        <input
+                          type={showResetPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          name="recovery-new-password"
+                          autoComplete="new-password"
+                          data-lpignore="true"
+                          data-form-type="other"
+                          placeholder="Create a strong new password"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPassword((s) => !s)}
+                          title={showResetPassword ? 'Hide password' : 'Show password'}
+                          className="p-1 text-slate-400 hover:text-slate-600 absolute right-2.5 top-1/2 -translate-y-1/2"
+                        >
+                          {showResetPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
                     </div>
 
                     <button

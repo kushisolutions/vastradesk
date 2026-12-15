@@ -7,7 +7,7 @@ interface VastraDeskWordmarkProps {
 
 export const VastraDeskWordmark: React.FC<VastraDeskWordmarkProps> = ({
   onDark = false,
-  spaced = true,
+  spaced = false,
 }) => {
   return (
     <span className="inline-flex items-baseline font-extrabold tracking-tight">
