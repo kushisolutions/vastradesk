@@ -494,6 +494,7 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     paramCount: number,
   ): string[] {
+    const itemsSummary = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
     const plainTotal = this.formatPlainAmount(ctx.totalAmount);
     const plainPaid = this.formatPlainAmount(ctx.isFullyPaid ? ctx.totalAmount : ctx.advancePaid);
     const plainBalance = this.formatPlainAmount(ctx.balanceDue);
@@ -539,38 +540,35 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     if (event === 'ORDER_CREATED') {
-      const ordered6 = [
+      const ordered5 = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        String(ctx.totalPieces),
-        plainTotal,
-        ctx.expectedDeliveryStr,
+        itemsSummary,
+        plainPaid,
       ];
-      return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
     if (event === 'ORDER_READY') {
-      const ordered6 = [
+      const ordered5 = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        String(ctx.totalPieces),
+        itemsSummary,
         plainBalance,
-        ctx.expectedDeliveryStr,
       ];
-      return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
-    const ordered6 = [
+    const ordered5 = [
       ctx.customerName,
       ctx.orderNumber,
       ctx.businessName,
-      String(ctx.totalPieces),
+      itemsSummary,
       plainPaid,
-      ctx.deliveredDateStr,
     ];
-    return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
   }
 
   private async postTemplateMessage(params: {
@@ -745,9 +743,9 @@ export class WhatsAppWorker implements OnModuleInit {
     }
 
     const createdTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_delivered';
+      process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_confirmed';
     const readyTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_READY?.trim() || 'vastradesk_order_delivered';
+      process.env.META_WA_TEMPLATE_ORDER_READY?.trim() || 'vastradesk_order_ready';
     const deliveredTemplate =
       process.env.META_WA_TEMPLATE_ORDER_DELIVERED?.trim() || 'vastradesk_order_delivered';
     const deliveredProTemplate =
@@ -838,12 +836,12 @@ export class WhatsAppWorker implements OnModuleInit {
         event === 'ORDER_CREATED'
           ? isAmazon
             ? 9
-            : 6
+            : 5
           : event === 'ORDER_READY'
             ? isAmazon
               ? 4
-              : 6
-            : 6;
+              : 5
+            : 5;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
       headerComponents = this.buildHeaderComponents();

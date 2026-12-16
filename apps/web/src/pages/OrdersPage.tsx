@@ -94,12 +94,6 @@ function toWholeRupees(val: unknown): number {
   return Math.round(num);
 }
 
-function toPaise(val: unknown): number {
-  const num = Number(val ?? 0);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.round(num * 100);
-}
-
 function toIsoInputDate(d: Date): string {
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -213,7 +207,9 @@ function matchesSearchQuery(order: OrderRecord, query: string): boolean {
   const custPhone = String(order.customer?.phone || '').toLowerCase();
   const itemsMatch = (order.items || []).some((it) => {
     const notes = String(it.itemNotes || '').toLowerCase();
-    const svc = String(it.service?.name || it.service?.itemName || it.service?.serviceType || '').toLowerCase();
+    const svc = String(
+      it.service?.name || it.service?.itemName || it.service?.serviceType || '',
+    ).toLowerCase();
     return notes.includes(q) || svc.includes(q);
   });
 
@@ -573,10 +569,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     );
     const maxDueWhole = toWholeRupees(rawDue);
     const enteredWhole = toWholeRupees(collectAmount);
-    const extraPaid =
-      collectMode === 'CASH'
-        ? Math.min(maxDueWhole, enteredWhole)
-        : Math.min(rawDue, Math.max(0, Number(collectAmount) || 0));
+    const extraPaid = Math.min(maxDueWhole, enteredWhole);
 
     setCompletingPickup(true);
     try {
@@ -598,8 +591,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 status: rec?.status || 'DELIVERED',
                 paidAmount:
                   rec?.paidAmount !== undefined
-                    ? rec.paidAmount
-                    : Number(checkoutOrder.paidAmount || 0) + extraPaid,
+                    ? toWholeRupees(rec.paidAmount)
+                    : toWholeRupees(Number(checkoutOrder.paidAmount || 0) + extraPaid),
               }
             : row,
         ),
@@ -609,9 +602,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       toast.success(
         `Order ${checkoutOrder.orderNumber} delivered`,
         extraPaid > 0
-          ? collectMode === 'UPI'
-            ? `Collected ${toPaise(extraPaid).toLocaleString('en-IN')} paise via UPI.`
-            : `Collected ₹${toWholeRupees(extraPaid).toLocaleString('en-IN')} via CASH.`
+          ? `Collected ₹${extraPaid.toLocaleString('en-IN')} via ${collectMode}.`
           : 'Marked as delivered.',
       );
     } catch (err: any) {
@@ -642,7 +633,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     : 0;
   const modalDueWhole = toWholeRupees(modalRawDue);
   const modalCollectedWhole = toWholeRupees(collectAmount);
-  const modalCollectedPaise = toPaise(collectAmount);
 
   return (
     <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3.5 sm:py-6 space-y-3.5 sm:space-y-5 overflow-x-clip">
@@ -778,15 +768,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             const isDelivered = st === 'DELIVERED';
             const isCancelled = st === 'CANCELLED';
 
-            // Completed stages:
-            // - In Process is completed once the order moves past IN_PROCESS (to READY or DELIVERED)
-            // - Ready is completed once the order is DELIVERED
             const inProcessDone = isReady || isDelivered;
             const readyDone = isDelivered;
 
-            // Connectors turn green only for transitions already completed:
-            // - Step 1 -> Step 2 green when order has moved to READY or DELIVERED
-            // - Step 2 -> Step 3 green when order is DELIVERED
             const firstConnectorDone = isReady || isDelivered;
             const secondConnectorDone = isDelivered;
 
@@ -802,7 +786,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 key={order.id}
                 className="bg-white border border-slate-200/80 rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xs space-y-3.5 sm:space-y-4"
               >
-                {/* Order Progress Bar: Cancelled orders show centered Cancelled badge only; active/delivered orders show 3-step stepper */}
                 {isCancelled ? (
                   <div className="flex items-center justify-center pb-3.5 border-b border-slate-100">
                     <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-extrabold">
@@ -811,116 +794,111 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     </span>
                   </div>
                 ) : (
-                <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-between gap-2 pb-3.5 border-b border-slate-100 text-[11px] sm:text-xs text-center sm:text-left">
-                  {/* Stage 1: In Process */}
-                  <div
-                    className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
-                      inProcessDone
-                        ? 'text-emerald-700 font-bold'
-                        : isInProcess
-                          ? 'text-indigo-700 font-extrabold'
-                          : 'text-slate-400 font-semibold'
-                    }`}
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                  <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-between gap-2 pb-3.5 border-b border-slate-100 text-[11px] sm:text-xs text-center sm:text-left">
+                    <div
+                      className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
                         inProcessDone
-                          ? 'bg-emerald-600 text-white'
+                          ? 'text-emerald-700 font-bold'
                           : isInProcess
-                            ? 'bg-indigo-600 text-white ring-4 ring-indigo-100'
-                            : 'bg-slate-100 text-slate-400 border border-slate-200'
+                            ? 'text-indigo-700 font-extrabold'
+                            : 'text-slate-400 font-semibold'
                       }`}
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    </span>
-                    <span className="truncate">{tr('In Process', lang)}</span>
-                    {isInProcess && (
-                      <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        Current
+                      <span
+                        className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                          inProcessDone
+                            ? 'bg-emerald-600 text-white'
+                            : isInProcess
+                              ? 'bg-indigo-600 text-white ring-4 ring-indigo-100'
+                              : 'bg-slate-100 text-slate-400 border border-slate-200'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
                       </span>
-                    )}
-                  </div>
-
-                  {/* Connector 1: In Process -> Ready */}
-                  <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${
-                        firstConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
-                      }`}
-                    />
-                  </div>
-
-                  {/* Stage 2: Ready (Grey until Ready/Delivered, then Orange/Green) */}
-                  <div
-                    className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
-                      readyDone
-                        ? 'text-emerald-700 font-bold'
-                        : isReady
-                          ? 'text-orange-700 font-extrabold'
-                          : 'text-slate-400 font-semibold'
-                    }`}
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
-                        readyDone
-                          ? 'bg-emerald-600 text-white'
-                          : isReady
-                            ? 'bg-orange-500 text-white ring-4 ring-orange-100'
-                            : 'bg-slate-100 text-slate-400 border border-slate-200'
-                      }`}
-                    >
-                      <PackageCheck className="w-3.5 h-3.5" />
-                    </span>
-                    <span className="truncate">
-                      {tr('Ready', lang)}
-                      {order.rackLocation ? ` · ${order.rackLocation}` : ''}
-                    </span>
-                    {isReady && (
-                      <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
-                        Current
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Connector 2: Ready -> Delivered */}
-                  <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${
-                        secondConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
-                      }`}
-                    />
-                  </div>
-
-                  {/* Stage 3: Delivered / Cancelled */}
-                  <div
-                    className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
-                      isDelivered
-                        ? 'text-emerald-700 font-bold'
-                        : isCancelled
-                          ? 'text-rose-600 font-bold'
-                          : 'text-slate-400 font-semibold'
-                    }`}
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
-                        isDelivered
-                          ? 'bg-emerald-600 text-white'
-                          : isCancelled
-                            ? 'bg-rose-100 text-rose-600 border border-rose-200'
-                            : 'bg-slate-100 text-slate-400 border border-slate-200'
-                      }`}
-                    >
-                      {isCancelled ? (
-                        <XCircle className="w-3.5 h-3.5" />
-                      ) : (
-                        <Truck className="w-3.5 h-3.5" />
+                      <span className="truncate">{tr('In Process', lang)}</span>
+                      {isInProcess && (
+                        <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          Current
+                        </span>
                       )}
-                    </span>
-                    <span className="truncate">
-                      {isCancelled ? tr('Cancelled', lang) : tr('Delivered', lang)}
-                    </span>
+                    </div>
+
+                    <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          firstConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                        }`}
+                      />
+                    </div>
+
+                    <div
+                      className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
+                        readyDone
+                          ? 'text-emerald-700 font-bold'
+                          : isReady
+                            ? 'text-orange-700 font-extrabold'
+                            : 'text-slate-400 font-semibold'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                          readyDone
+                            ? 'bg-emerald-600 text-white'
+                            : isReady
+                              ? 'bg-orange-500 text-white ring-4 ring-orange-100'
+                              : 'bg-slate-100 text-slate-400 border border-slate-200'
+                        }`}
+                      >
+                        <PackageCheck className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate">
+                        {tr('Ready', lang)}
+                        {order.rackLocation ? ` · ${order.rackLocation}` : ''}
+                      </span>
+                      {isReady && (
+                        <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
+                          Current
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          secondConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                        }`}
+                      />
+                    </div>
+
+                    <div
+                      className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
+                        isDelivered
+                          ? 'text-emerald-700 font-bold'
+                          : isCancelled
+                            ? 'text-rose-600 font-bold'
+                            : 'text-slate-400 font-semibold'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                          isDelivered
+                            ? 'bg-emerald-600 text-white'
+                            : isCancelled
+                              ? 'bg-rose-100 text-rose-600 border border-rose-200'
+                              : 'bg-slate-100 text-slate-400 border border-slate-200'
+                        }`}
+                      >
+                        {isCancelled ? (
+                          <XCircle className="w-3.5 h-3.5" />
+                        ) : (
+                          <Truck className="w-3.5 h-3.5" />
+                        )}
+                      </span>
+                      <span className="truncate">
+                        {isCancelled ? tr('Cancelled', lang) : tr('Delivered', lang)}
+                      </span>
+                    </div>
                   </div>
-                </div>
                 )}
 
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
@@ -1185,25 +1163,21 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 flex items-center justify-between text-xs tabular-nums">
                 <span className="font-semibold text-slate-600">{tr('Balance Due', lang)}</span>
                 <span className="text-base font-extrabold text-slate-900">
-                  {collectMode === 'UPI'
-                    ? `${toPaise(modalRawDue).toLocaleString('en-IN')} paise`
-                    : `₹${modalDueWhole.toLocaleString('en-IN')}`}
+                  ₹{modalDueWhole.toLocaleString('en-IN')}
                 </span>
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-800">
-                  {collectMode === 'UPI'
-                    ? `${tr('Amount Collected Now', lang)} (Paise)`
-                    : `${tr('Amount Collected Now (₹)', lang)}`}
+                  {tr('Amount Collected Now (₹)', lang)}
                 </label>
                 <div className="relative">
                   <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="number"
-                    step={collectMode === 'UPI' ? 'any' : '1'}
+                    step="1"
                     min={0}
-                    max={collectMode === 'UPI' ? modalRawDue : modalDueWhole}
+                    max={modalDueWhole}
                     value={collectAmount}
                     onChange={(e) => setCollectAmount(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-bold text-slate-900 tabular-nums"
@@ -1211,8 +1185,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 </div>
                 <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
                   {collectMode === 'UPI'
-                    ? `UPI Amount: ${modalCollectedPaise.toLocaleString('en-IN')} paise`
-                    : `Cash Round Figure: ₹${modalCollectedWhole.toLocaleString('en-IN')}`}
+                    ? `UPI Amount: ₹${modalCollectedWhole.toLocaleString('en-IN')}`
+                    : `Cash Amount: ₹${modalCollectedWhole.toLocaleString('en-IN')}`}
                 </p>
               </div>
 
@@ -1223,9 +1197,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     type="button"
                     onClick={() => {
                       setCollectMode(m);
-                      if (m === 'CASH') {
-                        setCollectAmount(String(toWholeRupees(collectAmount)));
-                      }
+                      setCollectAmount(String(toWholeRupees(collectAmount)));
                     }}
                     className={`flex-1 py-2 rounded-xl border text-xs font-bold transition ${
                       collectMode === m
@@ -1238,11 +1210,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 ))}
               </div>
 
-              {collectMode === 'UPI' && (Number(collectAmount) || 0) > 0 && (
+              {collectMode === 'UPI' && modalCollectedWhole > 0 && (
                 <UpiQrCode
                   upiId={tenant?.upiId}
                   payeeName={tenant?.name || 'VastraDesk Store'}
-                  amount={Number(collectAmount) || 0}
+                  amount={modalCollectedWhole}
                   orderNumber={checkoutOrder.orderNumber}
                   compact
                 />
