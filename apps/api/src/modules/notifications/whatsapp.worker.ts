@@ -133,18 +133,12 @@ export class WhatsAppWorker implements OnModuleInit {
   }
 
   private formatInr(amount: number): string {
-    const rounded = Number((Number(amount) || 0).toFixed(2));
-    const isWhole = Math.abs(rounded - Math.round(rounded)) < 0.005;
-    return `₹${rounded.toLocaleString('en-IN', {
-      minimumFractionDigits: isWhole ? 0 : 2,
-      maximumFractionDigits: isWhole ? 0 : 2,
-    })}`;
+    const rounded = Math.round(Number(amount) || 0);
+    return `₹${rounded.toLocaleString('en-IN')}`;
   }
 
   private formatPlainAmount(amount: number): string {
-    const rounded = Number((Number(amount) || 0).toFixed(2));
-    const isWhole = Math.abs(rounded - Math.round(rounded)) < 0.005;
-    return isWhole ? String(Math.round(rounded)) : rounded.toFixed(2);
+    return String(Math.round(Number(amount) || 0));
   }
 
   private formatPaymentMode(raw?: string | null): string {
@@ -243,9 +237,9 @@ export class WhatsAppWorker implements OnModuleInit {
         ? `${itemListCompactRaw.slice(0, 157)}...`
         : itemListCompactRaw;
 
-    const totalAmount = Math.max(0, Number(order?.totalAmount || 0));
-    const advancePaid = Math.max(0, Number(order?.paidAmount || 0));
-    const balanceDue = Math.max(0, Number((totalAmount - advancePaid).toFixed(2)));
+    const totalAmount = Math.max(0, Math.round(Number(order?.totalAmount || 0)));
+    const advancePaid = Math.max(0, Math.round(Number(order?.paidAmount || 0)));
+    const balanceDue = Math.max(0, totalAmount - advancePaid);
     const isFullyPaid = totalAmount === 0 ? true : balanceDue <= 0;
     const isPartiallyPaid = !isFullyPaid && advancePaid > 0;
     const paymentModeLabel = this.formatPaymentMode(order?.paymentMode);
@@ -438,14 +432,14 @@ export class WhatsAppWorker implements OnModuleInit {
     const explicitUrl = String(process.env.META_WA_HEADER_IMAGE_URL || '').trim();
     if (explicitUrl) return explicitUrl;
     const enableDefaultHeader =
-      String(process.env.META_WA_ENABLE_HEADER_IMAGE || 'false')
+      String(process.env.META_WA_ENABLE_HEADER_IMAGE || 'true')
         .trim()
-        .toLowerCase() === 'true';
+        .toLowerCase() !== 'false';
     if (!enableDefaultHeader) return '';
     const publicBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in')
       .trim()
       .replace(/\/$/, '');
-    return `${publicBase}/whatsapp-header.jpg`;
+    return `${publicBase}/VastraDesklogo.jpeg`;
   }
 
   private buildHeaderComponents(): Array<Record<string, any>> {
@@ -469,13 +463,14 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     includeFeedbackButton: boolean,
   ): Array<Record<string, any>> {
-    if (!this.areTemplateButtonsEnabled() || !ctx.publicToken) return [];
+    if (!this.areTemplateButtonsEnabled()) return [];
     const buttons: Array<Record<string, any>> = [];
+    const tokenParam = this.sanitizeMetaParam(ctx.publicToken, 'order');
     buttons.push({
       type: 'button',
       sub_type: 'url',
       index: '0',
-      parameters: [{ type: 'text', text: this.sanitizeMetaParam(ctx.publicToken, 'order') }],
+      parameters: [{ type: 'text', text: tokenParam }],
     });
 
     if (
@@ -567,14 +562,14 @@ export class WhatsAppWorker implements OnModuleInit {
       return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
-    const ordered5 = [
+    const orderedDelivered = [
       ctx.customerName,
       ctx.orderNumber,
       ctx.businessName,
-      itemsSummary,
       plainPaid,
+      itemsSummary,
     ];
-    return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    return orderedDelivered.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
   }
 
   private async postTemplateMessage(params: {
@@ -847,7 +842,7 @@ export class WhatsAppWorker implements OnModuleInit {
             ? isAmazon
               ? 4
               : 5
-            : 5;
+            : 4;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
       headerComponents = this.buildHeaderComponents();
