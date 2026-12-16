@@ -494,7 +494,6 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     paramCount: number,
   ): string[] {
-    const itemsSummary = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
     const plainTotal = this.formatPlainAmount(ctx.totalAmount);
     const plainPaid = this.formatPlainAmount(ctx.isFullyPaid ? ctx.totalAmount : ctx.advancePaid);
     const plainBalance = this.formatPlainAmount(ctx.balanceDue);
@@ -544,32 +543,34 @@ export class WhatsAppWorker implements OnModuleInit {
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        itemsSummary,
+        String(ctx.totalPieces),
         plainTotal,
-        `${ctx.expectedDeliveryStr}${ctx.isExpress ? ' (Express)' : ''}`,
+        ctx.expectedDeliveryStr,
       ];
       return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
     if (event === 'ORDER_READY') {
-      const ordered5 = [
+      const ordered6 = [
         ctx.customerName,
         ctx.orderNumber,
         ctx.businessName,
-        itemsSummary,
+        String(ctx.totalPieces),
         plainBalance,
+        ctx.expectedDeliveryStr,
       ];
-      return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+      return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
     }
 
-    const orderedDelivered = [
+    const ordered6 = [
       ctx.customerName,
       ctx.orderNumber,
       ctx.businessName,
+      String(ctx.totalPieces),
       plainPaid,
-      itemsSummary,
+      ctx.deliveredDateStr,
     ];
-    return orderedDelivered.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    return ordered6.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
   }
 
   private async postTemplateMessage(params: {
@@ -837,12 +838,12 @@ export class WhatsAppWorker implements OnModuleInit {
         event === 'ORDER_CREATED'
           ? isAmazon
             ? 9
-            : 5
+            : 6
           : event === 'ORDER_READY'
             ? isAmazon
               ? 4
-              : 5
-            : 4;
+              : 6
+            : 6;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
       headerComponents = this.buildHeaderComponents();
@@ -949,10 +950,14 @@ export class WhatsAppWorker implements OnModuleInit {
       );
       const match = detailText.match(/expected number of params \((\d+)\)/i);
       const expectedCount = match ? Number(match[1]) : 0;
-      if (expectedCount > 0) {
-        const retryParams = this.buildTemplateParams(ctx, event, expectedCount);
+      const retryButtons = /button/i.test(detailText) ? [] : buttonComponents;
+      if (expectedCount > 0 || /button/i.test(detailText)) {
+        const retryParams =
+          expectedCount > 0
+            ? this.buildTemplateParams(ctx, event, expectedCount)
+            : bodyParams;
         this.logger.warn(
-          `Template "${templateName}" expected ${expectedCount} params for ${order.orderNumber}; retrying with aligned details.`,
+          `Template "${templateName}" expected ${expectedCount || 'adjusted'} params for ${order.orderNumber}; retrying with aligned details.`,
         );
         try {
           result = await this.postTemplateMessage({
@@ -963,7 +968,7 @@ export class WhatsAppWorker implements OnModuleInit {
             languageCode,
             bodyParams: retryParams,
             headerComponents,
-            buttonComponents,
+            buttonComponents: retryButtons,
           });
           metaErrorCode = Number(result.data?.error?.code || 0);
         } catch (retryErr: any) {
