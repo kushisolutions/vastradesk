@@ -129,13 +129,17 @@ export function useVisitorAnalytics(
   trackedPath: string,
   userRole?: string | null,
   gpsFix?: DeviceLocationFix | null,
+  isAuthenticated = false,
 ): void {
-  const roleRef = useRef<string>(userRole ? String(userRole).toUpperCase() : 'GUEST');
+  const normalizedRole = userRole ? String(userRole).toUpperCase() : 'GUEST';
+  const isGuestSession = !isAuthenticated && (normalizedRole === 'GUEST' || !userRole);
+
+  const roleRef = useRef<string>(normalizedRole);
   const gpsRef = useRef<DeviceLocationFix | null>(gpsFix || null);
 
   useEffect(() => {
-    roleRef.current = userRole ? String(userRole).toUpperCase() : 'GUEST';
-  }, [userRole]);
+    roleRef.current = normalizedRole;
+  }, [normalizedRole]);
 
   useEffect(() => {
     gpsRef.current = gpsFix || null;
@@ -143,6 +147,7 @@ export function useVisitorAnalytics(
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!isGuestSession) return;
 
     const cleanPath = (trackedPath || '/').split('?')[0] || '/';
     const visitorId = getOrCreateStorageId(window.localStorage, 'vd_visitor_id', 'v');
@@ -284,7 +289,6 @@ export function useVisitorAnalytics(
       sendTelemetry(true, true);
     };
 
-    // Coordinate initial ping so IP + visit create sequentially instead of colliding on visitKey
     const ipPromise = getSessionPublicIp();
     const initialTimer = window.setTimeout(() => {
       if (mounted && !initialSent) {
@@ -324,5 +328,5 @@ export function useVisitorAnalytics(
       }
       sendTelemetry(true, true);
     };
-  }, [trackedPath, gpsFix?.latitude, gpsFix?.longitude]);
+  }, [trackedPath, gpsFix?.latitude, gpsFix?.longitude, isGuestSession]);
 }
