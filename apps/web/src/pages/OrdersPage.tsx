@@ -13,6 +13,10 @@ import {
   X,
   IndianRupee,
   Star,
+  ChevronDown,
+  Layers,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -78,7 +82,7 @@ interface OrderRecord {
 }
 
 const PAGE_SIZE = 50;
-const RACK_OPTIONS = ['A-1', 'A-2', 'B-1', 'B-2', 'C-1', 'C-2', 'H-1', 'H-2'];
+const DEFAULT_RACK_OPTIONS = ['A-1', 'A-2', 'B-1', 'B-2', 'C-1', 'C-2', 'H-1', 'H-2'];
 
 const EMPTY_COUNTS: Record<OrderStatusFilter, number> = {
   ALL_ACTIVE: 0,
@@ -149,9 +153,7 @@ function getPeriodRange(
   customTo: string,
 ): { start: Date | null; end: Date | null } {
   const now = new Date();
-  if (period === 'ALL') {
-    return { start: null, end: null };
-  }
+  if (period === 'ALL') return { start: null, end: null };
   if (period === 'WEEKLY') {
     const start = new Date(now);
     start.setDate(start.getDate() - 7);
@@ -170,7 +172,6 @@ function getPeriodRange(
     start.setHours(0, 0, 0, 0);
     return { start, end: null };
   }
-  // CUSTOM
   const start = customFrom ? new Date(`${customFrom}T00:00:00`) : null;
   const end = customTo ? new Date(`${customTo}T23:59:59.999`) : null;
   return {
@@ -266,6 +267,232 @@ function parseItemChip(item: OrderLineItem) {
   };
 }
 
+function rackStorageKey(tenantId?: string): string {
+  return `vastradesk_custom_racks_${tenantId || 'default'}`;
+}
+
+function loadSavedRacks(tenantId?: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(rackStorageKey(tenantId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((r) => String(r).trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function persistCustomRacks(tenantId: string | undefined, racks: string[]) {
+  try {
+    window.localStorage.setItem(rackStorageKey(tenantId), JSON.stringify(racks.slice(-30)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+interface RackPopoverProps {
+  order: OrderRecord;
+  rackOptions: string[];
+  customRacks: string[];
+  rackCounts: Record<string, number>;
+  disabled: boolean;
+  onSelectRack: (nextRack: string) => Promise<void> | void;
+  onAddCustomRack: (rack: string) => void;
+  onRemoveCustomRack: (rack: string) => void;
+  labelRack: string;
+}
+
+const RackPopover: React.FC<RackPopoverProps> = ({
+  order,
+  rackOptions,
+  customRacks,
+  rackCounts,
+  disabled,
+  onSelectRack,
+  onAddCustomRack,
+  onRemoveCustomRack,
+  labelRack,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [manageMode, setManageMode] = useState(false);
+  const [query, setQuery] = useState('');
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setManageMode(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        setManageMode(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const trimmedQuery = query.trim();
+  const filteredOptions = useMemo(() => {
+    if (!trimmedQuery) return rackOptions;
+    const q = trimmedQuery.toLowerCase();
+    return rackOptions.filter((r) => r.toLowerCase().includes(q));
+  }, [rackOptions, trimmedQuery]);
+
+  const exactMatchExists = rackOptions.some(
+    (r) => r.toLowerCase() === trimmedQuery.toLowerCase(),
+  );
+
+  const commitRack = async (rack: string) => {
+    const clean = rack.trim();
+    if (clean) onAddCustomRack(clean);
+    setOpen(false);
+    setManageMode(false);
+    setQuery('');
+    await onSelectRack(clean);
+  };
+
+  return (
+    <div ref={wrapperRef} className="relative">
+      <button
+        type="button"
+        disabled={disabled}
+        aria-expanded={open}
+        aria-label={`${labelRack} for ${order.orderNumber}`}
+        onClick={() => {
+          setOpen((v) => !v);
+          setManageMode(false);
+        }}
+        className={`w-full sm:w-auto min-h-[40px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-between sm:justify-start gap-2 transition disabled:opacity-50 ${
+          order.rackLocation
+            ? 'border-indigo-200 bg-indigo-50/80 text-indigo-900 hover:bg-indigo-100/80'
+            : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+        }`}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <Layers className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+          <span>{order.rackLocation ? `${labelRack} ${order.rackLocation}` : labelRack}</span>
+        </span>
+        <ChevronDown
+          className={`w-3.5 h-3.5 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label={`Select rack for ${order.orderNumber}`}
+          className="fixed sm:absolute inset-x-3 sm:inset-x-auto bottom-3 sm:bottom-auto sm:top-full sm:right-0 sm:mt-2 z-50 sm:w-80 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+              {manageMode ? 'Manage Custom Racks' : 'Assign Rack'}
+            </span>
+            <div className="flex items-center gap-2">
+              {order.rackLocation && !manageMode && (
+                <button
+                  type="button"
+                  onClick={() => void commitRack('')}
+                  className="text-[11px] font-bold text-rose-600 hover:text-rose-700"
+                >
+                  Clear ({order.rackLocation})
+                </button>
+              )}
+              {customRacks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setManageMode((m) => !m)}
+                  className="text-[11px] font-bold text-indigo-600 hover:text-indigo-700"
+                >
+                  {manageMode ? 'Done' : 'Edit'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <input
+            type="text"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && trimmedQuery) {
+                e.preventDefault();
+                void commitRack(trimmedQuery);
+              }
+            }}
+            placeholder="Search or type rack (e.g. D-1, Saree-2)..."
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+          />
+
+          <div className="grid grid-cols-3 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+            {filteredOptions.map((rack) => {
+              const active = order.rackLocation === rack;
+              const isCustom = customRacks.includes(rack);
+              const count = rackCounts[rack] || 0;
+              return (
+                <div key={rack} className="relative flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (manageMode && isCustom) {
+                        onRemoveCustomRack(rack);
+                        return;
+                      }
+                      void commitRack(active ? '' : rack);
+                    }}
+                    className={`w-full px-2 py-1.5 rounded-xl border text-left transition flex items-center justify-between gap-1 ${
+                      manageMode && isCustom
+                        ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                        : active
+                          ? 'bg-[#4F46E5] border-[#4F46E5] text-white'
+                          : 'bg-white border-slate-200 text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/50'
+                    }`}
+                  >
+                    <span className="text-[11px] font-bold truncate">{rack}</span>
+                    {manageMode && isCustom ? (
+                      <Trash2 className="w-3 h-3 shrink-0" />
+                    ) : (
+                      count > 0 && (
+                        <span
+                          className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-full tabular-nums ${
+                            active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {trimmedQuery && !exactMatchExists && (
+            <button
+              type="button"
+              onClick={() => void commitRack(trimmedQuery)}
+              className="w-full px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Save &amp; Assign &ldquo;{trimmedQuery}&rdquo;</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const OrdersPage: React.FC<OrdersPageProps> = ({
   tenant,
   initialStatusFilter = 'ALL_ACTIVE',
@@ -279,6 +506,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [customRacks, setCustomRacks] = useState<string[]>(() => loadSavedRacks(tenant?.id));
 
   const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>(initialStatusFilter);
   const [datePeriod, setDatePeriod] = useState<OrderDatePeriod>('ALL');
@@ -303,6 +531,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   hasLoadedOrdersRef.current = orders.length > 0;
 
   useEffect(() => {
+    setCustomRacks(loadSavedRacks(tenant?.id));
+  }, [tenant?.id]);
+
+  useEffect(() => {
     if (lastInitialFilterRef.current !== initialStatusFilter) {
       lastInitialFilterRef.current = initialStatusFilter;
       setStatusFilter(initialStatusFilter);
@@ -316,21 +548,63 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  const rackOptions = useMemo(() => {
+    const seen = new Set<string>(DEFAULT_RACK_OPTIONS);
+    for (const r of customRacks) seen.add(r);
+    for (const o of orders) {
+      const rack = String(o.rackLocation || '').trim();
+      if (rack) seen.add(rack);
+    }
+    return Array.from(seen);
+  }, [customRacks, orders]);
+
+  const rackCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const o of orders) {
+      const st = normalizeStatus(o.status);
+      if (st === 'DELIVERED' || st === 'CANCELLED') continue;
+      const rack = String(o.rackLocation || '').trim();
+      if (rack) map[rack] = (map[rack] || 0) + 1;
+    }
+    return map;
+  }, [orders]);
+
+  const handleAddCustomRack = useCallback(
+    (rack: string) => {
+      const clean = rack.trim();
+      if (!clean || DEFAULT_RACK_OPTIONS.includes(clean)) return;
+      setCustomRacks((prev) => {
+        if (prev.includes(clean)) return prev;
+        const next = [...prev, clean];
+        persistCustomRacks(tenant?.id, next);
+        return next;
+      });
+    },
+    [tenant?.id],
+  );
+
+  const handleRemoveCustomRack = useCallback(
+    (rack: string) => {
+      setCustomRacks((prev) => {
+        const next = prev.filter((r) => r !== rack);
+        persistCustomRacks(tenant?.id, next);
+        return next;
+      });
+    },
+    [tenant?.id],
+  );
+
   const buildOrdersUrl = useCallback(
     (offsetValue: number) => {
       const params = new URLSearchParams();
       params.set('limit', String(PAGE_SIZE));
       params.set('offset', String(offsetValue));
-      if (datePeriod !== 'ALL') {
-        params.set('period', datePeriod);
-      }
+      if (datePeriod !== 'ALL') params.set('period', datePeriod);
       if (datePeriod === 'CUSTOM') {
         if (customFrom) params.set('from', customFrom);
         if (customTo) params.set('to', customTo);
       }
-      if (debouncedSearch) {
-        params.set('q', debouncedSearch);
-      }
+      if (debouncedSearch) params.set('q', debouncedSearch);
       return `/api/v1/orders?${params.toString()}`;
     },
     [datePeriod, customFrom, customTo, debouncedSearch],
@@ -346,13 +620,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       append?: boolean;
       manual?: boolean;
     } = {}) => {
-      if (append) {
-        setLoadingMore(true);
-      } else if (manual || hasLoadedOrdersRef.current) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
+      if (append) setLoadingMore(true);
+      else if (manual || hasLoadedOrdersRef.current) setRefreshing(true);
+      else setLoading(true);
 
       try {
         const res = await apiFetch(buildOrdersUrl(offset)).catch(() => null);
@@ -441,9 +711,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const next: Record<OrderStatusFilter, number> = { ...EMPTY_COUNTS };
     for (const o of dateAndSearchFilteredOrders) {
       const st = normalizeStatus(o.status);
-      if (st !== 'DELIVERED' && st !== 'CANCELLED') {
-        next.ALL_ACTIVE += 1;
-      }
+      if (st !== 'DELIVERED' && st !== 'CANCELLED') next.ALL_ACTIVE += 1;
       if (st === 'IN_PROCESS') next.IN_PROCESS += 1;
       if (st === 'READY_FOR_PICKUP') next.READY_FOR_PICKUP += 1;
       if (st === 'DELIVERED') next.DELIVERED += 1;
@@ -459,7 +727,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   }, [dateAndSearchFilteredOrders, statusFilter]);
 
   const handleAssignRack = async (order: OrderRecord, nextRack: string) => {
+    const prevRack = order.rackLocation ?? null;
+    const normalizedNext = nextRack || null;
     setBusyOrderId(order.id);
+    setOrders((prev) =>
+      prev.map((row) =>
+        row.id === order.id ? { ...row, rackLocation: normalizedNext } : row,
+      ),
+    );
     try {
       const updated = await apiFetch(`/api/v1/orders/${order.id}/rack`, {
         method: 'PATCH',
@@ -469,7 +744,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       setOrders((prev) =>
         prev.map((row) =>
           row.id === order.id
-            ? { ...row, ...rec, rackLocation: rec?.rackLocation ?? (nextRack || null) }
+            ? { ...row, ...rec, rackLocation: rec?.rackLocation ?? normalizedNext }
             : row,
         ),
       );
@@ -478,6 +753,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         `Updated rack for order ${order.orderNumber}.`,
       );
     } catch (err: any) {
+      setOrders((prev) =>
+        prev.map((row) =>
+          row.id === order.id ? { ...row, rackLocation: prevRack } : row,
+        ),
+      );
       toast.error('Rack assignment failed', err?.message || 'Could not update rack assignment.');
     } finally {
       setBusyOrderId(null);
@@ -501,13 +781,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
     setBusyOrderId(order.id);
     try {
-      await apiFetch(`/api/v1/orders/${order.id}/cancel`, {
-        method: 'PATCH',
-      });
+      await apiFetch(`/api/v1/orders/${order.id}/cancel`, { method: 'PATCH' });
       setOrders((prev) =>
-        prev.map((row) =>
-          row.id === order.id ? { ...row, status: 'CANCELLED' } : row,
-        ),
+        prev.map((row) => (row.id === order.id ? { ...row, status: 'CANCELLED' } : row)),
       );
       void fetchOrdersPage({ offset: 0, append: false });
       toast.success(`Order ${order.orderNumber} cancelled`, 'Moved to Cancelled filter.');
@@ -523,9 +799,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     try {
       const updated = await apiFetch(`/api/v1/orders/${order.id}/ready`, {
         method: 'PATCH',
-        body: JSON.stringify(
-          order.rackLocation ? { rackLocation: order.rackLocation } : {},
-        ),
+        body: JSON.stringify(order.rackLocation ? { rackLocation: order.rackLocation } : {}),
       });
       const rec = updated?.order || updated;
       setOrders((prev) =>
@@ -635,14 +909,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const modalCollectedWhole = toWholeRupees(collectAmount);
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3.5 sm:py-6 space-y-3.5 sm:space-y-5 overflow-x-clip">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3.5 sm:py-6 space-y-3.5 sm:space-y-5">
       {/* Header & Search */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
-            {tr('Orders & Rack Tracking', lang)}
-          </h1>
-        </div>
+        <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
+          {tr('Orders & Rack Tracking', lang)}
+        </h1>
 
         <div className="flex items-center gap-2">
           <div className="relative w-full sm:w-72">
@@ -771,9 +1043,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             const inProcessDone = isReady || isDelivered;
             const readyDone = isDelivered;
 
-            const firstConnectorDone = isReady || isDelivered;
-            const secondConnectorDone = isDelivered;
-
             const expressFeeVal = toWholeRupees(order.expressFee || 0);
             const isExpressOrder = Boolean(order.expressDelivery) || expressFeeVal > 0;
             const totalAmount = toWholeRupees(order.totalAmount || 0);
@@ -826,7 +1095,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
                       <div
                         className={`h-full rounded-full transition-all duration-300 ${
-                          firstConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                          inProcessDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
                         }`}
                       />
                     </div>
@@ -865,38 +1134,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
                       <div
                         className={`h-full rounded-full transition-all duration-300 ${
-                          secondConnectorDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                          readyDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
                         }`}
                       />
                     </div>
 
                     <div
                       className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
-                        isDelivered
-                          ? 'text-emerald-700 font-bold'
-                          : isCancelled
-                            ? 'text-rose-600 font-bold'
-                            : 'text-slate-400 font-semibold'
+                        isDelivered ? 'text-emerald-700 font-bold' : 'text-slate-400 font-semibold'
                       }`}
                     >
                       <span
                         className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
                           isDelivered
                             ? 'bg-emerald-600 text-white'
-                            : isCancelled
-                              ? 'bg-rose-100 text-rose-600 border border-rose-200'
-                              : 'bg-slate-100 text-slate-400 border border-slate-200'
+                            : 'bg-slate-100 text-slate-400 border border-slate-200'
                         }`}
                       >
-                        {isCancelled ? (
-                          <XCircle className="w-3.5 h-3.5" />
-                        ) : (
-                          <Truck className="w-3.5 h-3.5" />
-                        )}
+                        <Truck className="w-3.5 h-3.5" />
                       </span>
-                      <span className="truncate">
-                        {isCancelled ? tr('Cancelled', lang) : tr('Delivered', lang)}
-                      </span>
+                      <span className="truncate">{tr('Delivered', lang)}</span>
                     </div>
                   </div>
                 )}
@@ -1054,20 +1311,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
                     {!isDelivered && !isCancelled && (
                       <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-                        <select
-                          aria-label={`Rack for ${order.orderNumber}`}
+                        <RackPopover
+                          order={order}
+                          rackOptions={rackOptions}
+                          customRacks={customRacks}
+                          rackCounts={rackCounts}
                           disabled={isBusy}
-                          value={order.rackLocation || ''}
-                          onChange={(e) => handleAssignRack(order, e.target.value)}
-                          className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-                        >
-                          <option value="">{tr('Rack', lang)}</option>
-                          {RACK_OPTIONS.map((rack) => (
-                            <option key={rack} value={rack}>
-                              {tr('Rack', lang)} {rack}
-                            </option>
-                          ))}
-                        </select>
+                          onSelectRack={(nextRack) => handleAssignRack(order, nextRack)}
+                          onAddCustomRack={handleAddCustomRack}
+                          onRemoveCustomRack={handleRemoveCustomRack}
+                          labelRack={tr('Rack', lang)}
+                        />
 
                         <button
                           type="button"
