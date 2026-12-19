@@ -296,7 +296,18 @@ export class AdminController {
     } catch (err: any) {
       if (!isMissingColumnError(err)) throw err;
       rows = await this.prisma.tenant.findMany({
-        include: {
+        select: {
+          id: true,
+          name: true,
+          storeCode: true,
+          phone: true,
+          upiVpa: true,
+          planTier: true,
+          waQuotaMonthly: true,
+          waUsedCurrent: true,
+          waAddonRemaining: true,
+          status: true,
+          createdAt: true,
           users: {
             where: { role: 'OWNER' },
             select: {
@@ -309,7 +320,7 @@ export class AdminController {
             },
           },
           _count: { select: { orders: true, whatsappLogs: true } },
-        },
+        } as any,
         orderBy: { createdAt: 'desc' },
       });
     }
@@ -364,6 +375,8 @@ export class AdminController {
               upiVpa: true,
               planTier: true,
               waQuotaMonthly: true,
+              waUsedCurrent: true,
+              waAddonRemaining: true,
               status: true,
               _count: { select: { orders: true, whatsappLogs: true } },
             },
@@ -528,12 +541,14 @@ export class AdminController {
       ? new Date(now.getTime() + ACTIVATION_TTL_MS)
       : null;
 
+    const ownerPasswordHash = hashPassword(ownerPassword);
+
     const fullUserCreate: any = {
       name: ownerName,
       phone: ownerPhone,
       ...(ownerUsername ? { username: ownerUsername } : {}),
       role: 'OWNER',
-      passwordHash: hashPassword(ownerPassword),
+      passwordHash: ownerPasswordHash,
       isActive: true,
       mustChangePassword: forceChange,
       activationCodeHash,
@@ -612,7 +627,7 @@ export class AdminController {
               name: ownerName,
               phone: ownerPhone,
               role: 'OWNER',
-              passwordHash: hashPassword(ownerPassword),
+              passwordHash: ownerPasswordHash,
               isActive: true,
             },
           },
@@ -626,7 +641,27 @@ export class AdminController {
             })),
           },
         } as any,
-        include: { users: true },
+        select: {
+          id: true,
+          name: true,
+          storeCode: true,
+          phone: true,
+          upiVpa: true,
+          planTier: true,
+          waQuotaMonthly: true,
+          status: true,
+          users: {
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              role: true,
+              isActive: true,
+              tenantId: true,
+              createdAt: true,
+            },
+          },
+        } as any,
       });
     }
 
@@ -736,7 +771,23 @@ export class AdminController {
     },
   ) {
     const claims = this.requireSuperAdmin(req, authHeader);
-    const existing: any = await this.prisma.tenant.findUnique({ where: { id } });
+    let existing: any;
+    try {
+      existing = await this.prisma.tenant.findUnique({ where: { id } });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      existing = await this.prisma.tenant.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          planTier: true,
+          waQuotaMonthly: true,
+          waUsedCurrent: true,
+          waAddonRemaining: true,
+          status: true,
+        } as any,
+      });
+    }
     if (!existing) throw new NotFoundException('Store not found.');
 
     const nextTier = body.planTier
@@ -838,6 +889,17 @@ export class AdminController {
           waQuotaMonthly: nextWaQuota,
           status: isTrial ? 'TRIAL' : 'ACTIVE',
         } as any,
+        select: {
+          id: true,
+          name: true,
+          storeCode: true,
+          upiVpa: true,
+          planTier: true,
+          waQuotaMonthly: true,
+          waUsedCurrent: true,
+          waAddonRemaining: true,
+          status: true,
+        } as any,
       });
     }
 
@@ -886,14 +948,37 @@ export class AdminController {
   ) {
     this.requireSuperAdmin(req, authHeader);
     const nextUpi = body.upiVpa !== undefined ? body.upiVpa : body.upiId;
-    const updatedTenant = await this.prisma.tenant.update({
-      where: { id },
-      data: {
-        ...(body.waQuotaMonthly !== undefined ? { waQuotaMonthly: Number(body.waQuotaMonthly) } : {}),
-        ...(body.name?.trim() ? { name: body.name.trim() } : {}),
-        ...(nextUpi !== undefined ? { upiVpa: nextUpi.trim() || null } : {}),
-      } as any,
-    });
+    const data = {
+      ...(body.waQuotaMonthly !== undefined ? { waQuotaMonthly: Number(body.waQuotaMonthly) } : {}),
+      ...(body.name?.trim() ? { name: body.name.trim() } : {}),
+      ...(nextUpi !== undefined ? { upiVpa: nextUpi.trim() || null } : {}),
+    } as any;
+
+    let updatedTenant: any;
+    try {
+      updatedTenant = await this.prisma.tenant.update({
+        where: { id },
+        data,
+      });
+    } catch (err: any) {
+      if (!isMissingColumnError(err)) throw err;
+      updatedTenant = await this.prisma.tenant.update({
+        where: { id },
+        data,
+        select: {
+          id: true,
+          name: true,
+          storeCode: true,
+          upiVpa: true,
+          planTier: true,
+          waQuotaMonthly: true,
+          waUsedCurrent: true,
+          waAddonRemaining: true,
+          status: true,
+        } as any,
+      });
+    }
+
     runtimeCache.invalidateTenant(id);
     runtimeCache.invalidatePrefix('public:stores');
     const quota = computeTenantQuotaSummary(updatedTenant);
