@@ -34,6 +34,14 @@ import {
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
 import { UpiQrCode } from '../components/UpiQrCode';
+import {
+  CustomerRecognitionStrip,
+  type CustomerLookupStats,
+} from '../components/CustomerRecognitionStrip';
+import {
+  CustomerHistoryDrawer,
+  type RepeatableOrderItem,
+} from '../components/CustomerHistoryDrawer';
 import { pickLabel, useLanguage } from '../lib/useLanguage';
 import { tr, useCatalogTranslator } from '../lib/i18n';
 import { resolveGarmentImageUrl } from '../lib/garmentCatalogMedia';
@@ -341,6 +349,14 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [customerSuggestions, setCustomerSuggestions] = useState<
     Array<{ id: string; name: string; phone: string }>
   >([]);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupMatch, setLookupMatch] = useState<{
+    found: boolean;
+    customerId: string | null;
+    stats: CustomerLookupStats | null;
+  }>({ found: false, customerId: null, stats: null });
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+
   const [deliveryPreset, setDeliveryPreset] = useState<0 | 1 | 2 | 3 | null>(3);
   const [deliveryDate, setDeliveryDate] = useState<string>(() => addDaysIsoDate(3));
   const [expressDelivery, setExpressDelivery] = useState(false);
@@ -725,32 +741,73 @@ export const PosPage: React.FC<PosPageProps> = ({
     const digits = customerPhone.replace(/\D/g, '');
     if (digits.length < 4) {
       setCustomerSuggestions([]);
+    } else {
+      let active = true;
+      const timer = setTimeout(() => {
+        apiFetch(`/api/v1/orders/customers/search?q=${encodeURIComponent(digits)}`)
+          .then((res) => {
+            if (!active) return;
+            const list = Array.isArray(res) ? res : [];
+            setCustomerSuggestions(list);
+            const exact = list.find(
+              (c: any) => String(c.phone || '').replace(/\D/g, '') === digits,
+            );
+            if (exact && !customerName.trim()) {
+              setCustomerName(exact.name || '');
+            }
+          })
+          .catch(() => {
+            if (active) setCustomerSuggestions([]);
+          });
+      }, 220);
+
+      return () => {
+        active = false;
+        clearTimeout(timer);
+      };
+    }
+  }, [customerPhone, customerName]);
+
+  useEffect(() => {
+    const digits = customerPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      setLookupMatch({ found: false, customerId: null, stats: null });
+      setLookupLoading(false);
       return;
     }
-    let active = true;
-    const timer = setTimeout(() => {
-      apiFetch(`/api/v1/orders/customers/search?q=${encodeURIComponent(digits)}`)
+
+    let cancelled = false;
+    setLookupLoading(true);
+    const t = setTimeout(() => {
+      apiFetch(`/api/v1/orders/customers/lookup?phone=${encodeURIComponent(digits.slice(-10))}`)
         .then((res) => {
-          if (!active) return;
-          const list = Array.isArray(res) ? res : [];
-          setCustomerSuggestions(list);
-          const exact = list.find(
-            (c: any) => String(c.phone || '').replace(/\D/g, '') === digits,
-          );
-          if (exact && !customerName.trim()) {
-            setCustomerName(exact.name || '');
+          if (cancelled) return;
+          if (res?.found && res?.customer) {
+            setLookupMatch({
+              found: true,
+              customerId: res.customer.id,
+              stats: res.stats || null,
+            });
+            if (res.customer.name) {
+              setCustomerName((prev) => (prev.trim() ? prev : res.customer.name));
+            }
+          } else {
+            setLookupMatch({ found: false, customerId: null, stats: null });
           }
         })
         .catch(() => {
-          if (active) setCustomerSuggestions([]);
+          if (!cancelled) setLookupMatch({ found: false, customerId: null, stats: null });
+        })
+        .finally(() => {
+          if (!cancelled) setLookupLoading(false);
         });
-    }, 220);
+    }, 200);
 
     return () => {
-      active = false;
-      clearTimeout(timer);
+      cancelled = true;
+      clearTimeout(t);
     };
-  }, [customerPhone, customerName]);
+  }, [customerPhone]);
 
   const addGarmentUnitToCart = (garment: GarmentOption) => {
     const validMappedSvcs = enabledServices.filter((svc) =>
@@ -1223,6 +1280,33 @@ export const PosPage: React.FC<PosPageProps> = ({
     });
   };
 
+  const handleRepeatOrder = useCallback(
+    (items: RepeatableOrderItem[], sourceOrderNumber: string) => {
+      const draftItems: CartLineItem[] = items.map((it, idx) => {
+        const gKey = `${it.categoryName.toLowerCase()}::${it.garmentName.toLowerCase()}`;
+        const liveRate = rateLookup.get(`${gKey}::${it.serviceName.toLowerCase()}`);
+        return {
+          lineKey: `repeat-${Date.now()}-${idx}`,
+          rateId: liveRate?.id || it.serviceId,
+          garmentKey: gKey,
+          garmentName: it.garmentName,
+          categoryName: it.categoryName,
+          serviceName: it.serviceName,
+          unitPrice: liveRate ? toWholeAmount(liveRate.basePrice) : toWholeAmount(it.unitPrice),
+          quantity: Math.max(1, it.quantity),
+          ...(it.note ? { note: it.note } : {}),
+        };
+      });
+      setCart((prev) => [...prev, ...draftItems]);
+      if (draftItems[0]) {
+        setSelectedGarmentKey(draftItems[0].garmentKey);
+        setActiveLineKey(draftItems[0].lineKey);
+      }
+      showToast(`Added ${draftItems.length} item(s) from #${sourceOrderNumber} — review before saving.`);
+    },
+    [rateLookup, showToast],
+  );
+
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
@@ -1360,6 +1444,8 @@ export const PosPage: React.FC<PosPageProps> = ({
       setCustomerPhone('');
       setCustomerName('');
       setCustomerSuggestions([]);
+      setLookupMatch({ found: false, customerId: null, stats: null });
+      setHistoryDrawerOpen(false);
       setAdvancePaidRaw('');
       setExpressDelivery(false);
       setItemNoteDraft('');
@@ -1410,6 +1496,20 @@ export const PosPage: React.FC<PosPageProps> = ({
           <span>{toastMsg}</span>
         </div>
       )}
+
+      <CustomerHistoryDrawer
+        open={historyDrawerOpen}
+        customerId={lookupMatch.customerId}
+        fallbackName={customerName}
+        fallbackPhone={customerPhone}
+        stats={lookupMatch.stats}
+        onClose={() => setHistoryDrawerOpen(false)}
+        onRepeatOrder={handleRepeatOrder}
+        onOpenOrderInRack={onOrderCreatedRedirect ? () => {
+          setHistoryDrawerOpen(false);
+          onOrderCreatedRedirect();
+        } : undefined}
+      />
 
       {orderSlip &&
         createPortal(
@@ -2021,47 +2121,57 @@ export const PosPage: React.FC<PosPageProps> = ({
             onSubmit={handleCheckout}
             className="bg-white border border-slate-200/90 rounded-3xl p-4 sm:p-5 shadow-lg ring-1 ring-slate-200/60 space-y-4 lg:flex-1 lg:overflow-y-auto lg:min-h-0 overscroll-contain"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 relative">
-              <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-slate-800">
-                  {tr('Customer Mobile', lang)}
-                </label>
-                <div className="relative">
-                  <Phone className="w-3.5 h-3.5 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute" />
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    required
-                    value={customerPhone}
-                    onChange={(e) =>
-                      setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
-                    }
-                    placeholder={tr('10-digit mobile', lang)}
-                    className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-                  />
+            <div className="space-y-2 relative">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-800">
+                    {tr('Customer Mobile', lang)}
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-3.5 h-3.5 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute" />
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      required
+                      value={customerPhone}
+                      onChange={(e) =>
+                        setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
+                      }
+                      placeholder={tr('10-digit mobile', lang)}
+                      className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-800">
+                    {tr('Customer Name', lang)}
+                  </label>
+                  <div className="relative">
+                    <User className="w-3.5 h-3.5 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute" />
+                    <input
+                      type="text"
+                      required
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder={tr('Customer name', lang)}
+                      className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-slate-800">
-                  {tr('Customer Name', lang)}
-                </label>
-                <div className="relative">
-                  <User className="w-3.5 h-3.5 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute" />
-                  <input
-                    type="text"
-                    required
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder={tr('Customer name', lang)}
-                    className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-                  />
-                </div>
-              </div>
+              <CustomerRecognitionStrip
+                phoneDigits={customerPhone.replace(/\D/g, '')}
+                loading={lookupLoading}
+                found={lookupMatch.found}
+                stats={lookupMatch.stats}
+                onOpenHistory={() => setHistoryDrawerOpen(true)}
+              />
 
               {customerSuggestions.length > 0 && !customerName && (
-                <div className="col-span-full rounded-xl border border-slate-200 bg-slate-50 p-1.5 space-y-1">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-1.5 space-y-1">
                   {customerSuggestions.slice(0, 3).map((c) => (
                     <button
                       key={c.id}

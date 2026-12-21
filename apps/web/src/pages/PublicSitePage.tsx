@@ -387,7 +387,7 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({
               <p className="flex items-start gap-2">
                 <MapPin className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
                 <span>
-                  4-8/272, Sri Sai Nagar, Bachupally Mandal, Medchal Malkajgiri
+                  4-8/272, Bhadramma Nilayam, Bachupally Mandal, Medchal Malkajgiri
                   District, Hyderabad, Telangana - 500090
                 </span>
               </p>
@@ -1070,7 +1070,7 @@ const AboutSection: React.FC<{
           <li className="flex items-start gap-2.5">
             <MapPin className="w-4 h-4 text-[#4F46E5] shrink-0 mt-0.5" />
             <span className="leading-relaxed">
-              <strong>Headquarters:</strong> 4-8/272, Sri Sai Nagar, Bachupally Mandal,
+              <strong>Headquarters:</strong> 4-8/272, Bhadramma Nilayam, Bachupally Mandal,
               Medchal Malkajgiri District, Hyderabad, Telangana - 500090
             </span>
           </li>
@@ -1366,7 +1366,7 @@ const ContactSection: React.FC<{ preselectedPlan: string }> = ({ preselectedPlan
                 <p className="text-xs text-slate-600 leading-relaxed">
                   <strong>Kushvi Technologies</strong>
                   <br />
-                  4-8/272, Sri Sai Nagar, Bachupally Mandal,
+                  4-8/272, Bhadramma Nilayam, Bachupally Mandal,
                   <br />
                   Medchal Malkajgiri District, Hyderabad, Telangana - 500090
                 </p>
@@ -1607,7 +1607,7 @@ const PrivacyPolicySection: React.FC = () => (
           >
             {SUPPORT_EMAIL_LABEL}
           </a>{' '}
-          or 4-8/272, Sri Sai Nagar, Bachupally Mandal, Medchal Malkajgiri District,
+          or 4-8/272, Bhadramma Nilayam, Bachupally Mandal, Medchal Malkajgiri District,
           Hyderabad, Telangana - 500090.
         </p>
       </div>
@@ -1681,7 +1681,7 @@ const TermsSection: React.FC = () => (
           >
             {SUPPORT_EMAIL_LABEL}
           </a>{' '}
-          or write to Kushvi Technologies, 4-8/272, Sri Sai Nagar, Bachupally Mandal,
+          or write to Kushvi Technologies, 4-8/272, Bhadramma Nilayam, Bachupally Mandal,
           Medchal Malkajgiri District, Hyderabad, Telangana - 500090.
         </p>
       </div>

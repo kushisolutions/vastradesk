@@ -18,6 +18,7 @@ import { StoreController } from './modules/store/store.controller';
 import { StoreService } from './modules/store/store.service';
 import { OrdersController } from './modules/orders/orders.controller';
 import { OrdersService } from './modules/orders/orders.service';
+import { CustomerHistoryService } from './modules/orders/customer-history.service';
 import { PublicController } from './modules/public/public.controller';
 import { WhatsAppWorker } from './modules/notifications/whatsapp.worker';
 import { WhatsappController } from './modules/notifications/whatsapp.controller';
@@ -87,6 +88,7 @@ export class ActivationScopeGuard implements CanActivate {
     R2StorageService,
     { provide: EVENT_BUS, useClass: PgBossEventBus },
     OrdersService,
+    CustomerHistoryService,
     WhatsAppWorker,
     { provide: APP_GUARD, useClass: ActivationScopeGuard },
   ],
