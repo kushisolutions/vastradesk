@@ -1279,33 +1279,6 @@ export const PosPage: React.FC<PosPageProps> = ({
     });
   };
 
-  const handleRepeatOrder = useCallback(
-    (items: RepeatableOrderItem[], sourceOrderNumber: string) => {
-      const draftItems: CartLineItem[] = items.map((it, idx) => {
-        const gKey = `${it.categoryName.toLowerCase()}::${it.garmentName.toLowerCase()}`;
-        const liveRate = rateLookup.get(`${gKey}::${it.serviceName.toLowerCase()}`);
-        return {
-          lineKey: `repeat-${Date.now()}-${idx}`,
-          rateId: liveRate?.id || it.serviceId,
-          garmentKey: gKey,
-          garmentName: it.garmentName,
-          categoryName: it.categoryName,
-          serviceName: it.serviceName,
-          unitPrice: liveRate ? toWholeAmount(liveRate.basePrice) : toWholeAmount(it.unitPrice),
-          quantity: Math.max(1, it.quantity),
-          ...(it.note ? { note: it.note } : {}),
-        };
-      });
-      setCart((prev) => [...prev, ...draftItems]);
-      if (draftItems[0]) {
-        setSelectedGarmentKey(draftItems[0].garmentKey);
-        setActiveLineKey(draftItems[0].lineKey);
-      }
-      showToast(`Added ${draftItems.length} item(s) from #${sourceOrderNumber} — review before saving.`);
-    },
-    [rateLookup, showToast],
-  );
-
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
