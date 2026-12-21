@@ -23,6 +23,7 @@ import { verifyRequestSession } from '../../common/auth/session.util';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { R2StorageService } from '../../common/storage/r2.service';
 import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
+import { CustomerHistoryService } from './customer-history.service';
 
 function toIstDateKey(value: Date | string): string {
   const d = value instanceof Date ? value : new Date(value);
@@ -117,6 +118,7 @@ export class OrdersController {
     @Optional() private readonly whatsAppWorker?: WhatsAppWorker,
     @Optional() @Inject(EVENT_BUS) private readonly eventBus?: any,
     @Optional() private readonly r2Storage?: R2StorageService,
+    @Optional() private readonly customerHistoryService?: CustomerHistoryService,
   ) {}
 
   private async assertActiveSubscription(tenant: any): Promise<void> {
@@ -328,6 +330,39 @@ export class OrdersController {
       },
       orderBy: { createdAt: 'desc' },
       take: 10,
+    });
+  }
+
+  @Get('customers/lookup')
+  async lookupCustomer(
+    @Req() req: any,
+    @Headers('authorization') authHeader?: string,
+    @Query('phone') phone?: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    if (!this.customerHistoryService) {
+      return { found: false, customer: null, stats: null, recentOrders: [] };
+    }
+    return this.customerHistoryService.lookupCustomerByPhone(claims.tenantId, phone || '');
+  }
+
+  @Get('customers/:customerId/orders')
+  async getCustomerOrderHistory(
+    @Req() req: any,
+    @Headers('authorization') authHeader: string | undefined,
+    @Param('customerId') customerId: string,
+    @Query('status') status?: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+  ) {
+    const claims = verifyRequestSession(req, authHeader);
+    if (!this.customerHistoryService) {
+      return { customer: null, items: [], hasMore: false, nextCursor: null };
+    }
+    return this.customerHistoryService.getCustomerOrders(claims.tenantId, customerId, {
+      status,
+      limit: limit ? Number(limit) : 20,
+      cursor,
     });
   }
 
