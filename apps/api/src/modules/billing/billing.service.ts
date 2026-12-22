@@ -71,9 +71,9 @@ const PLAN_PRICING: Record<
   PaidPlanTier,
   { monthlyPrice: number; annualPrice: number; waQuotaMonthly: number; maxStaffCount: number }
 > = {
-  STARTER: { monthlyPrice: 999, annualPrice: 9990, waQuotaMonthly: 800, maxStaffCount: 1 },
-  GROWTH: { monthlyPrice: 1499, annualPrice: 14990, waQuotaMonthly: 2500, maxStaffCount: 5 },
-  PRO: { monthlyPrice: 2499, annualPrice: 24990, waQuotaMonthly: 6000, maxStaffCount: 999 },
+  STARTER: { monthlyPrice: 999, annualPrice: 9990, waQuotaMonthly: 700, maxStaffCount: 1 },
+  GROWTH: { monthlyPrice: 1499, annualPrice: 14990, waQuotaMonthly: 2000, maxStaffCount: 5 },
+  PRO: { monthlyPrice: 2499, annualPrice: 24990, waQuotaMonthly: 3000, maxStaffCount: 999 },
 };
 
 @Injectable()
