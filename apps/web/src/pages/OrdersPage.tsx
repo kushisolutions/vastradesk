@@ -1075,7 +1075,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           inProcessDone
                             ? 'bg-emerald-600 border-emerald-600 text-white'
                             : isInProcess
-                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700 animate-pulse'
                               : 'bg-slate-50 border-slate-200 text-slate-400'
                         }`}
                       >
@@ -1092,7 +1092,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       </span>
                       {isInProcess && (
                         <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
                           Active
                         </span>
                       )}
@@ -1101,11 +1101,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     <div className="hidden sm:block flex-1 h-[2px] min-w-[20px] rounded-full bg-slate-200 overflow-hidden">
                       <div
                         className={`h-full transition-all duration-300 ${
-                          inProcessDone
-                            ? 'w-full bg-emerald-500/80'
-                            : isInProcess
-                              ? 'w-1/2 bg-emerald-500/60'
-                              : 'w-0'
+                          inProcessDone ? 'w-full bg-emerald-500/80' : 'w-0'
                         }`}
                       />
                     </div>
@@ -1117,7 +1113,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           readyDone
                             ? 'bg-emerald-600 border-emerald-600 text-white'
                             : isReady
-                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700 animate-pulse'
                               : 'bg-slate-50 border-slate-200 text-slate-400'
                         }`}
                       >
@@ -1139,7 +1135,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       )}
                       {isReady && (
                         <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
                           Active
                         </span>
                       )}
@@ -1148,11 +1144,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     <div className="hidden sm:block flex-1 h-[2px] min-w-[20px] rounded-full bg-slate-200 overflow-hidden">
                       <div
                         className={`h-full transition-all duration-300 ${
-                          readyDone
-                            ? 'w-full bg-emerald-500/80'
-                            : isReady
-                              ? 'w-1/2 bg-emerald-500/60'
-                              : 'w-0'
+                          readyDone ? 'w-full bg-emerald-500/80' : 'w-0'
                         }`}
                       />
                     </div>
