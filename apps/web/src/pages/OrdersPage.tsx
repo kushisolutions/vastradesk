@@ -1057,103 +1057,126 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               >
                 {isCancelled ? (
                   <div className="flex items-center justify-center pb-3.5 border-b border-slate-100">
-                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-extrabold">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                       <XCircle className="w-3.5 h-3.5" />
                       <span>{tr('Cancelled', lang)}</span>
                     </span>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-3 sm:flex sm:items-center sm:justify-between gap-2 pb-3.5 border-b border-slate-100 text-[11px] sm:text-xs text-center sm:text-left">
-                    <div
-                      className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
-                        inProcessDone
-                          ? 'text-emerald-700 font-bold'
-                          : isInProcess
-                            ? 'text-indigo-700 font-extrabold'
-                            : 'text-slate-400 font-semibold'
-                      }`}
-                    >
+                  <div
+                    role="group"
+                    aria-label={tr('Order progress', lang)}
+                    className="grid grid-cols-3 sm:flex sm:items-center sm:gap-3 pb-3.5 border-b border-slate-100 text-[11px] sm:text-xs"
+                  >
+                    {/* Step 1: In Process */}
+                    <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 min-w-0 text-center sm:text-left shrink-0">
                       <span
-                        className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                        className={`w-6 h-6 rounded-full border inline-flex items-center justify-center shrink-0 transition-colors ${
                           inProcessDone
-                            ? 'bg-emerald-600 text-white'
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
                             : isInProcess
-                              ? 'bg-indigo-600 text-white ring-4 ring-indigo-100'
-                              : 'bg-slate-100 text-slate-400 border border-slate-200'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                              : 'bg-slate-50 border-slate-200 text-slate-400'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                       </span>
-                      <span className="truncate">{tr('In Process', lang)}</span>
+                      <span
+                        className={`truncate ${
+                          inProcessDone || isInProcess
+                            ? 'font-semibold text-slate-900'
+                            : 'font-medium text-slate-400'
+                        }`}
+                      >
+                        {tr('In Process', lang)}
+                      </span>
                       {isInProcess && (
-                        <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                          Current
+                        <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                          Active
                         </span>
                       )}
                     </div>
 
-                    <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
+                    <div className="hidden sm:block flex-1 h-[2px] min-w-[20px] rounded-full bg-slate-200 overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          inProcessDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                        className={`h-full transition-all duration-300 ${
+                          inProcessDone
+                            ? 'w-full bg-emerald-500/80'
+                            : isInProcess
+                              ? 'w-1/2 bg-emerald-500/60'
+                              : 'w-0'
                         }`}
                       />
                     </div>
 
-                    <div
-                      className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
-                        readyDone
-                          ? 'text-emerald-700 font-bold'
-                          : isReady
-                            ? 'text-orange-700 font-extrabold'
-                            : 'text-slate-400 font-semibold'
-                      }`}
-                    >
+                    {/* Step 2: Ready */}
+                    <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 min-w-0 text-center sm:text-left shrink-0">
                       <span
-                        className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                        className={`w-6 h-6 rounded-full border inline-flex items-center justify-center shrink-0 transition-colors ${
                           readyDone
-                            ? 'bg-emerald-600 text-white'
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
                             : isReady
-                              ? 'bg-orange-500 text-white ring-4 ring-orange-100'
-                              : 'bg-slate-100 text-slate-400 border border-slate-200'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                              : 'bg-slate-50 border-slate-200 text-slate-400'
                         }`}
                       >
                         <PackageCheck className="w-3.5 h-3.5" />
                       </span>
-                      <span className="truncate">
+                      <span
+                        className={`truncate ${
+                          readyDone || isReady
+                            ? 'font-semibold text-slate-900'
+                            : 'font-medium text-slate-400'
+                        }`}
+                      >
                         {tr('Ready', lang)}
-                        {order.rackLocation ? ` · ${order.rackLocation}` : ''}
                       </span>
+                      {order.rackLocation && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700 tabular-nums shrink-0">
+                          {order.rackLocation}
+                        </span>
+                      )}
                       {isReady && (
-                        <span className="hidden md:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
-                          Current
+                        <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                          Active
                         </span>
                       )}
                     </div>
 
-                    <div className="flex-1 h-1 rounded-full bg-slate-100 overflow-hidden mx-2 hidden sm:block">
+                    <div className="hidden sm:block flex-1 h-[2px] min-w-[20px] rounded-full bg-slate-200 overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          readyDone ? 'w-full bg-emerald-500' : 'w-0 bg-emerald-500'
+                        className={`h-full transition-all duration-300 ${
+                          readyDone
+                            ? 'w-full bg-emerald-500/80'
+                            : isReady
+                              ? 'w-1/2 bg-emerald-500/60'
+                              : 'w-0'
                         }`}
                       />
                     </div>
 
-                    <div
-                      className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 ${
-                        isDelivered ? 'text-emerald-700 font-bold' : 'text-slate-400 font-semibold'
-                      }`}
-                    >
+                    {/* Step 3: Delivered */}
+                    <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 min-w-0 text-center sm:text-left shrink-0">
                       <span
-                        className={`w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 ${
+                        className={`w-6 h-6 rounded-full border inline-flex items-center justify-center shrink-0 transition-colors ${
                           isDelivered
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-100 text-slate-400 border border-slate-200'
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-400'
                         }`}
                       >
                         <Truck className="w-3.5 h-3.5" />
                       </span>
-                      <span className="truncate">{tr('Delivered', lang)}</span>
+                      <span
+                        className={`truncate ${
+                          isDelivered
+                            ? 'font-semibold text-slate-900'
+                            : 'font-medium text-slate-400'
+                        }`}
+                      >
+                        {tr('Delivered', lang)}
+                      </span>
                     </div>
                   </div>
                 )}
