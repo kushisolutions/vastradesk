@@ -962,6 +962,9 @@ export class OrdersController {
     if (shouldDeliver) {
       this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_DELIVERED', { tenant, order: updated }).catch(() => {});
     }
+    if (addAmount > 0) {
+      this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'PAYMENT_SUCCESSFUL', { tenant, order: updated }).catch(() => {});
+    }
 
     return updated;
   }

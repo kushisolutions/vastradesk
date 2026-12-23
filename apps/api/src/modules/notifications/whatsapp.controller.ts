@@ -19,6 +19,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { WhatsAppWorker, OrderWaEvent } from './whatsapp.worker';
 import { WhatsAppOrderJobPayload } from './whatsapp.consumer';
+
 @Controller('api/v1')
 export class WhatsappController {
   constructor(
@@ -78,6 +79,13 @@ export class WhatsappController {
         ORDER_CREATED: this.whatsappWorker.renderMessageForEvent(tenant, order, 'ORDER_CREATED'),
         ORDER_READY: this.whatsappWorker.renderMessageForEvent(tenant, order, 'ORDER_READY'),
         ORDER_DELIVERED: this.whatsappWorker.renderMessageForEvent(tenant, order, 'ORDER_DELIVERED'),
+      },
+      ownerMessages: {
+        PAYMENT_SUCCESSFUL: this.whatsappWorker.renderMessageForEvent(
+          tenant,
+          order,
+          'PAYMENT_SUCCESSFUL',
+        ),
       },
     };
   }

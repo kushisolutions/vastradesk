@@ -8,7 +8,11 @@ import {
   WhatsAppQuotaSnapshot,
 } from '../../common/billing/wa-quota.helper';
 
-export type OrderWaEvent = 'ORDER_CREATED' | 'ORDER_READY' | 'ORDER_DELIVERED';
+export type OrderWaEvent =
+  | 'ORDER_CREATED'
+  | 'ORDER_READY'
+  | 'ORDER_DELIVERED'
+  | 'PAYMENT_SUCCESSFUL';
 
 export interface OrderWaEventPayload {
   tenantId: string;
@@ -81,7 +85,12 @@ export class WhatsAppWorker implements OnModuleInit {
       (explicitSubscribe !== 'false' && !process.env.RABBITMQ_URL?.trim());
 
     if (shouldSubscribeEventBus && this.eventBus && typeof this.eventBus.subscribe === 'function') {
-      const events: OrderWaEvent[] = ['ORDER_CREATED', 'ORDER_READY', 'ORDER_DELIVERED'];
+      const events: OrderWaEvent[] = [
+        'ORDER_CREATED',
+        'ORDER_READY',
+        'ORDER_DELIVERED',
+        'PAYMENT_SUCCESSFUL',
+      ];
       for (const evt of events) {
         await this.eventBus
           .subscribe(evt, async (payload: OrderWaEventPayload) => {
@@ -110,6 +119,21 @@ export class WhatsAppWorker implements OnModuleInit {
     return digits;
   }
 
+  private resolveStoreOwnerPhone(tenant: any): string {
+    const candidates = [
+      tenant?.ownerPhone,
+      tenant?.contactPhone,
+      tenant?.whatsappPhone,
+      tenant?.phone,
+      process.env.META_WA_OWNER_FALLBACK_PHONE,
+    ];
+    for (const raw of candidates) {
+      const norm = this.normalizeIndianPhone(String(raw || ''));
+      if (norm.length >= 12) return norm;
+    }
+    return '';
+  }
+
   private sanitizeMetaParam(raw: unknown, fallback = 'None'): string {
     const cleaned = String(raw ?? '')
       .replace(/[\r\n\t]+/g, ' ')
@@ -124,7 +148,9 @@ export class WhatsAppWorker implements OnModuleInit {
         ? 'META_WA_PARAMS_ORDER_CREATED'
         : event === 'ORDER_READY'
           ? 'META_WA_PARAMS_ORDER_READY'
-          : 'META_WA_PARAMS_ORDER_DELIVERED';
+          : event === 'PAYMENT_SUCCESSFUL'
+            ? 'META_WA_PARAMS_PAYMENT_SUCCESSFUL'
+            : 'META_WA_PARAMS_ORDER_DELIVERED';
     const raw = process.env[envKey]?.trim();
     if (raw === undefined || raw === '') return defaultCount;
     const parsed = Number(raw);
@@ -416,11 +442,29 @@ export class WhatsAppWorker implements OnModuleInit {
     return lines.join('\n');
   }
 
+  composePaymentSuccessfulMessage(ctx: OrderNotificationContext): string {
+    const summary = this.buildOwnerPaymentSummary(ctx);
+    const settledDate = this.formatDate(new Date());
+    return [
+      `Hi ${ctx.businessName}, Order #${ctx.orderNumber} is completed and payment is received.`,
+      `Summary: ${summary}`,
+      `Settled on: ${settledDate}`,
+    ].join('\n');
+  }
+
   renderMessageForEvent(tenant: any, order: any, event: OrderWaEvent): string {
     const ctx = this.buildOrderContext(tenant, order);
     if (event === 'ORDER_CREATED') return this.composeOrderReceivedMessage(ctx);
     if (event === 'ORDER_READY') return this.composeReadyForPickupMessage(ctx);
+    if (event === 'PAYMENT_SUCCESSFUL') return this.composePaymentSuccessfulMessage(ctx);
     return this.composeOrderDeliveredMessage(ctx);
+  }
+
+  private buildOwnerPaymentSummary(ctx: OrderNotificationContext): string {
+    const itemsPart = ctx.itemListCompact || `${ctx.totalPieces} pcs`;
+    const modePart = ctx.paymentModeLabel ? ` via ${ctx.paymentModeLabel}` : '';
+    const paidAmt = ctx.isFullyPaid ? ctx.totalFormatted : ctx.advanceFormatted;
+    return `${ctx.customerName} · ${ctx.totalPieces} pcs (${itemsPart}) · Total ${ctx.totalFormatted}, Paid ${paidAmt}${modePart}`;
   }
 
   private isAmazonTemplateStyle(): boolean {
@@ -474,6 +518,7 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     includeFeedbackButton: boolean,
   ): Array<Record<string, any>> {
+    if (event === 'PAYMENT_SUCCESSFUL') return [];
     if (!this.areTemplateButtonsEnabled()) return [];
     const buttons: Array<Record<string, any>> = [];
     const tokenParam = this.sanitizeMetaParam(ctx.publicToken, 'order');
@@ -505,6 +550,16 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     paramCount: number,
   ): string[] {
+    if (event === 'PAYMENT_SUCCESSFUL') {
+      const ordered4 = [
+        ctx.businessName,
+        ctx.orderNumber,
+        this.buildOwnerPaymentSummary(ctx),
+        this.formatDate(new Date()),
+      ];
+      return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    }
+
     const itemsSummary = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
     const plainTotal = this.formatPlainAmount(ctx.totalAmount);
     const plainPaid = this.formatPlainAmount(ctx.isFullyPaid ? ctx.totalAmount : ctx.advancePaid);
@@ -746,10 +801,17 @@ export class WhatsAppWorker implements OnModuleInit {
 
     const ctx = this.buildOrderContext(tenant, order);
     const formattedMessage = this.renderMessageForEvent(tenant, order, event);
+    const isOwnerOnlyEvent = event === 'PAYMENT_SUCCESSFUL';
 
-    const toPhone = this.normalizeIndianPhone(order.customer.phone);
+    const toPhone = isOwnerOnlyEvent
+      ? this.resolveStoreOwnerPhone(tenant)
+      : this.normalizeIndianPhone(order.customer.phone);
     if (toPhone.length < 12) {
-      this.logger.warn(`Skipping WhatsApp for invalid phone "${order.customer.phone}"`);
+      this.logger.warn(
+        isOwnerOnlyEvent
+          ? `Skipping owner WhatsApp for ${order.orderNumber}: no valid store owner phone`
+          : `Skipping WhatsApp for invalid phone "${order.customer.phone}"`,
+      );
       return { sent: false, status: 'SKIPPED_INVALID_PHONE', formattedMessage };
     }
 
@@ -761,6 +823,8 @@ export class WhatsAppWorker implements OnModuleInit {
       process.env.META_WA_TEMPLATE_ORDER_DELIVERED?.trim() || 'vastradesk_order_delivered';
     const deliveredProTemplate =
       process.env.META_WA_TEMPLATE_ORDER_DELIVERED_PRO?.trim() || '';
+    const paymentSuccessTemplate =
+      process.env.META_WA_TEMPLATE_PAYMENT_SUCCESSFUL?.trim() || 'payment_successful';
     const useDeliveredProTemplate =
       event === 'ORDER_DELIVERED' &&
       ctx.isProFeedbackActive &&
@@ -772,9 +836,11 @@ export class WhatsAppWorker implements OnModuleInit {
         ? createdTemplate
         : event === 'ORDER_READY'
           ? readyTemplate
-          : useDeliveredProTemplate
-            ? deliveredProTemplate
-            : deliveredTemplate;
+          : event === 'PAYMENT_SUCCESSFUL'
+            ? paymentSuccessTemplate
+            : useDeliveredProTemplate
+              ? deliveredProTemplate
+              : deliveredTemplate;
     let languageCode = process.env.META_TEMPLATE_LANG?.trim() || 'en_US';
 
     if (!allowDuplicate) {
@@ -782,6 +848,7 @@ export class WhatsAppWorker implements OnModuleInit {
         where: {
           tenantId,
           orderId: order.id,
+          customerPhone: toPhone,
           templateName:
             event === 'ORDER_DELIVERED'
               ? { in: [deliveredTemplate, deliveredProTemplate].filter(Boolean) }
@@ -852,7 +919,9 @@ export class WhatsAppWorker implements OnModuleInit {
             ? isAmazon
               ? 4
               : 5
-            : 5;
+            : event === 'PAYMENT_SUCCESSFUL'
+              ? 4
+              : 5;
       const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
       headerComponents = this.buildHeaderComponents();
