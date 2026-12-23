@@ -802,18 +802,7 @@ export class WhatsAppWorker implements OnModuleInit {
     const ctx = this.buildOrderContext(tenant, order);
     const formattedMessage = this.renderMessageForEvent(tenant, order, event);
     const isOwnerOnlyEvent = event === 'PAYMENT_SUCCESSFUL';
-
-    const toPhone = isOwnerOnlyEvent
-      ? this.resolveStoreOwnerPhone(tenant)
-      : this.normalizeIndianPhone(order.customer.phone);
-    if (toPhone.length < 12) {
-      this.logger.warn(
-        isOwnerOnlyEvent
-          ? `Skipping owner WhatsApp for ${order.orderNumber}: no valid store owner phone`
-          : `Skipping WhatsApp for invalid phone "${order.customer.phone}"`,
-      );
-      return { sent: false, status: 'SKIPPED_INVALID_PHONE', formattedMessage };
-    }
+    const effectiveAllowDuplicate = allowDuplicate || isOwnerOnlyEvent;
 
     const createdTemplate =
       process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_confirmed';
@@ -843,7 +832,31 @@ export class WhatsAppWorker implements OnModuleInit {
               : deliveredTemplate;
     let languageCode = process.env.META_TEMPLATE_LANG?.trim() || 'en_US';
 
-    if (!allowDuplicate) {
+    const toPhone = isOwnerOnlyEvent
+      ? this.resolveStoreOwnerPhone(tenant)
+      : this.normalizeIndianPhone(order.customer.phone);
+    if (toPhone.length < 12) {
+      this.logger.warn(
+        isOwnerOnlyEvent
+          ? `Skipping owner WhatsApp for ${order.orderNumber}: no valid store owner phone (tenantId=${tenantId})`
+          : `Skipping WhatsApp for invalid phone "${order.customer.phone}"`,
+      );
+      await this.prisma.whatsAppLog.create({
+        data: {
+          tenantId,
+          orderId: order.id,
+          customerPhone: this.normalizeIndianPhone(order.customer.phone) || order.customer.phone,
+          templateName,
+          status: 'SKIPPED_INVALID_PHONE',
+          errorMessage: isOwnerOnlyEvent
+            ? `Missing valid store owner phone for tenant ${tenantId}`
+            : `Invalid customer phone ${order.customer.phone}`,
+        } as any,
+      });
+      return { sent: false, status: 'SKIPPED_INVALID_PHONE', formattedMessage };
+    }
+
+    if (!effectiveAllowDuplicate) {
       const existingSent = await this.prisma.whatsAppLog.findFirst({
         where: {
           tenantId,
