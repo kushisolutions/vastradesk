@@ -37,6 +37,7 @@ function loadWorkspaceEnv(): void {
 loadWorkspaceEnv();
 
 import { NestFactory } from '@nestjs/core';
+import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { AppModule } from './app.module';
 
 function createLightweightGzipMiddleware() {
@@ -78,7 +79,6 @@ async function bootstrap(): Promise<void> {
   });
   (app.getHttpAdapter().getInstance() as any)?.set?.('trust proxy', true);
 
-  // Allow larger JSON payloads for base64 garment condition photo uploads
   const expressLib = require('express');
   app.use(expressLib.json({ limit: '10mb' }));
   app.use(expressLib.urlencoded({ extended: true, limit: '10mb' }));
@@ -88,6 +88,22 @@ async function bootstrap(): Promise<void> {
     origin: true,
     credentials: true,
   });
+
+  if (process.env.RABBITMQ_URL?.trim()) {
+    app.connectMicroservice<MicroserviceOptions>({
+      transport: Transport.RMQ,
+      options: {
+        urls: [process.env.RABBITMQ_URL.trim()],
+        queue: 'vastradesk_whatsapp',
+        noAck: false,
+        prefetchCount: 5,
+        queueOptions: {
+          durable: true,
+        },
+      },
+    });
+    await app.startAllMicroservices();
+  }
 
   const port = Number(process.env.PORT || 4000);
   await app.listen(port);

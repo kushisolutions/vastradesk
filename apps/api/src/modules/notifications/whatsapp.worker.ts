@@ -75,7 +75,12 @@ export class WhatsAppWorker implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    if (this.eventBus && typeof this.eventBus.subscribe === 'function') {
+    const explicitSubscribe = process.env.WHATSAPP_EVENT_BUS_SUBSCRIBE?.trim().toLowerCase();
+    const shouldSubscribeEventBus =
+      explicitSubscribe === 'true' ||
+      (explicitSubscribe !== 'false' && !process.env.RABBITMQ_URL?.trim());
+
+    if (shouldSubscribeEventBus && this.eventBus && typeof this.eventBus.subscribe === 'function') {
       const events: OrderWaEvent[] = ['ORDER_CREATED', 'ORDER_READY', 'ORDER_DELIVERED'];
       for (const evt of events) {
         await this.eventBus
@@ -88,7 +93,13 @@ export class WhatsAppWorker implements OnModuleInit {
             this.logger.warn(`EventBus subscribe(${evt}) failed: ${err.message}`),
           );
       }
+      this.logger.log('WhatsAppWorker subscribed to EVENT_BUS order events');
+    } else {
+      this.logger.log(
+        'WhatsAppWorker skipping EVENT_BUS order subscriptions (handled by WHATSAPP_QUEUE / WhatsAppConsumer)',
+      );
     }
+
     this.logger.log('WhatsAppWorker subscribed and ready for Meta Cloud API');
   }
 

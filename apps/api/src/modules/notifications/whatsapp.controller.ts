@@ -8,18 +8,25 @@ import {
   Req,
   Headers,
   Header,
+  Inject,
+  Optional,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
+import { firstValueFrom, timeout } from 'rxjs';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { WhatsAppWorker, OrderWaEvent } from './whatsapp.worker';
-
+import { WhatsAppOrderJobPayload } from './whatsapp.consumer';
 @Controller('api/v1')
 export class WhatsappController {
   constructor(
     private readonly whatsappWorker: WhatsAppWorker,
     private readonly prisma: PrismaService,
+    @Optional()
+    @Inject('WHATSAPP_QUEUE')
+    private readonly waQueue?: ClientProxy,
   ) {}
 
   @Get('webhooks/whatsapp')
@@ -84,9 +91,16 @@ export class WhatsappController {
   ) {
     const claims = verifyRequestSession(req, authHeader);
 
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId, tenantId: claims.tenantId },
-    });
+    const [tenant, order] = await Promise.all([
+      this.prisma.tenant.findUnique({ where: { id: claims.tenantId } }),
+      this.prisma.order.findFirst({
+        where: { id: orderId, tenantId: claims.tenantId },
+        include: {
+          items: { include: { service: true } },
+          customer: true,
+        },
+      }),
+    ]);
     if (!order) throw new NotFoundException('Order not found');
 
     const normalizedStatus = String(order.status || '').toUpperCase();
@@ -96,6 +110,36 @@ export class WhatsappController {
         : normalizedStatus === 'READY' || normalizedStatus === 'READY_FOR_PICKUP'
           ? 'ORDER_READY'
           : 'ORDER_CREATED';
+
+    const formattedMessage = tenant
+      ? this.whatsappWorker.renderMessageForEvent(tenant, order, event)
+      : null;
+
+    if (this.waQueue) {
+      const payload: WhatsAppOrderJobPayload = {
+        tenantId: claims.tenantId,
+        orderId: order.id,
+        event,
+        allowDuplicate: true,
+      };
+      try {
+        await firstValueFrom(
+          this.waQueue.emit('whatsapp.send_order_notification', payload).pipe(timeout(3000)),
+        );
+        return {
+          queued: true,
+          status: 'QUEUED',
+          quotaExceeded: false,
+          quota: null,
+          errorMessage: null,
+          event,
+          orderNumber: order.orderNumber,
+          formattedMessage,
+        };
+      } catch {
+        // Fall through to direct execution if broker is unreachable
+      }
+    }
 
     const result = await this.whatsappWorker.sendOrderNotification(
       claims.tenantId,
@@ -111,7 +155,7 @@ export class WhatsappController {
       errorMessage: result.errorMessage || null,
       event,
       orderNumber: order.orderNumber,
-      formattedMessage: result.formattedMessage || null,
+      formattedMessage: result.formattedMessage || formattedMessage,
     };
   }
 }

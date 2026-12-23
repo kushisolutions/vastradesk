@@ -25,8 +25,9 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
       ssl: { rejectUnauthorized: false },
     });
 
-    this.boss.on('error', (err: any) => {
-      this.logger.warn(`pg-boss runtime error: ${err?.message || err}`);
+    this.boss.on('error', (err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`pg-boss runtime error: ${message}`);
     });
   }
 
@@ -42,11 +43,12 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
           this.isReady = true;
           this.logger.log('pg-boss event bus started');
         })
-        .catch((err: any) => {
+        .catch((err: unknown) => {
           this.isReady = false;
           this.startPromise = null;
+          const message = err instanceof Error ? err.message : String(err);
           this.logger.warn(
-            `pg-boss failed to start (${err?.message || err}); continuing without event queue`,
+            `pg-boss failed to start (${message}); continuing without event queue`,
           );
         });
     }
@@ -60,8 +62,9 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
 
   async onModuleDestroy() {
     if (this.boss && this.isReady) {
-      await this.boss.stop().catch((err: any) => {
-        this.logger.warn(`pg-boss stop error: ${err?.message || err}`);
+      await this.boss.stop().catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`pg-boss stop error: ${message}`);
       });
     }
     this.isReady = false;
@@ -77,8 +80,9 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
 
     try {
       await this.boss.send(eventName, payload, { retryLimit: 3, retryDelay: 10 });
-    } catch (err: any) {
-      this.logger.warn(`Failed to publish "${eventName}": ${err?.message || err}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Failed to publish "${eventName}": ${message}`);
     }
   }
 
@@ -99,8 +103,9 @@ export class PgBossEventBus implements IEventBus, OnModuleInit, OnModuleDestroy 
           await handler(job.data);
         }
       });
-    } catch (err: any) {
-      this.logger.warn(`Failed to subscribe to "${eventName}": ${err?.message || err}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Failed to subscribe to "${eventName}": ${message}`);
     }
   }
 }
