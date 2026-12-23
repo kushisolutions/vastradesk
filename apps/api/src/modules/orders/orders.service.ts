@@ -1,7 +1,11 @@
-import { Inject, Injectable, BadRequestException } from '@nestjs/common';
+import { Inject, Injectable, Optional, BadRequestException, Logger } from '@nestjs/common';
+import { ClientProxy } from '@nestjs/microservices';
+import { firstValueFrom, timeout } from 'rxjs';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS, IEventBus } from '../../common/events/event-bus.interface';
+import { OrderWaEvent } from '../notifications/whatsapp.worker';
+import { WhatsAppOrderJobPayload } from '../notifications/whatsapp.consumer';
 
 export interface CreateOrderDto {
   customerPhone: string;
@@ -69,10 +73,44 @@ const ORDER_WITH_RELATIONS_SELECT = {
 
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(EVENT_BUS) private readonly eventBus: IEventBus,
+    @Optional()
+    @Inject('WHATSAPP_QUEUE')
+    private readonly waQueue?: ClientProxy,
   ) {}
+
+  private async dispatchOrderWhatsApp(
+    tenantId: string,
+    orderId: string,
+    event: OrderWaEvent,
+    fallbackEventPayload: Record<string, unknown>,
+  ): Promise<void> {
+    if (this.waQueue) {
+      const payload: WhatsAppOrderJobPayload = {
+        tenantId,
+        orderId,
+        event,
+        allowDuplicate: false,
+      };
+      try {
+        await firstValueFrom(
+          this.waQueue.emit('whatsapp.send_order_notification', payload).pipe(timeout(3000)),
+        );
+        return;
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `WHATSAPP_QUEUE emit failed for ${event} (${orderId}), falling back to eventBus: ${message}`,
+        );
+      }
+    }
+
+    await this.eventBus.publish(event, fallbackEventPayload);
+  }
 
   async listOrders(tenantId: string, query?: string, status?: string) {
     return this.prisma.order.findMany({
@@ -244,7 +282,7 @@ export class OrdersService {
       return { order: created, storeName: tenant.name };
     });
 
-    await this.eventBus.publish('ORDER_CREATED', {
+    await this.dispatchOrderWhatsApp(tenantId, order.id, 'ORDER_CREATED', {
       tenantId,
       orderId: order.id,
       orderNumber: order.orderNumber,
@@ -270,7 +308,7 @@ export class OrdersService {
 
     const dueAmount = Math.max(0, Number(order.totalAmount) - Number(order.paidAmount));
 
-    await this.eventBus.publish('ORDER_READY', {
+    await this.dispatchOrderWhatsApp(tenantId, order.id, 'ORDER_READY', {
       tenantId,
       orderId: order.id,
       orderNumber: order.orderNumber,
@@ -320,7 +358,7 @@ export class OrdersService {
     });
 
     if (deliverNow) {
-      await this.eventBus.publish('ORDER_DELIVERED', {
+      await this.dispatchOrderWhatsApp(tenantId, updated.id, 'ORDER_DELIVERED', {
         tenantId,
         orderId: updated.id,
         orderNumber: updated.orderNumber,

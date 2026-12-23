@@ -11,6 +11,9 @@
     "prisma": "^7.10.1"
   },
   "dependencies": {
-    "@prisma/client": "^7.10.1"
+    "@nestjs/microservices": "^10.4.22",
+    "@prisma/client": "^7.10.1",
+    "amqp-connection-manager": "^5.0.1",
+    "amqplib": "^2.4.4"
   }
 }

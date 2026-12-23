@@ -11,6 +11,7 @@ import { PrismaService } from './common/prisma/prisma.service';
 import { verifyRequestSession } from './common/auth/session.util';
 import { EVENT_BUS } from './common/events/event-bus.interface';
 import { PgBossEventBus } from './common/events/pg-boss.event-bus';
+import { MessagingModule } from './common/messaging/messaging.module';
 import { R2StorageService } from './common/storage/r2.service';
 import { AuthController } from './modules/auth/auth.controller';
 import { AdminController } from './modules/admin/admin.controller';
@@ -22,6 +23,7 @@ import { CustomerHistoryService } from './modules/orders/customer-history.servic
 import { PublicController } from './modules/public/public.controller';
 import { WhatsAppWorker } from './modules/notifications/whatsapp.worker';
 import { WhatsappController } from './modules/notifications/whatsapp.controller';
+import { WhatsAppConsumer } from './modules/notifications/whatsapp.consumer';
 import { BillingModule } from './modules/billing/billing.module';
 import { FeedbackModule } from './modules/feedback/feedback.module';
 
@@ -65,7 +67,6 @@ export class ActivationScopeGuard implements CanActivate {
       }
     } catch (err) {
       if (err instanceof ForbiddenException) throw err;
-      // Let controller-level session checks handle invalid/missing tokens consistently
     }
 
     return true;
@@ -73,7 +74,12 @@ export class ActivationScopeGuard implements CanActivate {
 }
 
 @Module({
-  imports: [JwtModule.register({ global: true }), BillingModule, FeedbackModule],
+  imports: [
+    JwtModule.register({ global: true }),
+    BillingModule,
+    FeedbackModule,
+    MessagingModule,
+  ],
   controllers: [
     AuthController,
     AdminController,
@@ -81,6 +87,7 @@ export class ActivationScopeGuard implements CanActivate {
     OrdersController,
     PublicController,
     WhatsappController,
+    WhatsAppConsumer,
   ],
   providers: [
     PrismaService,
