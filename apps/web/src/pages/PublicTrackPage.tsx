@@ -33,6 +33,24 @@ function extractItemCustomNote(rawNotes?: string | null): string {
   return '';
 }
 
+function isKgOrderItem(order: any, item: any): boolean {
+  const orderMode = String(
+    order?.billingType || order?.billingMode || order?.pricingMode || order?.unit || '',
+  ).toUpperCase();
+  const itemUnit = String(
+    item?.unit || item?.billingUnit || item?.service?.unit || item?.service?.billingUnit || '',
+  ).toUpperCase();
+  const rawNote = String(item?.itemNotes || order?.notes || '');
+
+  return (
+    orderMode === 'KG' ||
+    orderMode === 'WEIGHT' ||
+    itemUnit === 'KG' ||
+    itemUnit === 'WEIGHT' ||
+    /\b\d+(?:\.\d+)?\s*kg\b/i.test(rawNote)
+  );
+}
+
 export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavigate }) => {
   const { lang, setLang } = useLanguage();
   const resolvedToken =
@@ -236,13 +254,14 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                     ? Number(item.lineTotal)
                     : Number(item.quantity || 1) * Number(item.unitPrice || 0);
                 const customNote = extractItemCustomNote(item.itemNotes);
+                const hideGarmentName = isKgOrderItem(order, item);
                 return (
                   <div key={item.id} className="py-3 flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3">
                       <GarmentIcon name={garmentName} imageUrl={item.service?.imageUrl} size="sm" />
                       <div className="space-y-1">
                         <p className="text-sm font-medium text-slate-900 dark:text-white tabular-nums">
-                          {item.quantity} × {displayGarment}
+                          {hideGarmentName ? `${item.quantity}` : `${item.quantity} × ${displayGarment}`}
                         </p>
                         <p className="text-xs text-slate-500 tabular-nums">
                           {displayService} · ₹{item.unitPrice} per item
