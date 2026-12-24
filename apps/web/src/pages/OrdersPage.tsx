@@ -17,6 +17,7 @@ import {
   Layers,
   Plus,
   Trash2,
+  Scale,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -42,8 +43,10 @@ interface OrdersPageProps {
 
 interface OrderLineItem {
   id: string;
+  pricingUnit?: 'PIECE' | 'KG' | null;
   quantity: number;
-  unitPrice: number;
+  weightKg?: number | string | null;
+  unitPrice?: number | string | null;
   itemNotes?: string | null;
   damagePhotoUrl?: string | null;
   service?: {
@@ -52,7 +55,9 @@ interface OrderLineItem {
     itemName?: string;
     serviceType?: string;
     category?: string;
-    basePrice?: number;
+    pricingUnit?: 'PIECE' | 'KG' | null;
+    minWeightKg?: number | string | null;
+    basePrice?: number | string | null;
   } | null;
 }
 
@@ -62,6 +67,7 @@ interface OrderRecord {
   status: string;
   rackLocation?: string | null;
   expressFee?: number;
+  totalWeightKg?: number | string | null;
   totalAmount: number;
   paidAmount: number;
   paymentMode?: string | null;
@@ -96,6 +102,13 @@ function toWholeRupees(val: unknown): number {
   const num = Number(val ?? 0);
   if (!Number.isFinite(num) || num <= 0) return 0;
   return Math.round(num);
+}
+
+function formatWeightKg(val: unknown): string {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return '0 kg';
+  const rounded = Number(num.toFixed(2));
+  return Number.isInteger(rounded) ? `${rounded} kg` : `${rounded.toFixed(2)} kg`;
 }
 
 function toIsoInputDate(d: Date): string {
@@ -244,20 +257,57 @@ function parseItemChip(item: OrderLineItem) {
     'Garment';
   const afterDot = notes.split('·')[1]?.trim() || '';
   const servicePart = afterDot.includes('—') ? afterDot.split('—')[0].trim() : afterDot;
-  const customNote = afterDot.includes('—')
+  const rawCustomNote = afterDot.includes('—')
     ? afterDot.split('—').slice(1).join('—').trim()
     : !notes.includes('·')
       ? notes
       : '';
-  const labelService = servicePart || svcName || '';
-  const qty = Number(item.quantity) || 1;
-  const unitPrice = toWholeRupees(item.unitPrice ?? item.service?.basePrice ?? 0);
-  const lineTotal = toWholeRupees(qty * unitPrice);
+  const labelService = (servicePart || svcName || '')
+    .replace(/\s*\(\d+(?:\.\d+)?\s*kg,\s*\d+\s*pcs\)\s*$/i, '')
+    .trim();
+
+  const normalizedNote = rawCustomNote
+    .replace(/\s*\(\d+(?:\.\d+)?\s*kg,\s*\d+\s*pcs\)\s*$/i, '')
+    .trim();
+  const isDuplicateNote =
+    !normalizedNote ||
+    normalizedNote.toLowerCase() === labelService.toLowerCase() ||
+    normalizedNote.toLowerCase() === rawGarment.toLowerCase() ||
+    /^\d+(?:\.\d+)?\s*kg/i.test(normalizedNote);
+  const customNote = isDuplicateNote ? '' : normalizedNote;
+
+  const qty = Math.max(1, Number(item.quantity) || 1);
+  const weightKg = Number(item.weightKg || 0);
+  const pricingUnit: 'PIECE' | 'KG' =
+    String(item.pricingUnit || item.service?.pricingUnit || '').toUpperCase() === 'KG' ||
+    (!item.pricingUnit && weightKg > 0)
+      ? 'KG'
+      : 'PIECE';
+  const minWeightKg = Number(item.service?.minWeightKg || 0);
+  const billableWeightKg = pricingUnit === 'KG' ? Math.max(weightKg, minWeightKg) : 0;
+
+  const rawUnitNum = Number(item.unitPrice ?? item.service?.basePrice);
+  const hasExplicitUnit = Number.isFinite(rawUnitNum) && rawUnitNum > 0;
+  const unitPrice = hasExplicitUnit ? toWholeRupees(rawUnitNum) : 0;
+
+  const lineTotal =
+    pricingUnit === 'KG' && billableWeightKg > 0
+      ? toWholeRupees(billableWeightKg * (hasExplicitUnit ? rawUnitNum : unitPrice))
+      : toWholeRupees(qty * unitPrice);
+
+  const displayUnitPrice =
+    unitPrice > 0
+      ? unitPrice
+      : pricingUnit === 'KG' && billableWeightKg > 0
+        ? toWholeRupees(lineTotal / billableWeightKg)
+        : toWholeRupees(lineTotal / qty);
 
   return {
     id: item.id,
+    pricingUnit,
     qty,
-    unitPrice,
+    weightKg,
+    unitPrice: displayUnitPrice,
     lineTotal,
     garmentName: rawGarment,
     serviceName: labelService,
@@ -782,10 +832,32 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     setBusyOrderId(order.id);
     try {
       await apiFetch(`/api/v1/orders/${order.id}/cancel`, { method: 'PATCH' });
+      const prevNorm = normalizeStatus(order.status);
       setOrders((prev) =>
         prev.map((row) => (row.id === order.id ? { ...row, status: 'CANCELLED' } : row)),
       );
-      void fetchOrdersPage({ offset: 0, append: false });
+      if (prevNorm !== 'CANCELLED') {
+        setServerCounts((prev) =>
+          prev
+            ? {
+                ...prev,
+                ALL_ACTIVE:
+                  prevNorm === 'IN_PROCESS' || prevNorm === 'READY_FOR_PICKUP'
+                    ? Math.max(0, prev.ALL_ACTIVE - 1)
+                    : prev.ALL_ACTIVE,
+                IN_PROCESS:
+                  prevNorm === 'IN_PROCESS'
+                    ? Math.max(0, prev.IN_PROCESS - 1)
+                    : prev.IN_PROCESS,
+                READY_FOR_PICKUP:
+                  prevNorm === 'READY_FOR_PICKUP'
+                    ? Math.max(0, prev.READY_FOR_PICKUP - 1)
+                    : prev.READY_FOR_PICKUP,
+                CANCELLED: prev.CANCELLED + 1,
+              }
+            : prev,
+        );
+      }
       toast.success(`Order ${order.orderNumber} cancelled`, 'Moved to Cancelled filter.');
     } catch (err: any) {
       toast.error('Cancellation failed', err?.message || 'Could not cancel order.');
@@ -802,19 +874,32 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         body: JSON.stringify(order.rackLocation ? { rackLocation: order.rackLocation } : {}),
       });
       const rec = updated?.order || updated;
+      const prevNorm = normalizeStatus(order.status);
+      const nextStatus = 'READY';
+
       setOrders((prev) =>
         prev.map((row) =>
           row.id === order.id
             ? {
                 ...row,
-                ...rec,
-                status: rec?.status || 'READY',
+                ...(rec && typeof rec === 'object' ? rec : {}),
+                status: nextStatus,
                 rackLocation: rec?.rackLocation ?? row.rackLocation,
               }
             : row,
         ),
       );
-      void fetchOrdersPage({ offset: 0, append: false });
+      if (prevNorm !== 'READY_FOR_PICKUP') {
+        setServerCounts((prev) =>
+          prev
+            ? {
+                ...prev,
+                IN_PROCESS: Math.max(0, prev.IN_PROCESS - 1),
+                READY_FOR_PICKUP: prev.READY_FOR_PICKUP + 1,
+              }
+            : prev,
+        );
+      }
       toast.success(
         `Order ${order.orderNumber} ready for pickup`,
         order.rackLocation ? `Placed on Rack ${order.rackLocation}.` : 'Customer notified on WhatsApp.',
@@ -856,13 +941,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         }),
       });
       const rec = updated?.order || updated;
+      const prevNorm = normalizeStatus(checkoutOrder.status);
+      const nextStatus = 'DELIVERED';
+
       setOrders((prev) =>
         prev.map((row) =>
           row.id === checkoutOrder.id
             ? {
                 ...row,
-                ...rec,
-                status: rec?.status || 'DELIVERED',
+                ...(rec && typeof rec === 'object' ? rec : {}),
+                status: nextStatus,
                 paidAmount:
                   rec?.paidAmount !== undefined
                     ? toWholeRupees(rec.paidAmount)
@@ -871,8 +959,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             : row,
         ),
       );
+      if (prevNorm !== 'DELIVERED') {
+        setServerCounts((prev) =>
+          prev
+            ? {
+                ...prev,
+                ALL_ACTIVE: Math.max(0, prev.ALL_ACTIVE - 1),
+                READY_FOR_PICKUP:
+                  prevNorm === 'READY_FOR_PICKUP'
+                    ? Math.max(0, prev.READY_FOR_PICKUP - 1)
+                    : prev.READY_FOR_PICKUP,
+                IN_PROCESS:
+                  prevNorm === 'IN_PROCESS'
+                    ? Math.max(0, prev.IN_PROCESS - 1)
+                    : prev.IN_PROCESS,
+                DELIVERED: prev.DELIVERED + 1,
+              }
+            : prev,
+        );
+      }
       setCheckoutOrder(null);
-      void fetchOrdersPage({ offset: 0, append: false });
       toast.success(
         `Order ${checkoutOrder.orderNumber} delivered`,
         extraPaid > 0
@@ -1045,6 +1151,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
             const expressFeeVal = toWholeRupees(order.expressFee || 0);
             const isExpressOrder = Boolean(order.expressDelivery) || expressFeeVal > 0;
+            const orderWeightVal = Number(order.totalWeightKg || 0);
+            const hasKgOrder =
+              orderWeightVal > 0 ||
+              (order.items || []).some(
+                (it) =>
+                  String(it.pricingUnit || it.service?.pricingUnit || '').toUpperCase() === 'KG' ||
+                  Number(it.weightKg || 0) > 0,
+              );
             const totalAmount = toWholeRupees(order.totalAmount || 0);
             const paidAmount = toWholeRupees(order.paidAmount || 0);
             const balanceDue = Math.max(0, totalAmount - paidAmount);
@@ -1100,9 +1214,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
                     <div className="hidden sm:block flex-1 h-[2px] min-w-[20px] rounded-full bg-slate-200 overflow-hidden">
                       <div
-                        className={`h-full transition-all duration-300 ${
-                          inProcessDone ? 'w-full bg-emerald-500/80' : 'w-0'
-                        }`}
+                        className="h-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: inProcessDone ? '100%' : '0%' }}
                       />
                     </div>
 
@@ -1143,9 +1256,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
                     <div className="hidden sm:block flex-1 h-[2px] min-w-[20px] rounded-full bg-slate-200 overflow-hidden">
                       <div
-                        className={`h-full transition-all duration-300 ${
-                          readyDone ? 'w-full bg-emerald-500/80' : 'w-0'
-                        }`}
+                        className="h-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: readyDone ? '100%' : '0%' }}
                       />
                     </div>
 
@@ -1179,6 +1291,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       <span className="text-sm font-extrabold text-slate-900 tabular-nums">
                         {order.orderNumber}
                       </span>
+
+                      {hasKgOrder && orderWeightVal > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold tabular-nums inline-flex items-center gap-1">
+                          <Scale className="w-3 h-3" />
+                          <span>{formatWeightKg(orderWeightVal)}</span>
+                        </span>
+                      )}
 
                       {isExpressOrder && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold tabular-nums">
@@ -1244,22 +1363,31 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       {(order.items || []).map((item) => {
                         const chip = parseItemChip(item);
+                        const isKgChip = chip.pricingUnit === 'KG' && chip.weightKg > 0;
                         return (
                           <div
                             key={chip.id}
                             className="max-w-full px-2.5 py-1.5 rounded-xl border border-slate-200/90 bg-[#F8FAFC] inline-flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs tabular-nums"
                           >
-                            <GarmentIcon
-                              garmentName={chip.garmentName}
-                              categoryName={chip.categoryName}
-                              size="sm"
-                            />
+                            {isKgChip ? (
+                              <Scale className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            ) : (
+                              <GarmentIcon
+                                garmentName={chip.garmentName}
+                                categoryName={chip.categoryName}
+                                size="sm"
+                              />
+                            )}
                             <span className="font-semibold text-slate-800">
-                              {chip.qty} × {tCat(chip.garmentName)}
+                              {isKgChip
+                                ? `${formatWeightKg(chip.weightKg)} (${chip.qty} pcs) · ${tCat(chip.garmentName)}`
+                                : `${chip.qty} × ${tCat(chip.garmentName)}`}
                               {chip.serviceName ? ` (${tCat(chip.serviceName)})` : ''}
                             </span>
                             <span className="text-slate-500 font-medium">
-                              (₹{chip.unitPrice} = ₹{chip.lineTotal})
+                              {isKgChip
+                                ? `(₹${chip.unitPrice}/kg = ₹${chip.lineTotal})`
+                                : `(₹${chip.unitPrice} = ₹${chip.lineTotal})`}
                             </span>
                             {chip.customNote && (
                               <span className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">

@@ -17,7 +17,7 @@ import { LoginPage } from './pages/LoginPage';
 import { PublicSitePage } from './pages/PublicSitePage';
 import { LanguageProvider } from './lib/useLanguage';
 import { useVisitorAnalytics } from './lib/useVisitorAnalytics';
-import { LocationGate, type DeviceLocationFix } from './components/LocationGate';
+import { type DeviceLocationFix } from './components/LocationGate';
 
 const OrdersPage = lazy(() =>
   import('./pages/OrdersPage').then((m) => ({ default: m.OrdersPage })),
@@ -1007,13 +1007,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 }
 
 export function App() {
-  const [gpsFix, setGpsFix] = useState<DeviceLocationFix | null>(null);
-
   return (
     <LanguageProvider>
-      <LocationGate onLocationGranted={setGpsFix}>
-        <AppInner gpsFix={gpsFix} />
-      </LocationGate>
+      <AppInner gpsFix={null} />
     </LanguageProvider>
   );
 }

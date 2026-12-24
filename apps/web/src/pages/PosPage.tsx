@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Search,
@@ -30,6 +30,9 @@ import {
   ReceiptText,
   Lock,
   Split,
+  Scale,
+  ChevronDown,
+  Check,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -68,6 +71,8 @@ interface CatalogRateEntry {
   serviceId: string;
   serviceName: string;
   serviceNameTe?: string | null;
+  pricingUnit?: 'PIECE' | 'KG';
+  minWeightKg?: number | null;
   basePrice: number;
   isVisibleInPos: boolean;
 }
@@ -108,6 +113,18 @@ interface CartLineItem {
   photoUrl?: string;
 }
 
+interface KgLineItem {
+  lineKey: string;
+  rateId: string;
+  label: string;
+  serviceName: string;
+  ratePerKg: number;
+  minWeightKg: number;
+  weightKg: number;
+  piecesInBag: number;
+  note?: string;
+}
+
 interface DeliverySlotInfo {
   date: string;
   totalBooked: number;
@@ -134,7 +151,9 @@ interface CreatedOrderSlipSnapshot {
   advancePaid: number;
   advanceMode: 'CASH' | 'UPI';
   items: CartLineItem[];
+  kgItems: KgLineItem[];
   totalPieces: number;
+  totalWeightKg: number;
   itemsSubtotal: number;
   expressFee: number;
   gstAmount: number;
@@ -143,14 +162,196 @@ interface CreatedOrderSlipSnapshot {
   garmentPhotos: OrderPhotoProof[];
 }
 
+const KG_SERVICE_OPTIONS = [
+  'Dry Clean',
+  'Wash & Iron',
+  'Wash & Fold',
+  'Steam Iron',
+  'Regular Iron',
+] as const;
+
+type KgServiceOption = (typeof KG_SERVICE_OPTIONS)[number];
+
+const RECENT_STORAGE_KEY = 'vastradesk_pos_recent_garments_v1';
+const KG_MODE_STORAGE_KEY = 'vastradesk_pos_kg_mode_v1';
+
+function readSavedKgMode(tenantId?: string): boolean {
+  try {
+    const raw = window.sessionStorage.getItem(`${KG_MODE_STORAGE_KEY}_${tenantId || 'default'}`);
+    return raw === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSavedKgMode(tenantId: string | undefined, enabled: boolean) {
+  try {
+    const key = `${KG_MODE_STORAGE_KEY}_${tenantId || 'default'}`;
+    if (enabled) window.sessionStorage.setItem(key, '1');
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function getServiceIcon(serviceName: string) {
+  const s = (serviceName || '').toLowerCase();
+  if (s.includes('press') || s.includes('iron') || s.includes('steam')) return Flame;
+  if (s.includes('wash') || s.includes('fold') || s.includes('starch') || s.includes('softener')) {
+    return Droplets;
+  }
+  if (s.includes('roll') || s.includes('polish') || s.includes('bridal') || s.includes('care')) {
+    return Sparkles;
+  }
+  if (s.includes('shoe')) return Footprints;
+  if (s.includes('bag') || s.includes('curtain') || s.includes('carpet') || s.includes('toy')) {
+    return ShoppingBag;
+  }
+  if (s.includes('stitch') || s.includes('alter')) return Scissors;
+  if (s.includes('express')) return Zap;
+  if (
+    s.includes('sanitiz') ||
+    s.includes('odor') ||
+    s.includes('antiseptic') ||
+    s.includes('stain')
+  ) {
+    return ShieldCheck;
+  }
+  if (s.includes('dry clean')) return Wind;
+  return Tag;
+}
+
+const KgServiceDropdown: React.FC<{
+  value: string;
+  onChange: (nextService: KgServiceOption) => void;
+}> = ({ value, onChange }) => {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const selected: KgServiceOption = (KG_SERVICE_OPTIONS as readonly string[]).includes(value)
+    ? (value as KgServiceOption)
+    : 'Wash & Fold';
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const ActiveIcon = getServiceIcon(selected);
+
+  return (
+    <div ref={containerRef} className="relative space-y-1 sm:col-span-2">
+      <span className="block text-[11px] font-bold text-slate-700">Service</span>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`w-full px-3.5 py-2.5 rounded-2xl border bg-[#F8FAFC] text-xs font-bold text-slate-900 flex items-center justify-between gap-2 transition ${
+          open
+            ? 'border-emerald-500 ring-2 ring-emerald-500/20 bg-white'
+            : 'border-slate-200 hover:border-slate-300 hover:bg-white'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <ActiveIcon className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span className="truncate">{selected}</span>
+        </span>
+        <ChevronDown
+          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          aria-label="KG Service options"
+          className="absolute left-0 right-0 top-full mt-1.5 z-40 max-h-56 overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl space-y-0.5"
+        >
+          {KG_SERVICE_OPTIONS.map((svc) => {
+            const Icon = getServiceIcon(svc);
+            const active = svc === selected;
+            return (
+              <button
+                key={svc}
+                type="button"
+                role="option"
+                aria-selected={active}
+                onClick={() => {
+                  onChange(svc);
+                  setOpen(false);
+                }}
+                className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition ${
+                  active
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200/80'
+                    : 'text-slate-700 hover:bg-slate-50 border border-transparent'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Icon
+                    className={`w-3.5 h-3.5 ${
+                      active ? 'text-emerald-600' : 'text-slate-400'
+                    }`}
+                  />
+                  <span>{svc}</span>
+                </span>
+                {active && <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 function toWholeAmount(val: unknown): number {
   const num = Number(val ?? 0);
   if (!Number.isFinite(num) || num <= 0) return 0;
   return Math.round(num);
 }
 
+function roundMoney2(val: unknown): number {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Number(num.toFixed(2));
+}
+
+function roundWeight2(val: unknown): number {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Number(num.toFixed(2));
+}
+
 function formatRupeesNoDecimal(val: unknown): string {
   return `₹${toWholeAmount(val).toLocaleString('en-IN')}`;
+}
+
+function formatRupeesExact(val: unknown): string {
+  const num = roundMoney2(val);
+  if (Number.isInteger(num)) return `₹${num.toLocaleString('en-IN')}`;
+  return `₹${num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatKgLabel(val: unknown): string {
+  const num = roundWeight2(val);
+  if (Number.isInteger(num)) return `${num} kg`;
+  return `${num.toFixed(2)} kg`;
 }
 
 function splitServiceNames(raw: string): string[] {
@@ -218,33 +419,6 @@ function isServiceActiveFlag(raw: any): boolean {
   return false;
 }
 
-function getServiceIcon(serviceName: string) {
-  const s = (serviceName || '').toLowerCase();
-  if (s.includes('press') || s.includes('iron') || s.includes('steam')) return Flame;
-  if (s.includes('wash') || s.includes('fold') || s.includes('starch') || s.includes('softener')) {
-    return Droplets;
-  }
-  if (s.includes('roll') || s.includes('polish') || s.includes('bridal') || s.includes('care')) {
-    return Sparkles;
-  }
-  if (s.includes('shoe')) return Footprints;
-  if (s.includes('bag') || s.includes('curtain') || s.includes('carpet') || s.includes('toy')) {
-    return ShoppingBag;
-  }
-  if (s.includes('stitch') || s.includes('alter')) return Scissors;
-  if (s.includes('express')) return Zap;
-  if (
-    s.includes('sanitiz') ||
-    s.includes('odor') ||
-    s.includes('antiseptic') ||
-    s.includes('stain')
-  ) {
-    return ShieldCheck;
-  }
-  if (s.includes('dry clean')) return Wind;
-  return Tag;
-}
-
 async function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -285,8 +459,6 @@ function addDaysIsoDate(days: number): string {
   const dd = String(d.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
 }
-
-const RECENT_STORAGE_KEY = 'vastradesk_pos_recent_garments_v1';
 
 export const PosPage: React.FC<PosPageProps> = ({
   tenant,
@@ -331,6 +503,33 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [selectedGarmentKey, setSelectedGarmentKey] = useState<string | null>(null);
   const [activeLineKey, setActiveLineKey] = useState<string | null>(null);
   const [cart, setCart] = useState<CartLineItem[]>([]);
+
+  // Exclusive KG Mode toggle persisted across section switches in sessionStorage
+  const [showKgSection, setShowKgSection] = useState<boolean>(() => readSavedKgMode(tenant?.id));
+  useEffect(() => {
+    setShowKgSection(readSavedKgMode(tenant?.id));
+  }, [tenant?.id]);
+
+  const toggleKgSection = useCallback(
+    (nextOrUpdater: boolean | ((prev: boolean) => boolean)) => {
+      setShowKgSection((prev) => {
+        const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+        writeSavedKgMode(tenant?.id, next);
+        return next;
+      });
+    },
+    [tenant?.id],
+  );
+
+  const [kgItems, setKgItems] = useState<KgLineItem[]>([]);
+  const [kgRateId, setKgRateId] = useState<string>('');
+  const [kgLabel, setKgLabel] = useState<string>('Wash & Fold');
+  const [kgServiceName, setKgServiceName] = useState<string>('Wash & Fold');
+  const [kgRatePerKg, setKgRatePerKg] = useState<string>('');
+  const [kgMinWeight, setKgMinWeight] = useState<string>('');
+  const [kgWeightInput, setKgWeightInput] = useState<string>('');
+  const [kgPiecesInput, setKgPiecesInput] = useState<string>('');
+  const [kgNoteInput, setKgNoteInput] = useState<string>('');
 
   const [showNoteDrawer, setShowNoteDrawer] = useState(false);
   const [itemNoteDraft, setItemNoteDraft] = useState('');
@@ -440,6 +639,8 @@ export const PosPage: React.FC<PosPageProps> = ({
           if (catN && r.categoryNameTe) {
             nextCatTeMap[catN.toLowerCase()] = String(r.categoryNameTe);
           }
+          const pUnit: 'PIECE' | 'KG' =
+            String(r.pricingUnit || '').toUpperCase() === 'KG' ? 'KG' : 'PIECE';
           return {
             id: String(r.id),
             categoryId: String(r.categoryId || ''),
@@ -456,6 +657,9 @@ export const PosPage: React.FC<PosPageProps> = ({
             serviceId: String(r.serviceId || ''),
             serviceName: String(r.serviceName || '').trim(),
             serviceNameTe: r.serviceNameTe ? String(r.serviceNameTe) : null,
+            pricingUnit: pUnit,
+            minWeightKg:
+              r.minWeightKg !== undefined && r.minWeightKg !== null ? Number(r.minWeightKg) : null,
             basePrice: Math.max(0, Number(r.basePrice ?? 0)),
             isVisibleInPos: r.isVisibleInPos !== false && r.isActive !== false,
           };
@@ -528,6 +732,11 @@ export const PosPage: React.FC<PosPageProps> = ({
       setEnabledServices(svcList);
       setCatalogGarmentsSeed(Array.from(garmentSeedMap.values()));
       setCategories(['Popular', 'All', 'Recent', ...uniqueCats]);
+
+      const firstKgRate = visibleActiveRates.find((r) => r.pricingUnit === 'KG');
+      if (firstKgRate) {
+        setKgRateId((prev) => prev || firstKgRate.id);
+      }
     },
     [],
   );
@@ -585,6 +794,11 @@ export const PosPage: React.FC<PosPageProps> = ({
       cancelled = true;
     };
   }, [isActive, syncCatalog, loadDeliverySlots]);
+
+  const kgCatalogRates = useMemo(
+    () => rates.filter((r) => r.pricingUnit === 'KG'),
+    [rates],
+  );
 
   const rateLookup = useMemo(() => {
     const map = new Map<string, CatalogRateEntry>();
@@ -735,6 +949,51 @@ export const PosPage: React.FC<PosPageProps> = ({
       (svc) => !rateLookup.get(`${selectedGarment.key}::${svc.name.toLowerCase()}`),
     );
   }, [selectedGarment, backgroundSyncing, filteredEnabledServices, rateLookup]);
+
+  const handleAddKgItem = () => {
+    const weight = roundWeight2(kgWeightInput);
+    const rate = Math.max(0, Number(kgRatePerKg || 0));
+    const minWt = Math.max(0, roundWeight2(kgMinWeight || 0));
+    const pcs = Math.max(1, Math.round(Number(kgPiecesInput || 1)));
+
+    if (weight <= 0) {
+      showToast('Enter weight greater than 0 kg.');
+      return;
+    }
+    if (rate <= 0) {
+      showToast('Enter rate (₹ / kg) greater than 0.');
+      return;
+    }
+    const chosenService = kgServiceName.trim() || 'Wash & Fold';
+
+    const fallbackRateId = kgRateId || kgCatalogRates[0]?.id || rates[0]?.id || '';
+    if (!fallbackRateId) {
+      showToast('No catalog rate available to link KG item.');
+      return;
+    }
+
+    const newLine: KgLineItem = {
+      lineKey: `kg::${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      rateId: fallbackRateId,
+      label: kgLabel.trim() || chosenService,
+      serviceName: chosenService,
+      ratePerKg: rate,
+      minWeightKg: minWt,
+      weightKg: weight,
+      piecesInBag: pcs,
+      ...(kgNoteInput.trim() ? { note: kgNoteInput.trim() } : {}),
+    };
+
+    setKgItems((prev) => [...prev, newLine]);
+    setKgWeightInput('');
+    setKgPiecesInput('');
+    setKgNoteInput('');
+    showToast(`Added ${formatKgLabel(weight)} (${pcs} pcs) to bill.`);
+  };
+
+  const handleRemoveKgItem = (lineKey: string) => {
+    setKgItems((prev) => prev.filter((item) => item.lineKey !== lineKey));
+  };
 
   useEffect(() => {
     const digits = customerPhone.replace(/\D/g, '');
@@ -1190,20 +1449,34 @@ export const PosPage: React.FC<PosPageProps> = ({
     tenant?.gstInclusive !== undefined ? Boolean(tenant.gstInclusive) : true;
 
   const totals = useMemo(() => {
-    let totalPieces = 0;
-    let itemsSubtotal = 0;
+    let pieceCount = 0;
+    let kgPieceCount = 0;
+    let totalWeightKg = 0;
+    let pieceSubtotal = 0;
+    let kgSubtotal = 0;
 
     for (const item of cart) {
       if (item.quantity <= 0) continue;
       const unitWhole = toWholeAmount(item.unitPrice);
-      totalPieces += item.quantity;
-      itemsSubtotal += unitWhole * item.quantity;
+      pieceCount += item.quantity;
+      pieceSubtotal += unitWhole * item.quantity;
     }
+
+    for (const kg of kgItems) {
+      const billableKg = Math.max(roundWeight2(kg.weightKg), roundWeight2(kg.minWeightKg));
+      if (billableKg <= 0) continue;
+      kgPieceCount += Math.max(1, kg.piecesInBag);
+      totalWeightKg = roundWeight2(totalWeightKg + billableKg);
+      kgSubtotal = roundMoney2(kgSubtotal + billableKg * Number(kg.ratePerKg || 0));
+    }
+
+    const totalPieces = pieceCount + kgPieceCount;
+    const itemsSubtotal = roundMoney2(pieceSubtotal + kgSubtotal);
 
     const expressSlabs = totalPieces > 0 ? Math.ceil(totalPieces / 10) : 0;
     const appliedExpressFee =
       expressDelivery && totalPieces > 0 ? toWholeAmount(expressSlabs * expressFeeUnit) : 0;
-    const preTax = itemsSubtotal + appliedExpressFee;
+    const preTax = roundMoney2(itemsSubtotal + appliedExpressFee);
 
     let rawGstAmount = 0;
     let rawGrandTotal = preTax;
@@ -1225,6 +1498,11 @@ export const PosPage: React.FC<PosPageProps> = ({
 
     return {
       totalPieces,
+      pieceCount,
+      kgPieceCount,
+      totalWeightKg,
+      pieceSubtotal,
+      kgSubtotal,
       itemsSubtotal,
       appliedExpressFee,
       gstAmount,
@@ -1234,6 +1512,7 @@ export const PosPage: React.FC<PosPageProps> = ({
     };
   }, [
     cart,
+    kgItems,
     expressDelivery,
     expressFeeUnit,
     gstEnabled,
@@ -1286,6 +1565,7 @@ export const PosPage: React.FC<PosPageProps> = ({
     const cleanPhone = customerPhone.replace(/\D/g, '');
     const cleanName = customerName.trim();
     const validItems = cart.filter((item) => item.quantity > 0);
+    const validKgItems = kgItems.filter((item) => roundWeight2(item.weightKg) > 0);
 
     if (cleanPhone.length < 10) {
       alert('Please enter a valid 10-digit customer mobile number.');
@@ -1295,7 +1575,7 @@ export const PosPage: React.FC<PosPageProps> = ({
       alert('Please enter customer name.');
       return;
     }
-    if (validItems.length === 0) {
+    if (validItems.length === 0 && validKgItems.length === 0) {
       alert('Select a garment and at least one service to add items to the bill.');
       return;
     }
@@ -1359,7 +1639,9 @@ export const PosPage: React.FC<PosPageProps> = ({
       advancePaid: totals.advancePaid,
       advanceMode,
       items: effectiveItems,
+      kgItems: validKgItems,
       totalPieces: totals.totalPieces,
+      totalWeightKg: totals.totalWeightKg,
       itemsSubtotal: totals.itemsSubtotal,
       expressFee: totals.appliedExpressFee,
       gstAmount: totals.gstAmount,
@@ -1370,19 +1652,10 @@ export const PosPage: React.FC<PosPageProps> = ({
 
     setSubmitting(true);
     try {
-      const payload = {
-        customerPhone: normalizedPhone,
-        customerName: cleanName,
-        expectedDeliveryAt: deliveryDate
-          ? new Date(`${deliveryDate}T18:00:00+05:30`).toISOString()
-          : undefined,
-        advancePaid: totals.advancePaid,
-        advanceMode,
-        expressDelivery,
-        expressFee: totals.appliedExpressFee,
-        ...(combinedPhotos.length > 0 ? { garmentPhotos: combinedPhotos } : {}),
-        items: effectiveItems.map((item) => ({
+      const payloadItems = [
+        ...effectiveItems.map((item) => ({
           serviceId: item.rateId,
+          pricingUnit: 'PIECE' as const,
           quantity: item.quantity,
           unitPrice: item.unitPrice,
           itemNotes: [
@@ -1395,6 +1668,33 @@ export const PosPage: React.FC<PosPageProps> = ({
             ? { damagePhotoUrl: item.photoUrl }
             : {}),
         })),
+        ...validKgItems.map((kg) => ({
+          serviceId: kg.rateId,
+          pricingUnit: 'KG' as const,
+          quantity: Math.max(1, kg.piecesInBag),
+          weightKg: roundWeight2(kg.weightKg),
+          unitPrice: Number(kg.ratePerKg || 0),
+          itemNotes: [
+            `${kg.label} (${formatKgLabel(kg.weightKg)}, ${kg.piecesInBag} pcs)`,
+            kg.note ? kg.note : '',
+          ]
+            .filter(Boolean)
+            .join(' — '),
+        })),
+      ];
+
+      const payload = {
+        customerPhone: normalizedPhone,
+        customerName: cleanName,
+        expectedDeliveryAt: deliveryDate
+          ? new Date(`${deliveryDate}T18:00:00+05:30`).toISOString()
+          : undefined,
+        advancePaid: totals.advancePaid,
+        advanceMode,
+        expressDelivery,
+        expressFee: totals.appliedExpressFee,
+        ...(combinedPhotos.length > 0 ? { garmentPhotos: combinedPhotos } : {}),
+        items: payloadItems,
       };
 
       const rawCreated = await apiFetch('/api/v1/orders', {
@@ -1411,6 +1711,8 @@ export const PosPage: React.FC<PosPageProps> = ({
       });
 
       setCart([]);
+      setKgItems([]);
+      toggleKgSection(false);
       setSelectedGarmentKey(null);
       setActiveLineKey(null);
       setCustomerPhone('');
@@ -1457,8 +1759,10 @@ export const PosPage: React.FC<PosPageProps> = ({
     return set;
   }, [activeCartLine, selectedGarment]);
 
+  const hasAnyBillItems = cart.length > 0 || kgItems.length > 0;
+
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3 sm:py-5 pb-20 lg:pb-5 space-y-3 sm:space-y-4 overflow-x-clip lg:h-[calc(100dvh-4.25rem)] lg:flex lg:flex-col">
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3 sm:py-5 pb-20 lg:pb-5 space-y-3 sm:space-y-4 overflow-x-clip lg:h-[calc(100dvh-4.25rem)] lg:overflow-hidden lg:flex lg:flex-col">
       {toastMsg && (
         <div
           role="status"
@@ -1540,7 +1844,8 @@ export const PosPage: React.FC<PosPageProps> = ({
 
               <div className="space-y-2">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  {tr('Garments', lang)} &amp; {tr('Services', lang)} ({orderSlip.totalPieces} {tr('pcs', lang)})
+                  {tr('Garments', lang)} &amp; {tr('Services', lang)} ({orderSlip.totalPieces} {tr('pcs', lang)}
+                  {orderSlip.totalWeightKg > 0 ? ` · ${formatKgLabel(orderSlip.totalWeightKg)}` : ''})
                 </p>
                 <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 px-3.5">
                   {orderSlip.items.map((item) => {
@@ -1564,6 +1869,28 @@ export const PosPage: React.FC<PosPageProps> = ({
                         </div>
                         <span className="font-extrabold text-slate-900">
                           {formatRupeesNoDecimal(unitWhole * item.quantity)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {orderSlip.kgItems.map((kg) => {
+                    const billableKg = Math.max(kg.weightKg, kg.minWeightKg);
+                    const lineAmt = roundMoney2(billableKg * kg.ratePerKg);
+                    return (
+                      <div
+                        key={kg.lineKey}
+                        className="py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums"
+                      >
+                        <div>
+                          <p className="font-extrabold text-slate-900">
+                            {kg.label} · KG ({kg.piecesInBag} pcs)
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {formatKgLabel(kg.weightKg)} @ {formatRupeesExact(kg.ratePerKg)}/kg
+                          </p>
+                        </div>
+                        <span className="font-extrabold text-slate-900">
+                          {formatRupeesExact(lineAmt)}
                         </span>
                       </div>
                     );
@@ -1604,7 +1931,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                 <div className="flex justify-between text-slate-600">
                   <span>{tr('Subtotal', lang)}</span>
                   <span className="font-bold text-slate-900">
-                    {formatRupeesNoDecimal(orderSlip.itemsSubtotal)}
+                    {formatRupeesExact(orderSlip.itemsSubtotal)}
                   </span>
                 </div>
                 {toWholeAmount(orderSlip.expressFee) > 0 && (
@@ -1766,8 +2093,35 @@ export const PosPage: React.FC<PosPageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
         <div className={`${mobilePane === 'catalog' ? 'flex' : 'hidden lg:flex'} lg:col-span-8 flex-col gap-3.5 lg:h-full lg:min-h-0`}>
           <section aria-label="Garments" className="flex flex-col gap-2.5 lg:flex-1 lg:min-h-0">
-            <div className="flex items-center justify-between shrink-0">
-              <h2 className="text-base font-extrabold text-slate-900">{tr('Garments', lang)}</h2>
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <h2 className="text-base font-extrabold text-slate-900">{tr('Garments', lang)}</h2>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showKgSection}
+                  onClick={() => toggleKgSection((v) => !v)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-extrabold border inline-flex items-center gap-2 transition ${
+                    showKgSection
+                      ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Scale className="w-3.5 h-3.5" />
+                  <span>KG Mode</span>
+                  <span
+                    className={`inline-block w-7 h-4 rounded-full relative transition ${
+                      showKgSection ? 'bg-white/35' : 'bg-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`block w-3 h-3 rounded-full bg-white absolute top-0.5 transition-all ${
+                        showKgSection ? 'left-3.5' : 'left-0.5'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <span>
                   {tr('Selected:', lang)}{' '}
@@ -1787,293 +2141,440 @@ export const PosPage: React.FC<PosPageProps> = ({
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 shadow-2xs flex flex-col gap-3 lg:flex-1 lg:min-h-0">
-              <div className="flex items-center gap-2.5 shrink-0">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 left-3.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
-                  <input
-                    type="text"
-                    value={garmentSearch}
-                    onChange={(e) => setGarmentSearch(e.target.value)}
-                    placeholder={lang === 'te' ? 'వస్త్రాలను వెతకండి (తెలుగు / English)...' : 'Search 270+ garments in English or తెలుగు...'}
-                    className="w-full pl-10 pr-8 py-2.5 rounded-2xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-                  />
-                  {garmentSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setGarmentSearch('')}
-                      aria-label="Clear garment search"
-                      className="p-1 text-slate-400 hover:text-slate-600 right-2.5 top-1/2 -translate-y-1/2 absolute"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0">
-                {categories.map((cat) => {
-                  const active = selectedCategory === cat && !garmentSearch.trim();
-                  const label =
-                    cat === 'Popular'
-                      ? lang === 'te'
-                        ? '★ ప్రముఖమైనవి'
-                        : '★ Popular'
-                      : cat === 'All'
-                        ? lang === 'te'
-                          ? 'అన్నీ (All)'
-                          : 'All'
-                        : cat === 'Recent'
-                          ? lang === 'te'
-                            ? `ఇటీవలి (${recentGarmentKeys.length})`
-                            : `Recent (${recentGarmentKeys.length})`
-                          : pickLabel(cat, categoryTeMap[cat.toLowerCase()], lang);
-
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 transition ${
-                        active
-                          ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {filteredGarments.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
-                  {backgroundSyncing
-                    ? 'Loading garment catalog...'
-                    : 'No garment types found for this filter.'}
-                </div>
-              ) : (
-                <div className="max-h-[44dvh] sm:max-h-[48dvh] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-contain pr-0.5 space-y-3">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
-                    {visibleFilteredGarments.map((g) => {
-                      const qty = garmentCartCountMap.get(g.key) || 0;
-                      const isSelected = selectedGarmentKey === g.key && qty > 0;
-                      const mappedRates = Array.from(g.ratesByService.values());
-                      const primaryGarmentLabel = pickLabel(g.garmentName, g.garmentNameTe, lang);
-                      const secondaryGarmentLabel =
-                        lang === 'te' ? g.garmentName : g.garmentNameTe;
-
-                      return (
-                        <div
-                          key={g.key}
-                          role="button"
-                          tabIndex={0}
-                          aria-pressed={isSelected}
-                          aria-label={`Select ${g.garmentName}`}
-                          onClick={() => handleTileTapIncrement(g)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              handleTileTapIncrement(g);
-                            }
-                          }}
-                          className={`relative rounded-2xl border p-3 flex flex-col items-center justify-between gap-2 cursor-pointer transition select-none ${
-                            isSelected
-                              ? 'border-[#4F46E5] bg-indigo-50/40 ring-2 ring-indigo-500/25'
-                              : 'border-slate-200/90 bg-white hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="w-full h-28 sm:h-32 rounded-2xl bg-white flex items-center justify-center overflow-hidden">
-                            <CachedGarmentTileVisual
-                              garmentName={g.garmentName}
-                              categoryName={g.categoryName}
-                              imageUrl={g.imageUrl}
-                              slug={g.garmentSlug}
-                            />
-                          </div>
-
-                          <div className="w-full text-center space-y-0.5">
-                            <p className="text-xs sm:text-sm font-extrabold text-slate-900 line-clamp-1">
-                              {primaryGarmentLabel}
-                            </p>
-                            {secondaryGarmentLabel && (
-                              <p className="text-[11px] font-semibold text-indigo-700/80 line-clamp-1">
-                                {secondaryGarmentLabel}
-                              </p>
-                            )}
-                            <p className="text-[10px] text-slate-400">
-                              {mappedRates.length} {mappedRates.length === 1 ? tr('service', lang) : tr('services', lang)}
-                            </p>
-                          </div>
-
-                          {qty === 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handlePlusQty(g);
-                              }}
-                              className="w-full py-2 px-4 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
-                            >
-                              <Plus className="w-3.5 h-3.5 text-slate-700" />
-                              <span>{tr('Add', lang)}</span>
-                            </button>
-                          ) : (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="w-full py-2 px-3.5 rounded-full bg-[#4F46E5] text-white flex items-center justify-between text-xs font-bold tabular-nums"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleMinusQty(g)}
-                                aria-label={`Decrease ${g.garmentName}`}
-                                className="p-0.5 hover:opacity-80"
-                              >
-                                <Minus className="w-3.5 h-3.5" />
-                              </button>
-                              <span data-testid={`garment-qty-${g.garmentName}`}>{qty}</span>
-                              <button
-                                type="button"
-                                onClick={() => handlePlusQty(g)}
-                                aria-label={`Increase ${g.garmentName}`}
-                                className="p-0.5 hover:opacity-80"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+            <div
+              className={`bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 shadow-2xs flex flex-col gap-3 lg:flex-1 lg:min-h-0 ${
+                showKgSection ? 'overflow-visible' : ''
+              }`}
+            >
+              {showKgSection ? (
+                <div className="space-y-4 py-1">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-slate-900">KG Billing</h3>
+                      <p className="text-[11px] text-slate-500">
+                        Weight-based laundry entry · Turn off KG Mode to return to Garments &amp; Services
+                      </p>
+                    </div>
+                    {totals.totalWeightKg > 0 && (
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-extrabold tabular-nums">
+                        {formatKgLabel(totals.totalWeightKg)} · {formatRupeesExact(totals.kgSubtotal)}
+                      </span>
+                    )}
                   </div>
-                  {filteredGarments.length > visibleTileLimit && (
-                    <div className="pt-1 pb-1 text-center">
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <KgServiceDropdown
+                      value={kgServiceName}
+                      onChange={(nextService) => {
+                        setKgServiceName(nextService);
+                        setKgLabel(nextService);
+                      }}
+                    />
+
+                    <label className="space-y-1">
+                      <span className="block text-[11px] font-bold text-slate-700">Weight (kg)</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={kgWeightInput}
+                        onChange={(e) => setKgWeightInput(e.target.value)}
+                        placeholder="e.g. 2.50"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal tabular-nums"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="block text-[11px] font-bold text-slate-700">Pieces in Bag</span>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        value={kgPiecesInput}
+                        onChange={(e) => setKgPiecesInput(e.target.value)}
+                        placeholder="e.g. 4"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal tabular-nums"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="block text-[11px] font-bold text-slate-700">Rate (₹ / kg)</span>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        value={kgRatePerKg}
+                        onChange={(e) => setKgRatePerKg(e.target.value)}
+                        placeholder="e.g. 70"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal tabular-nums"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="block text-[11px] font-bold text-slate-700">Min Weight (kg)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={kgMinWeight}
+                        onChange={(e) => setKgMinWeight(e.target.value)}
+                        placeholder="Optional (0)"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900 placeholder:text-slate-400 placeholder:font-normal tabular-nums"
+                      />
+                    </label>
+
+                    <div className="sm:col-span-2 flex flex-wrap items-end gap-2">
+                      {['0.5', '1', '2', '3', '5'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setKgWeightInput(preset)}
+                          className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 text-xs font-bold text-slate-700 tabular-nums"
+                        >
+                          {preset} kg
+                        </button>
+                      ))}
                       <button
                         type="button"
-                        onClick={() => setVisibleTileLimit((prev) => prev + 36)}
-                        className="px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700"
+                        onClick={handleAddKgItem}
+                        className="ml-auto px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
                       >
-                        {lang === 'te' ? `మరిన్ని దుస్తులు చూడండి (${filteredGarments.length - visibleTileLimit})` : `Show More Garments (${filteredGarments.length - visibleTileLimit} more)`}
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add KG</span>
                       </button>
+                    </div>
+                  </div>
+
+                  {kgItems.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      {kgItems.map((kg) => {
+                        const billableKg = Math.max(kg.weightKg, kg.minWeightKg);
+                        const lineAmt = roundMoney2(billableKg * kg.ratePerKg);
+                        return (
+                          <div
+                            key={kg.lineKey}
+                            className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-xs tabular-nums"
+                          >
+                            <div>
+                              <p className="font-extrabold text-slate-900">
+                                {kg.label} · {formatKgLabel(kg.weightKg)} ({kg.piecesInBag} pcs)
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {formatRupeesExact(kg.ratePerKg)}/kg
+                                {kg.minWeightKg > 0 && kg.weightKg < kg.minWeightKg
+                                  ? ` · Billed at min ${formatKgLabel(billableKg)}`
+                                  : ' · Exact weight'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              <span className="font-extrabold text-slate-900">{formatRupeesExact(lineAmt)}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveKgItem(kg.lineKey)}
+                                aria-label={`Remove KG item ${kg.label}`}
+                                className="p-1 text-slate-400 hover:text-rose-600"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
-          </section>
-
-          <section aria-label="Services" className="shrink-0">
-            <div className="bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 shadow-sm space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                  <h2 className="text-base font-extrabold text-slate-900">{tr('Services', lang)}</h2>
-                  <span className="text-xs text-slate-500">
-                    {selectedGarment ? (
-                      <>
-                        {activeCartLine && activeCartLine.garmentKey === selectedGarment.key && !activeCartLine.rateId
-                          ? (lang === 'te' ? 'సేవలను ఎంచుకోండి:' : 'Tap one or more services for')
-                          : tr('Tap services to toggle for', lang)}{' '}
-                        <strong className="text-indigo-700">
-                          {pickLabel(selectedGarment.garmentName, selectedGarment.garmentNameTe, lang)}
-                          {activeCartLine &&
-                          activeCartLine.garmentKey === selectedGarment.key &&
-                          (garmentTotalRowsMap.get(selectedGarment.key) || 0) > 1
-                            ? ` #${cart.filter((c) => c.garmentKey === selectedGarment.key).findIndex((c) => c.lineKey === activeCartLine.lineKey) + 1}`
-                            : ''}
-                        </strong>
-                      </>
-                    ) : (
-                      tr('Select a garment to see mapped service rates', lang)
-                    )}
-                  </span>
-                </div>
-
-                <div className="relative w-full sm:w-64">
-                  <Search className="w-3.5 h-3.5 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
-                  <input
-                    type="text"
-                    value={serviceSearch}
-                    onChange={(e) => setServiceSearch(e.target.value)}
-                    placeholder={tr('Search enabled services...', lang)}
-                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-                  />
-                </div>
-              </div>
-
-              {selectedGarment && unmappedServicesForSelected.length > 0 && (
-                <div
-                  role="alert"
-                  className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
-                >
-                  Price not available for <strong>{selectedGarment.garmentName}</strong> on{' '}
-                  {unmappedServicesForSelected.map((s) => s.name).join(', ')}. Configure a rate in{' '}
-                  <strong>Services &amp; Pricing</strong> to bill this service.
-                </div>
-              )}
-
-              {filteredEnabledServices.length === 0 ? (
-                <p className="text-xs text-slate-400 py-1.5">
-                  {backgroundSyncing
-                    ? tr('Loading enabled services...', lang)
-                    : tr('No services are currently enabled for this store.', lang)}
-                </p>
               ) : (
-                <div className="flex flex-wrap items-center gap-2 max-h-32 overflow-y-auto overscroll-contain">
-                  {filteredEnabledServices.map((svc) => {
-                    const Icon = getServiceIcon(svc.name);
-                    const mappedRate = selectedGarment
-                      ? rateLookup.get(`${selectedGarment.key}::${svc.name.toLowerCase()}`)
-                      : undefined;
-                    const isUnmappedForSelected = Boolean(selectedGarment && !mappedRate);
-                    const isSelectedInBill = activeLineServiceSet.has(svc.name.toLowerCase());
+                <>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 text-slate-400 left-3.5 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+                      <input
+                        type="text"
+                        value={garmentSearch}
+                        onChange={(e) => setGarmentSearch(e.target.value)}
+                        placeholder={lang === 'te' ? 'వస్త్రాలను వెతకండి (తెలుగు / English)...' : 'Search 270+ garments in English or తెలుగు...'}
+                        className="w-full pl-10 pr-8 py-2.5 rounded-2xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                      />
+                      {garmentSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setGarmentSearch('')}
+                          aria-label="Clear garment search"
+                          className="p-1 text-slate-400 hover:text-slate-600 right-2.5 top-1/2 -translate-y-1/2 absolute"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-                    return (
-                      <button
-                        key={svc.id}
-                        type="button"
-                        disabled={isUnmappedForSelected}
-                        title={
-                          isUnmappedForSelected
-                            ? `Price not available for ${selectedGarment?.garmentName} (${svc.name})`
-                            : undefined
-                        }
-                        onClick={() => handleToggleService(svc)}
-                        className={`px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition tabular-nums ${
-                          isUnmappedForSelected
-                            ? 'bg-slate-50 text-slate-400 border-slate-200/80 cursor-not-allowed'
-                            : isSelectedInBill
-                              ? 'bg-[#EEF2FF] text-[#4338CA] border-[#4F46E5] ring-1 ring-[#4F46E5]/30'
-                              : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        <Icon
-                          className={`w-3.5 h-3.5 ${
-                            isUnmappedForSelected
-                              ? 'text-slate-300'
-                              : isSelectedInBill
-                                ? 'text-[#4F46E5]'
-                                : 'text-slate-400'
+                  <div className="flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0">
+                    {categories.map((cat) => {
+                      const active = selectedCategory === cat && !garmentSearch.trim();
+                      const label =
+                        cat === 'Popular'
+                          ? lang === 'te'
+                            ? '★ ప్రముఖమైనవి'
+                            : '★ Popular'
+                          : cat === 'All'
+                            ? lang === 'te'
+                              ? 'అన్నీ (All)'
+                              : 'All'
+                            : cat === 'Recent'
+                              ? lang === 'te'
+                                ? `ఇటీవలి (${recentGarmentKeys.length})`
+                                : `Recent (${recentGarmentKeys.length})`
+                              : pickLabel(cat, categoryTeMap[cat.toLowerCase()], lang);
+
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 transition ${
+                            active
+                              ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                           }`}
-                        />
-                        <span>{pickLabel(svc.name, svc.nameTe, lang)}</span>
-                        {selectedGarment && mappedRate && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded-md text-[11px] ${
-                              isSelectedInBill
-                                ? 'bg-[#4F46E5] text-white'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {filteredGarments.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
+                      {backgroundSyncing
+                        ? 'Loading garment catalog...'
+                        : 'No garment types found for this filter.'}
+                    </div>
+                  ) : (
+                    <div className="max-h-[44dvh] sm:max-h-[48dvh] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overscroll-contain pr-0.5 space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
+                        {visibleFilteredGarments.map((g) => {
+                          const qty = garmentCartCountMap.get(g.key) || 0;
+                          const isSelected = selectedGarmentKey === g.key && qty > 0;
+                          const mappedRates = Array.from(g.ratesByService.values());
+                          const primaryGarmentLabel = pickLabel(g.garmentName, g.garmentNameTe, lang);
+                          const secondaryGarmentLabel =
+                            lang === 'te' ? g.garmentName : g.garmentNameTe;
+
+                          return (
+                            <div
+                              key={g.key}
+                              role="button"
+                              tabIndex={0}
+                              aria-pressed={isSelected}
+                              aria-label={`Select ${g.garmentName}`}
+                              onClick={() => handleTileTapIncrement(g)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  handleTileTapIncrement(g);
+                                }
+                              }}
+                              className={`relative rounded-2xl border p-3 flex flex-col items-center justify-between gap-2 cursor-pointer transition select-none ${
+                                isSelected
+                                  ? 'border-[#4F46E5] bg-indigo-50/40 ring-2 ring-indigo-500/25'
+                                  : 'border-slate-200/90 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="w-full h-28 sm:h-32 rounded-2xl bg-white flex items-center justify-center overflow-hidden">
+                                <CachedGarmentTileVisual
+                                  garmentName={g.garmentName}
+                                  categoryName={g.categoryName}
+                                  imageUrl={g.imageUrl}
+                                  slug={g.garmentSlug}
+                                />
+                              </div>
+
+                              <div className="w-full text-center space-y-0.5">
+                                <p className="text-xs sm:text-sm font-extrabold text-slate-900 line-clamp-1">
+                                  {primaryGarmentLabel}
+                                </p>
+                                {secondaryGarmentLabel && (
+                                  <p className="text-[11px] font-semibold text-indigo-700/80 line-clamp-1">
+                                    {secondaryGarmentLabel}
+                                  </p>
+                                )}
+                                <p className="text-[10px] text-slate-400">
+                                  {mappedRates.length} {mappedRates.length === 1 ? tr('service', lang) : tr('services', lang)}
+                                </p>
+                              </div>
+
+                              {qty === 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handlePlusQty(g);
+                                  }}
+                                  className="w-full py-2 px-4 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                                >
+                                  <Plus className="w-3.5 h-3.5 text-slate-700" />
+                                  <span>{tr('Add', lang)}</span>
+                                </button>
+                              ) : (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="w-full py-2 px-3.5 rounded-full bg-[#4F46E5] text-white flex items-center justify-between text-xs font-bold tabular-nums"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMinusQty(g)}
+                                    aria-label={`Decrease ${g.garmentName}`}
+                                    className="p-0.5 hover:opacity-80"
+                                  >
+                                    <Minus className="w-3.5 h-3.5" />
+                                  </button>
+                                  <span data-testid={`garment-qty-${g.garmentName}`}>{qty}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePlusQty(g)}
+                                    aria-label={`Increase ${g.garmentName}`}
+                                    className="p-0.5 hover:opacity-80"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {filteredGarments.length > visibleTileLimit && (
+                        <div className="pt-1 pb-1 text-center">
+                          <button
+                            type="button"
+                            onClick={() => setVisibleTileLimit((prev) => prev + 36)}
+                            className="px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700"
                           >
-                            {formatRupeesNoDecimal(mappedRate.basePrice)}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                            {lang === 'te' ? `మరిన్ని దుస్తులు చూడండి (${filteredGarments.length - visibleTileLimit})` : `Show More Garments (${filteredGarments.length - visibleTileLimit} more)`}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </section>
+
+          {!showKgSection && (
+            <section aria-label="Services" className="shrink-0">
+              <div className="bg-white border border-slate-200/80 rounded-3xl p-3.5 sm:p-4 shadow-sm space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <h2 className="text-base font-extrabold text-slate-900">{tr('Services', lang)}</h2>
+                    <span className="text-xs text-slate-500">
+                      {selectedGarment ? (
+                        <>
+                          {activeCartLine && activeCartLine.garmentKey === selectedGarment.key && !activeCartLine.rateId
+                            ? (lang === 'te' ? 'సేవలను ఎంచుకోండి:' : 'Tap one or more services for')
+                            : tr('Tap services to toggle for', lang)}{' '}
+                          <strong className="text-indigo-700">
+                            {pickLabel(selectedGarment.garmentName, selectedGarment.garmentNameTe, lang)}
+                            {activeCartLine &&
+                            activeCartLine.garmentKey === selectedGarment.key &&
+                            (garmentTotalRowsMap.get(selectedGarment.key) || 0) > 1
+                              ? ` #${cart.filter((c) => c.garmentKey === selectedGarment.key).findIndex((c) => c.lineKey === activeCartLine.lineKey) + 1}`
+                              : ''}
+                          </strong>
+                        </>
+                      ) : (
+                        tr('Select a garment to see mapped service rates', lang)
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 left-3 top-1/2 -translate-y-1/2 absolute pointer-events-none" />
+                    <input
+                      type="text"
+                      value={serviceSearch}
+                      onChange={(e) => setServiceSearch(e.target.value)}
+                      placeholder={tr('Search enabled services...', lang)}
+                      className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                {selectedGarment && unmappedServicesForSelected.length > 0 && (
+                  <div
+                    role="alert"
+                    className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
+                  >
+                    Price not available for <strong>{selectedGarment.garmentName}</strong> on{' '}
+                    {unmappedServicesForSelected.map((s) => s.name).join(', ')}. Configure a rate in{' '}
+                    <strong>Services &amp; Pricing</strong> to bill this service.
+                  </div>
+                )}
+
+                {filteredEnabledServices.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-1.5">
+                    {backgroundSyncing
+                      ? tr('Loading enabled services...', lang)
+                      : tr('No services are currently enabled for this store.', lang)}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 max-h-24 overflow-y-auto overscroll-contain">
+                    {filteredEnabledServices.map((svc) => {
+                      const Icon = getServiceIcon(svc.name);
+                      const mappedRate = selectedGarment
+                        ? rateLookup.get(`${selectedGarment.key}::${svc.name.toLowerCase()}`)
+                        : undefined;
+                      const isUnmappedForSelected = Boolean(selectedGarment && !mappedRate);
+                      const isSelectedInBill = activeLineServiceSet.has(svc.name.toLowerCase());
+
+                      return (
+                        <button
+                          key={svc.id}
+                          type="button"
+                          disabled={isUnmappedForSelected}
+                          title={
+                            isUnmappedForSelected
+                              ? `Price not available for ${selectedGarment?.garmentName} (${svc.name})`
+                              : undefined
+                          }
+                          onClick={() => handleToggleService(svc)}
+                          className={`px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition tabular-nums ${
+                            isUnmappedForSelected
+                              ? 'bg-slate-50 text-slate-400 border-slate-200/80 cursor-not-allowed'
+                              : isSelectedInBill
+                                ? 'bg-[#EEF2FF] text-[#4338CA] border-[#4F46E5] ring-1 ring-[#4F46E5]/30'
+                                : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Icon
+                            className={`w-3.5 h-3.5 ${
+                              isUnmappedForSelected
+                                ? 'text-slate-300'
+                                : isSelectedInBill
+                                  ? 'text-[#4F46E5]'
+                                  : 'text-slate-400'
+                            }`}
+                          />
+                          <span>{pickLabel(svc.name, svc.nameTe, lang)}</span>
+                          {selectedGarment && mappedRate && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[11px] ${
+                                isSelectedInBill
+                                  ? 'bg-[#4F46E5] text-white'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {formatRupeesNoDecimal(mappedRate.basePrice)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
         </div>
 
         <div className={`${mobilePane === 'bill' ? 'flex' : 'hidden lg:flex'} lg:col-span-4 space-y-3 lg:h-full flex-col lg:min-h-0`}>
@@ -2165,11 +2666,12 @@ export const PosPage: React.FC<PosPageProps> = ({
             <div className="space-y-2 pt-1 border-t border-slate-100">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-slate-700">{tr('Added Items', lang)}</span>
-                {cart.length > 0 && (
+                {hasAnyBillItems && (
                   <button
                     type="button"
                     onClick={() => {
                       setCart([]);
+                      setKgItems([]);
                       setSelectedGarmentKey(null);
                       setActiveLineKey(null);
                     }}
@@ -2180,7 +2682,7 @@ export const PosPage: React.FC<PosPageProps> = ({
                 )}
               </div>
 
-              {cart.length === 0 ? (
+              {cart.length === 0 && kgItems.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 py-5 px-3 text-center text-xs text-slate-400">
                   {tr('Select a garment and a service to add items to the bill.', lang)}
                 </div>
@@ -2296,6 +2798,39 @@ export const PosPage: React.FC<PosPageProps> = ({
                               <span>Split 1 pc for different service</span>
                             </button>
                           )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {kgItems.map((kg) => {
+                    const billableKg = Math.max(kg.weightKg, kg.minWeightKg);
+                    const lineAmt = roundMoney2(billableKg * kg.ratePerKg);
+                    return (
+                      <div
+                        key={kg.lineKey}
+                        className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-2.5 flex items-center justify-between gap-2 text-xs tabular-nums"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-extrabold text-slate-900 truncate">
+                            {kg.label} · KG
+                          </p>
+                          <p className="text-[10px] text-slate-500">
+                            {formatKgLabel(kg.weightKg)} · {kg.piecesInBag} pcs @ {formatRupeesExact(kg.ratePerKg)}/kg
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-extrabold text-slate-900">
+                            {formatRupeesExact(lineAmt)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveKgItem(kg.lineKey)}
+                            aria-label={`Remove bill KG item ${kg.label}`}
+                            className="p-1 text-slate-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     );
@@ -2616,12 +3151,15 @@ export const PosPage: React.FC<PosPageProps> = ({
             <div className="rounded-2xl border border-slate-200/80 bg-[#F8FAFC] p-4 space-y-2 text-xs tabular-nums">
               <div className="flex items-center justify-between text-slate-600">
                 <span>Total Garments</span>
-                <span className="font-bold text-slate-900">{totals.totalPieces} pcs</span>
+                <span className="font-bold text-slate-900">
+                  {totals.totalPieces} pcs
+                  {totals.totalWeightKg > 0 ? ` · ${formatKgLabel(totals.totalWeightKg)}` : ''}
+                </span>
               </div>
               <div className="flex items-center justify-between text-slate-600">
                 <span>{tr('Subtotal', lang)}</span>
                 <span className="font-bold text-slate-900">
-                  {formatRupeesNoDecimal(totals.itemsSubtotal)}
+                  {formatRupeesExact(totals.itemsSubtotal)}
                 </span>
               </div>
               {totals.appliedExpressFee > 0 && (
@@ -2656,7 +3194,7 @@ export const PosPage: React.FC<PosPageProps> = ({
 
             <button
               type="submit"
-              disabled={submitting || cart.length === 0 || selectedDateBlocked}
+              disabled={submitting || !hasAnyBillItems || selectedDateBlocked}
               className="w-full py-3.5 px-4 rounded-2xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-50"
             >
               {submitting ? (
@@ -2672,8 +3210,8 @@ export const PosPage: React.FC<PosPageProps> = ({
         </div>
       </div>
 
-      {/* Mobile Floating Review Bill Bar (only when viewing catalog and cart has items) */}
-      {mobilePane === 'catalog' && cart.length > 0 && (
+      {/* Mobile Floating Review Bill Bar (only when viewing catalog and bill has items) */}
+      {mobilePane === 'catalog' && hasAnyBillItems && (
         <div className="lg:hidden fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] inset-x-3 z-30">
           <button
             type="button"

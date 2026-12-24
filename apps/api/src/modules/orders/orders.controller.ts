@@ -52,6 +52,18 @@ function normalizeIndianMobile(raw: string): string {
   return digits;
 }
 
+function normalizePricingUnit(raw?: string): 'PIECE' | 'KG' {
+  return String(raw || '').trim().toUpperCase() === 'KG' ? 'KG' : 'PIECE';
+}
+
+function roundMoney(value: number): number {
+  return Number(value.toFixed(2));
+}
+
+function roundWeightKg(value: number): number {
+  return Number(value.toFixed(2));
+}
+
 const ORDER_LIST_SELECT = {
   id: true,
   tenantId: true,
@@ -64,6 +76,7 @@ const ORDER_LIST_SELECT = {
   expressDelivery: true,
   expressFee: true,
   gstAmount: true,
+  totalWeightKg: true,
   totalAmount: true,
   paidAmount: true,
   paymentStatus: true,
@@ -83,7 +96,9 @@ const ORDER_LIST_SELECT = {
     select: {
       id: true,
       serviceId: true,
+      pricingUnit: true,
       quantity: true,
+      weightKg: true,
       unitPrice: true,
       tagCode: true,
       itemNotes: true,
@@ -94,6 +109,8 @@ const ORDER_LIST_SELECT = {
           itemName: true,
           serviceType: true,
           category: true,
+          pricingUnit: true,
+          minWeightKg: true,
         },
       },
     },
@@ -554,7 +571,9 @@ export class OrdersController {
       garmentPhotos?: Array<{ url: string; note?: string }>;
       items?: Array<{
         serviceId: string;
+        pricingUnit?: 'PIECE' | 'KG';
         quantity: number;
+        weightKg?: number;
         unitPrice?: number;
         itemNotes?: string;
         damagePhotoUrl?: string;
@@ -599,10 +618,12 @@ export class OrdersController {
           select: {
             id: true,
             basePrice: true,
+            pricingUnit: true,
+            minWeightKg: true,
             category: { select: { name: true } },
             garmentType: { select: { name: true } },
             service: { select: { name: true } },
-          },
+          } as any,
         }),
         this.prisma.order.count({ where: { tenantId } }),
         this.prisma.customer.findFirst({
@@ -617,12 +638,14 @@ export class OrdersController {
 
     const orderNumber = `${tenant!.storeCode}-${String(existingOrderCount + 1).padStart(4, '0')}`;
     const legacyServiceMap = new Map(legacyServices.map((s) => [s.id, s]));
-    const storeRateMap = new Map(storeRates.map((r) => [r.id, r]));
+    const storeRateMap = new Map((storeRates as any[]).map((r) => [r.id, r]));
 
     const orderItemsData: Array<{
       tenantId: string;
       serviceId: string;
+      pricingUnit: 'PIECE' | 'KG';
       quantity: number;
+      weightKg: number | null;
       unitPrice: number;
       tagCode: string;
       itemNotes?: string;
@@ -630,6 +653,7 @@ export class OrdersController {
     }> = [];
 
     let itemsSubtotal = 0;
+    let totalWeightKg = 0;
     let hasExpressItem = false;
 
     for (let idx = 0; idx < rawItems.length; idx++) {
@@ -642,6 +666,11 @@ export class OrdersController {
         const serviceName = rateRow.service?.name || 'Dry Clean';
         const categoryName = rateRow.category?.name || 'General';
         const ratePrice = Number(rateRow.basePrice ?? 0);
+        const ratePricingUnit = normalizePricingUnit(rateRow.pricingUnit);
+        const rateMinWeight =
+          rateRow.minWeightKg !== undefined && rateRow.minWeightKg !== null
+            ? Number(rateRow.minWeightKg)
+            : null;
 
         svc =
           (await this.prisma.service.findFirst({
@@ -657,9 +686,11 @@ export class OrdersController {
               itemName: garmentName,
               serviceType: serviceName,
               category: categoryName,
+              pricingUnit: ratePricingUnit,
+              minWeightKg: rateMinWeight,
               basePrice: ratePrice,
               isActive: true,
-            },
+            } as any,
           }));
         legacyServiceMap.set(rateRow.id, svc);
       }
@@ -667,6 +698,12 @@ export class OrdersController {
       if (!svc) {
         throw new BadRequestException('One or more selected services no longer exist.');
       }
+
+      const resolvedUnit: 'PIECE' | 'KG' = item.pricingUnit
+        ? normalizePricingUnit(item.pricingUnit)
+        : rateRow?.pricingUnit
+          ? normalizePricingUnit(rateRow.pricingUnit)
+          : normalizePricingUnit((svc as any).pricingUnit);
 
       const qty = Math.max(1, Math.round(Number(item.quantity || 1)));
       if ((item.itemNotes || '').toLowerCase().includes('express')) {
@@ -682,11 +719,38 @@ export class OrdersController {
           ? Math.max(0, Number(item.unitPrice))
           : fallbackPrice;
 
-      itemsSubtotal += unitPrice * qty;
+      let lineWeightKg: number | null = null;
+      let lineSubtotal = 0;
+
+      if (resolvedUnit === 'KG') {
+        const rawWeight = Number(item.weightKg);
+        if (!Number.isFinite(rawWeight) || rawWeight <= 0) {
+          throw new BadRequestException('Weight must be greater than 0 kg for KG items.');
+        }
+
+        const minWeightRaw =
+          rateRow?.minWeightKg !== undefined && rateRow?.minWeightKg !== null
+            ? Number(rateRow.minWeightKg)
+            : (svc as any).minWeightKg !== undefined && (svc as any).minWeightKg !== null
+              ? Number((svc as any).minWeightKg)
+              : 0;
+        const minWeightKg = Number.isFinite(minWeightRaw) && minWeightRaw > 0 ? minWeightRaw : 0;
+        const billableWeightKg = Math.max(rawWeight, minWeightKg);
+
+        lineWeightKg = roundWeightKg(rawWeight);
+        totalWeightKg = roundWeightKg(totalWeightKg + lineWeightKg);
+        lineSubtotal = unitPrice * billableWeightKg;
+      } else {
+        lineSubtotal = unitPrice * qty;
+      }
+
+      itemsSubtotal += lineSubtotal;
       orderItemsData.push({
         tenantId,
         serviceId: svc.id,
+        pricingUnit: resolvedUnit,
         quantity: qty,
+        weightKg: lineWeightKg,
         unitPrice,
         tagCode: `${orderNumber}-${idx + 1}`,
         ...(item.itemNotes ? { itemNotes: item.itemNotes } : {}),
@@ -695,6 +759,8 @@ export class OrdersController {
           : {}),
       });
     }
+
+    itemsSubtotal = roundMoney(itemsSubtotal);
 
     const isExpress = Boolean(body.expressDelivery) || hasExpressItem;
     const totalPieces = orderItemsData.reduce((sum, item) => sum + item.quantity, 0);
@@ -825,6 +891,7 @@ export class OrdersController {
         expressDelivery: isExpress,
         expressFee,
         gstAmount,
+        totalWeightKg: totalWeightKg > 0 ? totalWeightKg : null,
         totalAmount,
         paidAmount,
         paymentStatus,
