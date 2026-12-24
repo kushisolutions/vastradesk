@@ -34,6 +34,11 @@ enum PaymentStatus {
   PAID
 }
 
+enum PricingUnit {
+  PIECE
+  KG
+}
+
 enum PlanTier {
   TRIAL
   STARTER
@@ -262,15 +267,17 @@ model StoreGarmentSetting {
 }
 
 model StoreServiceRate {
-  id             String   @id @default(uuid())
+  id             String      @id @default(uuid())
   tenantId       String
   categoryId     String
   garmentTypeId  String
   serviceId      String
-  basePrice      Decimal  @default(0) @db.Decimal(10, 2)
-  isVisibleInPos Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  pricingUnit    PricingUnit @default(PIECE)
+  minWeightKg    Decimal?    @db.Decimal(6, 2)
+  basePrice      Decimal     @default(0) @db.Decimal(10, 2)
+  isVisibleInPos Boolean     @default(true)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
 
   tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   category    GarmentCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
@@ -282,13 +289,15 @@ model StoreServiceRate {
 }
 
 model Service {
-  id          String  @id @default(uuid())
+  id          String      @id @default(uuid())
   tenantId    String
   category    String
   itemName    String
   serviceType String
-  basePrice   Decimal @default(0) @db.Decimal(10, 2)
-  isActive    Boolean @default(true)
+  pricingUnit PricingUnit @default(PIECE)
+  minWeightKg Decimal?    @db.Decimal(6, 2)
+  basePrice   Decimal     @default(0) @db.Decimal(10, 2)
+  isActive    Boolean     @default(true)
 
   tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   orderItems OrderItem[]
@@ -324,6 +333,7 @@ model Order {
   expressDelivery    Boolean       @default(false)
   expressFee         Decimal       @default(0) @db.Decimal(10, 2)
   gstAmount          Decimal       @default(0) @db.Decimal(10, 2)
+  totalWeightKg      Decimal?      @db.Decimal(8, 2)
   totalAmount        Decimal       @db.Decimal(10, 2)
   paidAmount         Decimal       @default(0) @db.Decimal(10, 2)
   paymentStatus      PaymentStatus @default(UNPAID)
@@ -346,13 +356,15 @@ model Order {
 }
 
 model OrderItem {
-  id             String  @id @default(uuid())
+  id             String      @id @default(uuid())
   tenantId       String
   orderId        String
   serviceId      String
   tagCode        String
-  quantity       Int     @default(1)
-  unitPrice      Decimal @db.Decimal(10, 2)
+  pricingUnit    PricingUnit @default(PIECE)
+  quantity       Int         @default(1)
+  weightKg       Decimal?    @db.Decimal(6, 2)
+  unitPrice      Decimal     @db.Decimal(10, 2)
   damagePhotoUrl String?
   itemNotes      String?
 

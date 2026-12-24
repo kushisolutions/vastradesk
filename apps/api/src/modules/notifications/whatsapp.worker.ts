@@ -41,6 +41,7 @@ interface OrderNotificationContext {
   feedbackUrl: string;
   isProFeedbackActive: boolean;
   totalPieces: number;
+  totalWeightKg: number;
   itemLines: string[];
   itemListCompact: string;
   notesList: string[];
@@ -178,6 +179,11 @@ export class WhatsAppWorker implements OnModuleInit {
     return String(Math.round(Number(amount) || 0));
   }
 
+  private formatWeightKg(weight: number): string {
+    const rounded = Number(Number(weight || 0).toFixed(2));
+    return Number.isInteger(rounded) ? `${rounded} kg` : `${rounded.toFixed(2)} kg`;
+  }
+
   private formatPaymentMode(raw?: string | null): string {
     const up = String(raw || '').trim().toUpperCase();
     if (!up) return '';
@@ -216,6 +222,7 @@ export class WhatsAppWorker implements OnModuleInit {
     const photoUrls: string[] = [];
     const seenNotes = new Set<string>();
     const seenPhotos = new Set<string>();
+    let totalWeightKg = 0;
 
     const addNote = (rawNote?: string | null) => {
       const clean = String(rawNote || '')
@@ -246,18 +253,33 @@ export class WhatsAppWorker implements OnModuleInit {
         .trim();
       const serviceName = String(item?.service?.serviceType || '').trim();
       const qty = Math.max(1, Number(item?.quantity || 1));
+      const unit = String(item?.pricingUnit || item?.service?.pricingUnit || 'PIECE').toUpperCase();
+      const weightVal = Number(item?.weightKg || 0);
 
-      itemLines.push(
-        `• ${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
-      );
-      itemCompactParts.push(
-        `${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
-      );
+      if (unit === 'KG' && weightVal > 0) {
+        totalWeightKg = Number((totalWeightKg + weightVal).toFixed(2));
+        const wtText = this.formatWeightKg(weightVal);
+        const serviceSuffix = serviceName ? ` (${serviceName})` : '';
+        itemLines.push(`• ${wtText} (${qty} pcs) ${garmentName}${serviceSuffix}`);
+        itemCompactParts.push(`${wtText} (${qty} pcs) ${garmentName}${serviceSuffix}`);
+      } else {
+        itemLines.push(
+          `• ${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
+        );
+        itemCompactParts.push(
+          `${qty}x ${garmentName}${serviceName ? ` (${serviceName})` : ''}`,
+        );
+      }
 
       const rawItemNotes = String(item?.itemNotes || '').trim();
       if (rawItemNotes) {
         addNote(rawItemNotes);
       }
+    }
+
+    const orderWeightRollup = Number(order?.totalWeightKg || 0);
+    if (orderWeightRollup > totalWeightKg) {
+      totalWeightKg = Number(orderWeightRollup.toFixed(2));
     }
 
     const garmentPhotos = Array.isArray(order?.garmentPhotos) ? order.garmentPhotos : [];
@@ -339,6 +361,7 @@ export class WhatsAppWorker implements OnModuleInit {
       feedbackUrl,
       isProFeedbackActive,
       totalPieces,
+      totalWeightKg,
       itemLines,
       itemListCompact,
       notesList,
@@ -464,7 +487,11 @@ export class WhatsAppWorker implements OnModuleInit {
     const itemsPart = ctx.itemListCompact || `${ctx.totalPieces} pcs`;
     const modePart = ctx.paymentModeLabel ? ` via ${ctx.paymentModeLabel}` : '';
     const paidAmt = ctx.isFullyPaid ? ctx.totalFormatted : ctx.advanceFormatted;
-    return `${ctx.customerName} · ${ctx.totalPieces} pcs (${itemsPart}) · Total ${ctx.totalFormatted}, Paid ${paidAmt}${modePart}`;
+    const qtyPrefix =
+      ctx.totalWeightKg > 0
+        ? `${this.formatWeightKg(ctx.totalWeightKg)} · ${ctx.totalPieces} pcs`
+        : `${ctx.totalPieces} pcs`;
+    return `${ctx.customerName} · ${qtyPrefix} (${itemsPart}) · Total ${ctx.totalFormatted}, Paid ${paidAmt}${modePart}`;
   }
 
   private isAmazonTemplateStyle(): boolean {
