@@ -64,6 +64,17 @@ function roundWeightKg(value: number): number {
   return Number(value.toFixed(2));
 }
 
+function attachTotalWeightKg<T extends { items?: Array<{ weightKg?: any }> }>(order: T) {
+  const sum = (order.items || []).reduce(
+    (acc, item) => acc + (Number.isFinite(Number(item?.weightKg)) ? Number(item.weightKg) : 0),
+    0,
+  );
+  return {
+    ...order,
+    totalWeightKg: sum > 0 ? roundWeightKg(sum) : null,
+  };
+}
+
 const ORDER_LIST_SELECT = {
   id: true,
   tenantId: true,
@@ -76,7 +87,6 @@ const ORDER_LIST_SELECT = {
   expressDelivery: true,
   expressFee: true,
   gstAmount: true,
-  totalWeightKg: true,
   totalAmount: true,
   paidAmount: true,
   paymentStatus: true,
@@ -217,6 +227,11 @@ export class OrdersController {
     @Query('offset') offset?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
     const search = (q || '').trim();
     const take = Math.min(200, Math.max(1, Number(limit) || 50));
     const skip = Math.max(0, Number(offset) || 0);
@@ -239,7 +254,7 @@ export class OrdersController {
     }
 
     const baseWhere: any = {
-      tenantId: claims.tenantId,
+      tenantId,
       ...(createdAtFilter ? { createdAt: createdAtFilter } : {}),
       ...(search
         ? {
@@ -254,7 +269,7 @@ export class OrdersController {
     };
 
     const prismaStatus = mapStatusQueryToPrisma(status);
-    const cacheKey = `orders:list:${claims.tenantId}:${normalizedPeriod}|${from || ''}|${to || ''}|${status || ''}|${search}|${take}|${skip}`;
+    const cacheKey = `orders:list:${tenantId}:${normalizedPeriod}|${from || ''}|${to || ''}|${status || ''}|${search}|${take}|${skip}`;
 
     return runtimeCache.getOrLoad(cacheKey, 15_000, async () => {
       const [rows, grouped] = await Promise.all([
@@ -302,7 +317,7 @@ export class OrdersController {
       }
 
       const hasMore = rows.length > take;
-      const items = hasMore ? rows.slice(0, take) : rows;
+      const items = (hasMore ? rows.slice(0, take) : rows).map(attachTotalWeightKg);
 
       return {
         items,
@@ -326,6 +341,11 @@ export class OrdersController {
     @Query('q') q?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
     const query = (q || '').trim();
     if (!query) return [];
 
@@ -333,7 +353,7 @@ export class OrdersController {
 
     return this.prisma.customer.findMany({
       where: {
-        tenantId: claims.tenantId,
+        tenantId,
         OR: [
           { phone: { contains: query } },
           ...(normalized ? [{ phone: { contains: normalized } }] : []),
@@ -357,10 +377,14 @@ export class OrdersController {
     @Query('phone') phone?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
     if (!this.customerHistoryService) {
       return { found: false, customer: null, stats: null, recentOrders: [] };
     }
-    return this.customerHistoryService.lookupCustomerByPhone(claims.tenantId, phone || '');
+    return this.customerHistoryService.lookupCustomerByPhone(tenantId, phone || '');
   }
 
   @Get('customers/:customerId/orders')
@@ -373,10 +397,14 @@ export class OrdersController {
     @Query('cursor') cursor?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
     if (!this.customerHistoryService) {
       return { customer: null, items: [], hasMore: false, nextCursor: null };
     }
-    return this.customerHistoryService.getCustomerOrders(claims.tenantId, customerId, {
+    return this.customerHistoryService.getCustomerOrders(tenantId, customerId, {
       status,
       limit: limit ? Number(limit) : 20,
       cursor,
@@ -391,6 +419,11 @@ export class OrdersController {
     @Query('days') daysParam?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
     const totalDays = Math.min(31, Math.max(1, Number(daysParam) || 14));
     const todayKey = toIstDateKey(new Date());
     const startKey =
@@ -400,7 +433,7 @@ export class OrdersController {
     const endKey = addDaysToDateKey(startKey, totalDays - 1);
 
     return runtimeCache.getOrLoad(
-      `orders:slots:${claims.tenantId}:${startKey}:${totalDays}`,
+      `orders:slots:${tenantId}:${startKey}:${totalDays}`,
       15_000,
       async () => {
         const { start } = getIstDayBounds(startKey);
@@ -408,12 +441,12 @@ export class OrdersController {
 
         const [tenant, existingOrders] = await Promise.all([
           this.prisma.tenant.findUnique({
-            where: { id: claims.tenantId },
+            where: { id: tenantId },
             select: { id: true, dailyDeliverySlotLimit: true, dailyExpressSlotLimit: true } as any,
           }),
           this.prisma.order.findMany({
             where: {
-              tenantId: claims.tenantId,
+              tenantId,
               status: { not: 'CANCELLED' } as any,
               expectedDeliveryAt: {
                 gte: start,
@@ -482,6 +515,11 @@ export class OrdersController {
     @Body() body: { dataUrl?: string; fileName?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
     const raw = String(body?.dataUrl || '').trim();
     const match = raw.match(
       /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i,
@@ -501,7 +539,7 @@ export class OrdersController {
 
     if (this.r2Storage) {
       const presign = await this.r2Storage
-        .createPresignedUpload(claims.tenantId, mimeType)
+        .createPresignedUpload(tenantId, mimeType)
         .catch(() => null);
       if (presign?.configured && presign.uploadUrl && presign.publicUrl) {
         const putRes = await fetch(presign.uploadUrl, {
@@ -517,7 +555,7 @@ export class OrdersController {
 
     const asset = await (this.prisma as any).mediaAsset.create({
       data: {
-        tenantId: claims.tenantId,
+        tenantId,
         mimeType,
         fileName: (body?.fileName || 'garment-proof.jpg').slice(0, 120),
         data: buffer,
@@ -547,12 +585,17 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
     const order = await this.prisma.order.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
       select: ORDER_LIST_SELECT,
     });
     if (!order) throw new NotFoundException('Order not found.');
-    return order;
+    return attachTotalWeightKg(order);
   }
 
   @Post()
@@ -581,7 +624,10 @@ export class OrdersController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const tenantId = claims.tenantId;
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
 
     const phone = normalizeIndianMobile(body.customerPhone || '');
     const customerName = (body.customerName || '').trim();
@@ -653,7 +699,6 @@ export class OrdersController {
     }> = [];
 
     let itemsSubtotal = 0;
-    let totalWeightKg = 0;
     let hasExpressItem = false;
 
     for (let idx = 0; idx < rawItems.length; idx++) {
@@ -738,7 +783,6 @@ export class OrdersController {
         const billableWeightKg = Math.max(rawWeight, minWeightKg);
 
         lineWeightKg = roundWeightKg(rawWeight);
-        totalWeightKg = roundWeightKg(totalWeightKg + lineWeightKg);
         lineSubtotal = unitPrice * billableWeightKg;
       } else {
         lineSubtotal = unitPrice * qty;
@@ -891,7 +935,6 @@ export class OrdersController {
         expressDelivery: isExpress,
         expressFee,
         gstAmount,
-        totalWeightKg: totalWeightKg > 0 ? totalWeightKg : null,
         totalAmount,
         paidAmount,
         paymentStatus,
@@ -905,10 +948,13 @@ export class OrdersController {
       select: ORDER_LIST_SELECT,
     });
 
+    const result = attachTotalWeightKg(created);
     runtimeCache.invalidateOrders(tenantId);
-    this.dispatchOrderWhatsApp(tenantId, created.id, 'ORDER_CREATED', { tenant, order: created }).catch(() => {});
+    this.dispatchOrderWhatsApp(tenantId, created.id, 'ORDER_CREATED', { tenant, order: result }).catch(
+      () => {},
+    );
 
-    return created;
+    return result;
   }
 
   @Patch(':id/rack')
@@ -919,8 +965,13 @@ export class OrdersController {
     @Body() body: { rackLocation?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
     const existing = await this.prisma.order.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
       select: { id: true, rackLocation: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
@@ -932,8 +983,8 @@ export class OrdersController {
       data: { rackLocation } as any,
       select: ORDER_LIST_SELECT,
     });
-    runtimeCache.invalidateOrders(claims.tenantId);
-    return updated;
+    runtimeCache.invalidateOrders(tenantId);
+    return attachTotalWeightKg(updated);
   }
 
   @Patch(':id/ready')
@@ -944,11 +995,16 @@ export class OrdersController {
     @Body() body: { rackLocation?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
     await this.assertActiveSubscription(tenant);
 
     const existing = await this.prisma.order.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
       select: { id: true, rackLocation: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
@@ -967,10 +1023,13 @@ export class OrdersController {
       select: ORDER_LIST_SELECT,
     });
 
-    runtimeCache.invalidateOrders(claims.tenantId);
-    this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_READY', { tenant, order: updated }).catch(() => {});
+    const result = attachTotalWeightKg(updated);
+    runtimeCache.invalidateOrders(tenantId);
+    this.dispatchOrderWhatsApp(tenantId, updated.id, 'ORDER_READY', { tenant, order: result }).catch(
+      () => {},
+    );
 
-    return updated;
+    return result;
   }
 
   @Patch(':id/deliver')
@@ -986,11 +1045,16 @@ export class OrdersController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
     await this.assertActiveSubscription(tenant);
 
     const existing = await this.prisma.order.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
       select: { id: true, totalAmount: true, paidAmount: true, feedbackToken: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
@@ -1025,15 +1089,22 @@ export class OrdersController {
       select: ORDER_LIST_SELECT,
     });
 
-    runtimeCache.invalidateOrders(claims.tenantId);
+    const result = attachTotalWeightKg(updated);
+    runtimeCache.invalidateOrders(tenantId);
     if (shouldDeliver) {
-      this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'ORDER_DELIVERED', { tenant, order: updated }).catch(() => {});
+      this.dispatchOrderWhatsApp(tenantId, updated.id, 'ORDER_DELIVERED', {
+        tenant,
+        order: result,
+      }).catch(() => {});
     }
     if (addAmount > 0) {
-      this.dispatchOrderWhatsApp(claims.tenantId, updated.id, 'PAYMENT_SUCCESSFUL', { tenant, order: updated }).catch(() => {});
+      this.dispatchOrderWhatsApp(tenantId, updated.id, 'PAYMENT_SUCCESSFUL', {
+        tenant,
+        order: result,
+      }).catch(() => {});
     }
 
-    return updated;
+    return result;
   }
 
   @Patch(':id/cancel')
@@ -1043,11 +1114,16 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
     await this.assertActiveSubscription(tenant);
 
     const existing = await this.prisma.order.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
       select: { id: true, rackLocation: true },
     });
     if (!existing) throw new NotFoundException('Order not found.');
@@ -1057,7 +1133,7 @@ export class OrdersController {
       data: { status: 'CANCELLED' } as any,
       select: { id: true, status: true },
     });
-    runtimeCache.invalidateOrders(claims.tenantId);
+    runtimeCache.invalidateOrders(tenantId);
     return cancelled;
   }
 
@@ -1068,11 +1144,16 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
-    const tenant = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
+    const tenantId = claims?.tenantId;
+    if (!tenantId) {
+      throw new BadRequestException('Missing tenant context in session.');
+    }
+
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId } });
     await this.assertActiveSubscription(tenant);
 
     const order = await this.prisma.order.findFirst({
-      where: { id, tenantId: claims.tenantId },
+      where: { id, tenantId },
       select: { id: true, status: true, orderNumber: true },
     });
     if (!order) throw new NotFoundException('Order not found.');
@@ -1084,7 +1165,7 @@ export class OrdersController {
           ? 'ORDER_READY'
           : 'ORDER_CREATED';
 
-    await this.dispatchOrderWhatsApp(claims.tenantId, order.id, event, { allowDuplicate: true });
+    await this.dispatchOrderWhatsApp(tenantId, order.id, event, { allowDuplicate: true });
 
     return {
       queued: true,

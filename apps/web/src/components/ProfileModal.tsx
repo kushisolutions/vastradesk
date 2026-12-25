@@ -15,6 +15,8 @@ import {
   Trash2,
   Power,
   Sparkles,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { getPlanTierVisual } from '../lib/planTierTheme';
@@ -37,6 +39,9 @@ function resolveEffectivePlanTier(rawTier: unknown, subStatus: unknown): string 
   }
   return tierUpper;
 }
+
+const INPUT_CLASS =
+  'w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500 transition';
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   open,
@@ -67,6 +72,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
   const [savingPwd, setSavingPwd] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<string | null>(null);
   const [pwdErr, setPwdErr] = useState<string | null>(null);
@@ -140,6 +148,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setAccountErr(null);
     setPwdMsg(null);
     setPwdErr(null);
+    setShowCurrentPwd(false);
+    setShowNewPwd(false);
+    setShowConfirmPwd(false);
     setTeamError(null);
     setSharedCredential(null);
     setEditingMemberId(null);
@@ -431,14 +442,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         </div>
 
         {/* Tabs */}
-        <div className="px-6 pt-3 border-b border-slate-100 dark:border-slate-800 flex gap-2">
+        <div className="px-6 pt-3 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2">
           <button
             type="button"
             onClick={() => setTab('account')}
-            className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 transition ${
+            className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 whitespace-nowrap transition ${
               tab === 'account'
                 ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <User className="w-3.5 h-3.5" />
@@ -448,10 +459,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('password')}
-            className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 transition ${
+            className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 whitespace-nowrap transition ${
               tab === 'password'
                 ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <Lock className="w-3.5 h-3.5" />
@@ -462,10 +473,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             <button
               type="button"
               onClick={() => setTab('team')}
-              className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 transition ${
+              className={`px-4 py-2.5 text-xs font-semibold border-b-2 inline-flex items-center gap-1.5 whitespace-nowrap transition ${
                 tab === 'team'
                   ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
               <Users className="w-3.5 h-3.5" />
@@ -504,7 +515,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Your Full Name
                   </label>
                   <input
@@ -512,11 +523,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Login Mobile Number
                   </label>
                   <input
@@ -524,7 +535,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     required
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm tabular-nums"
+                    className={`${INPUT_CLASS} tabular-nums`}
                   />
                 </div>
               </div>
@@ -557,18 +568,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Store Display Name
                       </label>
                       <input
                         type="text"
                         value={storeName}
                         onChange={(e) => setStoreName(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                        className={INPUT_CLASS}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Store UPI ID (for Customer QR)
                       </label>
                       <input
@@ -576,14 +587,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         placeholder="e.g. freshclean@ybl or 9000142183@paytm"
                         value={upiId}
                         onChange={(e) => setUpiId(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Express Service Fee (₹)
                       </label>
                       <input
@@ -593,14 +604,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         placeholder="40"
                         value={expressFee}
                         onChange={(e) => setExpressFee(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm tabular-nums"
+                        className={`${INPUT_CLASS} tabular-nums`}
                       />
                       <p className="text-[11px] text-slate-400 mt-1">
                         Flat priority charge added when Express is selected (e.g. ₹30–₹50).
                       </p>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Store Address (Optional)
                       </label>
                       <input
@@ -608,7 +619,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         placeholder="Area, landmark, or city"
                         value={storeAddress}
                         onChange={(e) => setStoreAddress(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
@@ -692,7 +703,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <button
                   type="submit"
                   disabled={savingAccount}
-                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60 transition"
                 >
                   {savingAccount && <Loader2 className="w-4 h-4 animate-spin" />}
                   {savingAccount ? 'Saving...' : 'Save Changes'}
@@ -702,10 +713,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           )}
 
           {tab === 'password' && (
-            <form onSubmit={handleChangePassword} className="space-y-4 max-w-md">
+            <form onSubmit={handleChangePassword} className="space-y-4">
               {pwdMsg && (
                 <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 text-emerald-700 text-xs font-medium flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
                   {pwdMsg}
                 </div>
               )}
@@ -715,53 +726,98 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Current Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  New Password (minimum 6 characters)
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Confirm New Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Current Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showCurrentPwd ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      placeholder="Enter your current password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className={`${INPUT_CLASS} pr-10`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPwd((prev) => !prev)}
+                      aria-label={showCurrentPwd ? 'Hide current password' : 'Show current password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      {showCurrentPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showNewPwd ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      placeholder="Min. 6 characters"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className={`${INPUT_CLASS} pr-10`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPwd((prev) => !prev)}
+                      aria-label={showNewPwd ? 'Hide new password' : 'Show new password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      {showNewPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Confirm New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPwd ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      placeholder="Re-enter new password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className={`${INPUT_CLASS} pr-10`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPwd((prev) => !prev)}
+                      aria-label={showConfirmPwd ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      {showConfirmPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={savingPwd}
-                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
-              >
-                {savingPwd && <Loader2 className="w-4 h-4 animate-spin" />}
-                {savingPwd ? 'Updating Password...' : 'Update Password'}
-              </button>
+              <div className="pt-2 flex items-center justify-between gap-4 border-t border-slate-100 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Use at least 6 characters. Changes apply immediately to your next sign-in.
+                </p>
+                <button
+                  type="submit"
+                  disabled={savingPwd}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 shrink-0 disabled:opacity-60 transition"
+                >
+                  {savingPwd && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {savingPwd ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
             </form>
           )}
 
@@ -831,14 +887,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                 </div>
-                <button
-                  type="submit"
-                  disabled={addingStaff}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
-                >
-                  {addingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {addingStaff ? 'Creating Staff Login...' : 'Create Staff Login'}
-                </button>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={addingStaff}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {addingStaff && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {addingStaff ? 'Creating Staff Login...' : 'Create Staff Login'}
+                  </button>
+                </div>
               </form>
 
               {resetTargetMember && (

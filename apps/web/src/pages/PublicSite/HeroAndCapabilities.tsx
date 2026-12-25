@@ -125,11 +125,11 @@ export const HeroSection: React.FC<{
           </div>
         </div>
 
-        <div className="w-full max-w-6xl mx-auto -mt-2 sm:-mt-4 vd-hero-dissolve">
+        <div className="w-full max-w-5xl mx-auto -mt-2 sm:-mt-4 bg-white overflow-hidden vd-hero-dissolve">
           <img
             src={STORE_IMAGES.heroStore}
             alt="VastraDesk garment care store counter and rack workflow"
-            className="w-full max-h-[680px] select-none"
+            className="w-full h-auto max-h-[620px] object-contain mx-auto block select-none"
           />
         </div>
 

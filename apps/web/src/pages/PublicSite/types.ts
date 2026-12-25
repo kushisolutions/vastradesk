@@ -47,3 +47,12 @@ export const STORE_IMAGES = {
   conditionPhotos: '/images/cap-photos.png',
   teamRoles: '/images/cap-roles.png',
 } as const;
+
+export const SECTION_NAV: Array<{ id: SectionId; label: string }> = [
+  { id: 'home', label: 'Home' },
+  { id: 'features', label: 'Capabilities' },
+  { id: 'workflow', label: 'How It Works' },
+  { id: 'pricing', label: 'Pricing' },
+  { id: 'about', label: 'About' },
+  { id: 'contact', label: 'Contact' },
+];

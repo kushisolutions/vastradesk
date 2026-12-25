@@ -1,65 +1,103 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { VastraDeskWordmark } from '../../components/VastraDeskWordmark';
-import { HEADER_NAV, type SectionId } from './types';
+import { SECTION_NAV, type SectionId } from './types';
 
 interface PublicHeaderProps {
-  isLegalPage: boolean;
   activeSection: SectionId;
+  isLegalPage: boolean;
   onScrollTo: (e: React.MouseEvent, id: SectionId) => void;
   onGoRoute: (e: React.MouseEvent, target: string) => void;
 }
 
 export const PublicHeader: React.FC<PublicHeaderProps> = ({
-  isLegalPage,
   activeSection,
+  isLegalPage,
   onScrollTo,
   onGoRoute,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [pendingSection, setPendingSection] = useState<SectionId | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
 
-  const handleMobileNav = (e: React.MouseEvent, id: SectionId) => {
-    setMobileOpen(false);
-    onScrollTo(e, id);
+  const scrollWithOffset = (id: SectionId) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+
+    const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 72;
+    const targetTop = Math.max(
+      0,
+      el.getBoundingClientRect().top + window.scrollY - headerHeight - 12,
+    );
+
+    window.history.replaceState({}, '', id === 'home' ? '/' : `/#${id}`);
+    window.scrollTo({ top: targetTop, behavior: 'smooth' });
   };
 
-  const handleMobileRoute = (e: React.MouseEvent, target: string) => {
+  useEffect(() => {
+    if (!mobileOpen && pendingSection) {
+      const id = pendingSection;
+      setPendingSection(null);
+      const raf = window.requestAnimationFrame(() => scrollWithOffset(id));
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [mobileOpen, pendingSection]);
+
+  const handleDesktopNav = (e: React.MouseEvent, id: SectionId) => {
+    if (isLegalPage) {
+      onScrollTo(e, id);
+      return;
+    }
+    e.preventDefault();
+    scrollWithOffset(id);
+  };
+
+  const handleMobileNav = (e: React.MouseEvent, id: SectionId) => {
+    if (isLegalPage) {
+      setMobileOpen(false);
+      onScrollTo(e, id);
+      return;
+    }
+    e.preventDefault();
+    setPendingSection(id);
     setMobileOpen(false);
-    onGoRoute(e, target);
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-neutral-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+    <header
+      ref={headerRef}
+      className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-neutral-200"
+    >
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
         <a
           href="#home"
-          onClick={(e) => handleMobileNav(e, 'home')}
-          className="flex items-center gap-2.5 min-w-0 shrink-0"
+          onClick={(e) => handleDesktopNav(e, 'home')}
+          className="flex items-center gap-2.5 shrink-0"
         >
           <img
             src="/favicon.svg"
             alt="VastraDesk"
-            className="w-7 h-7 rounded-lg object-contain shrink-0"
+            className="w-8 h-8 rounded-lg object-contain border border-neutral-200 bg-white p-0.5"
           />
-          <span className="text-base font-extrabold tracking-tight text-neutral-950 whitespace-nowrap">
+          <span className="text-base font-extrabold tracking-tight text-neutral-950">
             <VastraDeskWordmark />
           </span>
         </a>
 
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-6 lg:gap-7 text-xs font-medium"
+          className="hidden md:flex items-center gap-6 text-sm font-medium"
         >
-          {HEADER_NAV.map((item) => {
-            const active = !isLegalPage && activeSection === item.id;
+          {SECTION_NAV.filter((item) => item.id !== 'home').map((item) => {
+            const isActive = !isLegalPage && activeSection === item.id;
             return (
               <a
                 key={item.id}
-                href={`#${item.id}`}
-                onClick={(e) => onScrollTo(e, item.id)}
-                className={`whitespace-nowrap py-1 transition ${
-                  active
-                    ? 'text-[var(--vd-accent)] font-semibold border-b-2 border-[var(--vd-accent)]'
+                href={`/#${item.id}`}
+                onClick={(e) => handleDesktopNav(e, item.id)}
+                className={`whitespace-nowrap transition ${
+                  isActive
+                    ? 'text-[var(--vd-accent)] font-semibold'
                     : 'text-neutral-600 hover:text-neutral-950'
                 }`}
               >
@@ -69,74 +107,56 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
           })}
         </nav>
 
-        <div className="hidden sm:flex items-center gap-2 shrink-0">
+        <div className="hidden md:flex items-center gap-2.5 shrink-0">
           <a
             href="/login"
             onClick={(e) => onGoRoute(e, '/login')}
-            className="px-4 py-2 rounded-full border border-neutral-300 bg-white hover:bg-neutral-50 text-neutral-900 text-xs font-medium whitespace-nowrap transition"
-          >
-            Store Sign In
-          </a>
-          <a
-            href="#contact"
-            onClick={(e) => onScrollTo(e, 'contact')}
             className="px-4 py-2 rounded-full bg-[var(--vd-accent)] hover:bg-[var(--vd-accent-hover)] text-white text-xs font-semibold whitespace-nowrap transition"
           >
-            Request Demo
+            Store Sign In
           </a>
         </div>
 
         <button
           type="button"
-          onClick={() => setMobileOpen((prev) => !prev)}
-          aria-expanded={mobileOpen}
-          aria-controls="mobile-nav-drawer"
           aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          className="sm:hidden inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-900 hover:bg-neutral-50 transition"
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen((prev) => !prev)}
+          className="md:hidden p-2 rounded-xl border border-neutral-200 text-neutral-800 hover:bg-neutral-50"
         >
-          {mobileOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
         </button>
       </div>
 
       {mobileOpen && (
-        <div
-          id="mobile-nav-drawer"
-          className="sm:hidden border-t border-neutral-200 bg-white px-4 py-4 space-y-3"
-        >
-          <nav aria-label="Mobile navigation" className="flex flex-col space-y-1">
-            {HEADER_NAV.map((item) => {
-              const active = !isLegalPage && activeSection === item.id;
-              return (
-                <a
-                  key={item.id}
-                  href={`#${item.id}`}
-                  onClick={(e) => handleMobileNav(e, item.id)}
-                  className={`px-3 py-2.5 rounded-xl text-sm font-medium transition ${
-                    active
-                      ? 'bg-[var(--vd-accent-soft)] text-[var(--vd-accent)] font-semibold'
-                      : 'text-neutral-700 hover:bg-neutral-50'
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
-            })}
-          </nav>
-
-          <div className="pt-2 border-t border-neutral-100 grid grid-cols-2 gap-2.5">
+        <div className="md:hidden border-t border-neutral-200 bg-white px-4 py-3 space-y-1">
+          {SECTION_NAV.map((item) => {
+            const isActive = !isLegalPage && activeSection === item.id;
+            return (
+              <a
+                key={item.id}
+                href={`/#${item.id}`}
+                onClick={(e) => handleMobileNav(e, item.id)}
+                className={`block px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                  isActive
+                    ? 'bg-[var(--vd-accent-soft)] text-[var(--vd-accent)] font-semibold'
+                    : 'text-neutral-700 hover:bg-neutral-50'
+                }`}
+              >
+                {item.label}
+              </a>
+            );
+          })}
+          <div className="pt-2">
             <a
               href="/login"
-              onClick={(e) => handleMobileRoute(e, '/login')}
-              className="px-4 py-2.5 rounded-full border border-neutral-300 bg-white text-neutral-900 text-xs font-semibold text-center"
+              onClick={(e) => {
+                setMobileOpen(false);
+                onGoRoute(e, '/login');
+              }}
+              className="block w-full text-center px-4 py-2.5 rounded-xl bg-[var(--vd-accent)] hover:bg-[var(--vd-accent-hover)] text-white text-sm font-semibold"
             >
               Store Sign In
-            </a>
-            <a
-              href="#contact"
-              onClick={(e) => handleMobileNav(e, 'contact')}
-              className="px-4 py-2.5 rounded-full bg-[var(--vd-accent)] text-white text-xs font-semibold text-center"
-            >
-              Request Demo
             </a>
           </div>
         </div>
