@@ -1555,11 +1555,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           ) : awaitingBillEstimate ? (
                             <button
                               type="button"
-                              onClick={() => onNavigate?.('/dispatch')}
+                              onClick={() =>
+                                onNavigate?.(
+                                  `/?pickupOrderId=${encodeURIComponent(order.id)}`,
+                                )
+                              }
                               className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#EEF2FF] border border-[#C7D2FE] hover:bg-indigo-100 text-[#4338CA] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
                             >
                               <PackageCheck className="w-3.5 h-3.5" />
-                              <span>Add Items &amp; Bill</span>
+                              <span>Add Items &amp; Bill in POS</span>
                             </button>
                           ) : (
                             <button

@@ -638,8 +638,13 @@ export class PublicController {
 
   @Get('track/:token')
   async trackOrder(@Param('token') token: string) {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) {
+      throw new NotFoundException('Order tracking link is invalid.');
+    }
+
     const order = await this.prisma.order.findUnique({
-      where: { publicToken: token },
+      where: { publicToken: cleanToken },
       include: {
         customer: true,
         tenant: true,
@@ -651,6 +656,7 @@ export class PublicController {
             addressLine: true,
             landmark: true,
             pincode: true,
+            notes: true,
             status: true,
           },
         },
@@ -677,7 +683,9 @@ export class PublicController {
     });
 
     if (!order) {
-      throw new NotFoundException('Receipt not found or link has expired.');
+      throw new NotFoundException(
+        'Order or receipt not found for this link. If this order was created in a test/UAT environment, open it on that environment.',
+      );
     }
 
     const garmentPhotos = Array.isArray((order as any).garmentPhotos)
@@ -733,6 +741,7 @@ export class PublicController {
         paidAmount: Number(order.paidAmount),
         paymentStatus: order.paymentStatus,
         paymentMode: order.paymentMode,
+        notes: (order as any).notes || null,
         garmentPhotos,
         expectedDeliveryAt: order.expectedDeliveryAt,
         deliveredAt: order.deliveredAt,
@@ -760,11 +769,27 @@ export class PublicController {
         const cleanName = item.service.itemName.replace(/^\[ARCHIVED\]\s*/, '');
         const gm = garmentMetaMap.get(cleanName.toLowerCase());
         const sm = serviceMetaMap.get((item.service.serviceType || '').toLowerCase());
+        const pricingUnit =
+          String((item as any).pricingUnit || (item.service as any).pricingUnit || 'PIECE').toUpperCase() === 'KG'
+            ? 'KG'
+            : 'PIECE';
+        const weightKg =
+          (item as any).weightKg !== null && (item as any).weightKg !== undefined
+            ? Number((item as any).weightKg)
+            : null;
+        const minW = Number((item.service as any).minWeightKg || 0);
+        const unitPrice = Number(item.unitPrice);
+        const lineTotal =
+          pricingUnit === 'KG' && weightKg && weightKg > 0
+            ? Number((unitPrice * (minW > 0 ? Math.max(weightKg, minW) : weightKg)).toFixed(2))
+            : Number((unitPrice * item.quantity).toFixed(2));
         return {
           id: item.id,
+          pricingUnit,
           quantity: item.quantity,
-          unitPrice: Number(item.unitPrice),
-          lineTotal: Number(item.unitPrice) * item.quantity,
+          weightKg,
+          unitPrice,
+          lineTotal,
           tagCode: item.tagCode,
           itemNotes: item.itemNotes,
           damagePhotoUrl: item.damagePhotoUrl,

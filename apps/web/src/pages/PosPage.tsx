@@ -33,6 +33,7 @@ import {
   Scale,
   ChevronDown,
   Check,
+  Truck,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { GarmentIcon } from '../components/GarmentIcon';
@@ -51,8 +52,46 @@ import { resolveGarmentImageUrl } from '../lib/garmentCatalogMedia';
 interface PosPageProps {
   tenant?: any;
   isActive?: boolean;
+  pickupOrderId?: string | null;
+  onClearPickupOrderId?: () => void;
   onOrderCreated?: (order: any) => void;
   onOrderCreatedRedirect?: () => void;
+}
+
+interface EditingPickupOrder {
+  id: string;
+  orderNumber: string;
+  publicToken?: string;
+  status: string;
+  customerName: string;
+  customerPhone: string;
+  addressLine?: string;
+  pincode?: string;
+  slotWindow?: string;
+  notes?: string | null;
+  expectedDeliveryAt?: string | null;
+  expressDelivery?: boolean;
+  paidAmount?: number;
+  paymentMode?: string | null;
+  garmentPhotos?: OrderPhotoProof[];
+  items?: Array<{
+    id: string;
+    serviceId: string;
+    pricingUnit?: string;
+    quantity: number;
+    weightKg?: number | string | null;
+    unitPrice: number | string;
+    itemNotes?: string | null;
+    damagePhotoUrl?: string | null;
+    service?: {
+      id: string;
+      itemName: string;
+      serviceType: string;
+      category: string;
+      pricingUnit?: string;
+      minWeightKg?: number | string | null;
+    } | null;
+  }>;
 }
 
 interface CatalogRateEntry {
@@ -463,6 +502,8 @@ function addDaysIsoDate(days: number): string {
 export const PosPage: React.FC<PosPageProps> = ({
   tenant,
   isActive = true,
+  pickupOrderId = null,
+  onClearPickupOrderId,
   onOrderCreated,
   onOrderCreatedRedirect,
 }) => {
@@ -565,6 +606,193 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [lastCreatedOrder, setLastCreatedOrder] = useState<any | null>(null);
   const [orderSlip, setOrderSlip] = useState<CreatedOrderSlipSnapshot | null>(null);
+  const [editingPickupOrder, setEditingPickupOrder] = useState<EditingPickupOrder | null>(null);
+  const [loadingPickupOrder, setLoadingPickupOrder] = useState(false);
+  const [pickupLoadError, setPickupLoadError] = useState<string | null>(null);
+  const hydratedPickupItemsForIdRef = useRef<string | null>(null);
+
+  const exitPickupBillingMode = useCallback(() => {
+    setEditingPickupOrder(null);
+    setPickupLoadError(null);
+    hydratedPickupItemsForIdRef.current = null;
+    setCart([]);
+    setKgItems([]);
+    toggleKgSection(false);
+    setSelectedGarmentKey(null);
+    setActiveLineKey(null);
+    setCustomerPhone('');
+    setCustomerName('');
+    setCustomerSuggestions([]);
+    setLookupMatch({ found: false, customerId: null, stats: null });
+    setAdvancePaidRaw('');
+    setExpressDelivery(false);
+    setItemNoteDraft('');
+    setItemPhotoDraft('');
+    setOrderPhotos([]);
+    setDeliveryPreset(3);
+    setDeliveryDate(addDaysIsoDate(3));
+    onClearPickupOrderId?.();
+  }, [onClearPickupOrderId, toggleKgSection]);
+
+  useEffect(() => {
+    if (!pickupOrderId) {
+      setEditingPickupOrder(null);
+      setPickupLoadError(null);
+      hydratedPickupItemsForIdRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPickupOrder(true);
+    setPickupLoadError(null);
+
+    void apiFetch(`/api/v1/dispatch/orders/${encodeURIComponent(pickupOrderId)}`, {
+      suppress401Log: true,
+      bypassCache: true,
+    })
+      .then((order: any) => {
+        if (cancelled) return;
+        const phone10 = String(order?.customer?.phone || '')
+          .replace(/\D/g, '')
+          .slice(-10);
+        const custName = String(order?.customer?.name || '').trim();
+        const pickupTask = Array.isArray(order?.deliveryTasks)
+          ? order.deliveryTasks.find((t: any) => t.type === 'PICKUP') || order.deliveryTasks[0]
+          : null;
+        const addressLine =
+          order?.pickupInquiry?.addressLine ||
+          pickupTask?.addressLine ||
+          order?.customer?.address ||
+          '';
+        const pincode = order?.pickupInquiry?.pincode || pickupTask?.pincode || '';
+        const slotWindow = order?.pickupInquiry?.slotWindow || pickupTask?.slotWindow || '';
+
+        const parsed: EditingPickupOrder = {
+          id: String(order.id),
+          orderNumber: String(order.orderNumber || ''),
+          publicToken: order.publicToken ? String(order.publicToken) : undefined,
+          status: String(order.status || 'IN_PROCESS'),
+          customerName: custName,
+          customerPhone: phone10,
+          addressLine,
+          pincode,
+          slotWindow,
+          notes: order.notes ?? null,
+          expectedDeliveryAt: order.expectedDeliveryAt ?? null,
+          expressDelivery: Boolean(order.expressDelivery),
+          paidAmount: Number(order.paidAmount || 0),
+          paymentMode: order.paymentMode ?? null,
+          garmentPhotos: Array.isArray(order.garmentPhotos) ? order.garmentPhotos : [],
+          items: Array.isArray(order.items) ? order.items : [],
+        };
+
+        setEditingPickupOrder(parsed);
+        hydratedPickupItemsForIdRef.current = null;
+        setCustomerPhone(phone10);
+        setCustomerName(custName);
+        setCustomerSuggestions([]);
+        setExpressDelivery(Boolean(parsed.expressDelivery));
+        setAdvancePaidRaw(
+          parsed.paidAmount && parsed.paidAmount > 0 ? String(Math.round(parsed.paidAmount)) : '',
+        );
+        if (parsed.paymentMode === 'UPI' || parsed.paymentMode === 'CASH') {
+          setAdvanceMode(parsed.paymentMode);
+        }
+        setOrderPhotos(parsed.garmentPhotos || []);
+        if (parsed.expectedDeliveryAt) {
+          const expDate = new Date(parsed.expectedDeliveryAt);
+          if (!Number.isNaN(expDate.getTime())) {
+            const iso = expDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+            const todayIso = addDaysIsoDate(0);
+            if (iso >= todayIso) {
+              setDeliveryPreset(null);
+              setDeliveryDate(iso);
+            }
+          }
+        }
+        setCart([]);
+        setKgItems([]);
+        setSelectedGarmentKey(null);
+        setActiveLineKey(null);
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        setPickupLoadError(err?.message || 'Could not load doorstep pickup order for billing.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPickupOrder(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pickupOrderId]);
+
+  useEffect(() => {
+    if (!editingPickupOrder) return;
+    if (hydratedPickupItemsForIdRef.current === editingPickupOrder.id) return;
+    const rawItems = editingPickupOrder.items || [];
+    if (rawItems.length === 0) {
+      hydratedPickupItemsForIdRef.current = editingPickupOrder.id;
+      return;
+    }
+    if (backgroundSyncing && rates.length === 0) return;
+
+    hydratedPickupItemsForIdRef.current = editingPickupOrder.id;
+    const nextCart: CartLineItem[] = [];
+    const nextKg: KgLineItem[] = [];
+
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const it = rawItems[idx];
+      const unit = String(it.pricingUnit || it.service?.pricingUnit || 'PIECE').toUpperCase();
+      const garmentName = String(it.service?.itemName || 'Garment').trim();
+      const serviceName = String(it.service?.serviceType || 'Dry Clean').trim();
+      const categoryName = String(it.service?.category || 'General').trim();
+      const matchedRate =
+        rates.find((r) => r.id === it.serviceId) ||
+        rates.find(
+          (r) =>
+            r.garmentTypeName.toLowerCase() === garmentName.toLowerCase() &&
+            r.serviceName.toLowerCase() === serviceName.toLowerCase(),
+        );
+      const resolvedRateId = matchedRate?.id || it.serviceId;
+      const resolvedCategory = matchedRate?.categoryName || categoryName;
+      const resolvedGarment = matchedRate?.garmentTypeName || garmentName;
+      const resolvedService = matchedRate?.serviceName || serviceName;
+
+      if (unit === 'KG') {
+        nextKg.push({
+          lineKey: `pickup-kg-${it.id || idx}`,
+          rateId: resolvedRateId,
+          label: `${resolvedGarment} · ${resolvedService}`,
+          serviceName: resolvedService,
+          ratePerKg: Number(it.unitPrice || matchedRate?.basePrice || 0),
+          minWeightKg: Number(matchedRate?.minWeightKg || it.service?.minWeightKg || 0),
+          weightKg: Number(it.weightKg || 1),
+          piecesInBag: Math.max(1, Number(it.quantity || 1)),
+        });
+      } else {
+        const garmentKey = `${resolvedCategory.toLowerCase()}::${resolvedGarment.toLowerCase()}`;
+        nextCart.push({
+          lineKey: `pickup-piece-${it.id || idx}`,
+          rateId: resolvedRateId,
+          garmentKey,
+          garmentName: resolvedGarment,
+          categoryName: resolvedCategory,
+          serviceName: resolvedService,
+          unitPrice: toWholeAmount(it.unitPrice || matchedRate?.basePrice || 0),
+          quantity: Math.max(1, Number(it.quantity || 1)),
+          ...(it.damagePhotoUrl ? { photoUrl: it.damagePhotoUrl } : {}),
+        });
+      }
+    }
+
+    setCart(nextCart);
+    setKgItems(nextKg);
+    if (nextKg.length > 0 && nextCart.length === 0) {
+      toggleKgSection(true);
+    }
+  }, [editingPickupOrder, rates, backgroundSyncing, toggleKgSection]);
 
   useEffect(() => {
     document.body.classList.toggle('has-order-slip', Boolean(orderSlip));
@@ -1697,10 +1925,19 @@ export const PosPage: React.FC<PosPageProps> = ({
         items: payloadItems,
       };
 
-      const rawCreated = await apiFetch('/api/v1/orders', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const isUpdatingPickup = Boolean(editingPickupOrder);
+      const rawCreated = isUpdatingPickup
+        ? await apiFetch(
+            `/api/v1/dispatch/orders/${encodeURIComponent(editingPickupOrder!.id)}/items`,
+            {
+              method: 'PATCH',
+              body: JSON.stringify(payload),
+            },
+          )
+        : await apiFetch('/api/v1/orders', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
 
       const createdOrder = rawCreated?.order ?? rawCreated?.data ?? rawCreated;
 
@@ -1710,6 +1947,9 @@ export const PosPage: React.FC<PosPageProps> = ({
         order: createdOrder,
       });
 
+      setEditingPickupOrder(null);
+      setPickupLoadError(null);
+      hydratedPickupItemsForIdRef.current = null;
       setCart([]);
       setKgItems([]);
       toggleKgSection(false);
@@ -1727,12 +1967,24 @@ export const PosPage: React.FC<PosPageProps> = ({
       setOrderPhotos([]);
       setDeliveryPreset(3);
       setDeliveryDate(addDaysIsoDate(3));
+      if (isUpdatingPickup) {
+        onClearPickupOrderId?.();
+      }
       void loadDeliverySlots();
 
-      showToast(`Order ${createdOrder?.orderNumber || ''} created!`);
+      showToast(
+        isUpdatingPickup
+          ? `Pickup order ${createdOrder?.orderNumber || editingPickupOrder?.orderNumber || ''} updated & bill sent on WhatsApp!`
+          : `Order ${createdOrder?.orderNumber || ''} created!`,
+      );
       onOrderCreated?.(createdOrder);
     } catch (err: any) {
-      alert(err?.message || 'Could not create order. Please check mapped rates and try again.');
+      alert(
+        err?.message ||
+          (editingPickupOrder
+            ? 'Could not update pickup order bill. Please check mapped rates and try again.'
+            : 'Could not create order. Please check mapped rates and try again.'),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -2052,6 +2304,60 @@ export const PosPage: React.FC<PosPageProps> = ({
           </div>
         )}
       </div>
+
+      {loadingPickupOrder && (
+        <div className="shrink-0 rounded-2xl bg-[#EEF2FF] border border-[#C7D2FE] px-4 py-2.5 flex items-center gap-2 text-xs font-bold text-[#4338CA]">
+          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          <span>Loading doorstep pickup order for counter billing...</span>
+        </div>
+      )}
+
+      {pickupLoadError && (
+        <div className="shrink-0 rounded-2xl bg-rose-50 border border-rose-200 px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-semibold text-rose-700">
+          <span>{pickupLoadError}</span>
+          <button
+            type="button"
+            onClick={exitPickupBillingMode}
+            className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold hover:bg-rose-100 transition shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {editingPickupOrder && (
+        <div className="shrink-0 rounded-2xl bg-[#EEF2FF] border border-[#C7D2FE] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-[#4F46E5] text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Truck className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2 py-0.5 rounded-md bg-white border border-[#C7D2FE] text-[10px] font-extrabold uppercase tracking-wider text-[#4338CA] tabular-nums">
+                  Doorstep Pickup · {editingPickupOrder.orderNumber}
+                </span>
+                <span className="text-xs font-extrabold text-slate-900 truncate">
+                  {editingPickupOrder.customerName} (+91 {editingPickupOrder.customerPhone})
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                {editingPickupOrder.addressLine
+                  ? `${editingPickupOrder.addressLine}${editingPickupOrder.pincode ? `, ${editingPickupOrder.pincode}` : ''} · `
+                  : ''}
+                Select collected garments below — saving updates {editingPickupOrder.orderNumber} and sends the bill on WhatsApp.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={exitPickupBillingMode}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#C7D2FE] hover:bg-indigo-50 text-[#4338CA] text-xs font-bold transition shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Exit Pickup Mode</span>
+          </button>
+        </div>
+      )}
 
       {/* Mobile / Tablet (< lg) Mode Switcher */}
       <div className="lg:hidden grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-200/75 border border-slate-200/80 shrink-0">
@@ -2606,12 +2912,18 @@ export const PosPage: React.FC<PosPageProps> = ({
                       inputMode="numeric"
                       maxLength={10}
                       required
+                      readOnly={Boolean(editingPickupOrder)}
                       value={customerPhone}
-                      onChange={(e) =>
-                        setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
-                      }
+                      onChange={(e) => {
+                        if (editingPickupOrder) return;
+                        setCustomerPhone(e.target.value.replace(/\D/g, '').slice(0, 10));
+                      }}
                       placeholder={tr('10-digit mobile', lang)}
-                      className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                      className={`w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold tabular-nums focus:outline-none ${
+                        editingPickupOrder
+                          ? 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                          : 'bg-white text-slate-900 focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500'
+                      }`}
                     />
                   </div>
                 </div>
@@ -2625,10 +2937,18 @@ export const PosPage: React.FC<PosPageProps> = ({
                     <input
                       type="text"
                       required
+                      readOnly={Boolean(editingPickupOrder)}
                       value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
+                      onChange={(e) => {
+                        if (editingPickupOrder) return;
+                        setCustomerName(e.target.value);
+                      }}
                       placeholder={tr('Customer name', lang)}
-                      className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                      className={`w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold focus:outline-none ${
+                        editingPickupOrder
+                          ? 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                          : 'bg-white text-slate-900 focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500'
+                      }`}
                     />
                   </div>
                 </div>
@@ -3194,14 +3514,16 @@ export const PosPage: React.FC<PosPageProps> = ({
 
             <button
               type="submit"
-              disabled={submitting || !hasAnyBillItems || selectedDateBlocked}
+              disabled={submitting || !hasAnyBillItems || selectedDateBlocked || loadingPickupOrder}
               className="w-full py-3.5 px-4 rounded-2xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition disabled:opacity-50"
             >
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Creating Bill...</span>
+                  <span>{editingPickupOrder ? 'Updating Pickup Bill...' : 'Creating Bill...'}</span>
                 </>
+              ) : editingPickupOrder ? (
+                <span>Update {editingPickupOrder.orderNumber} &amp; Send Bill</span>
               ) : (
                 <span>Create Bill &amp; Send Receipt</span>
               )}

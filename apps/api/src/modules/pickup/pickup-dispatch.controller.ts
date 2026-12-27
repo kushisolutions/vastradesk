@@ -38,6 +38,17 @@ interface PickupLineItemInput {
   unitPrice?: number;
   pricingUnit?: string;
   itemNotes?: string;
+  damagePhotoUrl?: string;
+}
+
+interface PickupBillOptions {
+  notes?: string;
+  expectedDeliveryAt?: string;
+  expressDelivery?: boolean;
+  expressFee?: number;
+  advancePaid?: number;
+  advanceMode?: 'CASH' | 'UPI';
+  garmentPhotos?: Array<{ url: string; note?: string }>;
 }
 
 function roundMoney(value: number): number {
@@ -60,15 +71,18 @@ const TASK_ORDER_INCLUDE = {
       publicToken: true,
       status: true,
       rackLocation: true,
+      expressDelivery: true,
+      expressFee: true,
       gstAmount: true,
       totalAmount: true,
       paidAmount: true,
       paymentStatus: true,
       paymentMode: true,
       notes: true,
+      garmentPhotos: true,
       expectedDeliveryAt: true,
       customer: {
-        select: { name: true, phone: true, address: true },
+        select: { id: true, name: true, phone: true, address: true },
       },
       items: {
         select: {
@@ -80,6 +94,7 @@ const TASK_ORDER_INCLUDE = {
           unitPrice: true,
           tagCode: true,
           itemNotes: true,
+          damagePhotoUrl: true,
           service: {
             select: {
               id: true,
@@ -87,6 +102,7 @@ const TASK_ORDER_INCLUDE = {
               serviceType: true,
               category: true,
               pricingUnit: true,
+              minWeightKg: true,
             },
           },
         },
@@ -143,10 +159,15 @@ export class PickupDispatchController {
   private async upsertItemsAndEstimateBill(
     tx: Prisma.TransactionClient,
     tenantId: string,
-    order: { id: string; orderNumber: string; paidAmount: any; status: OrderStatus },
+    order: {
+      id: string;
+      orderNumber: string;
+      paidAmount: any;
+      paymentMode?: string | null;
+      status: OrderStatus;
+    },
     rawItems: PickupLineItemInput[],
-    notes?: string,
-    expectedDeliveryAt?: string,
+    opts: PickupBillOptions = {},
   ) {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       throw new BadRequestException('Select at least one garment item to estimate the bill.');
@@ -165,6 +186,9 @@ export class PickupDispatchController {
 
     if (!tenant) throw new NotFoundException('Store not found.');
 
+    const planTier = String((tenant as any)?.planTier || 'TRIAL').toUpperCase();
+    const allowConditionPhotos = planTier !== 'STARTER';
+
     const legacyMap = new Map(legacyServices.map((s) => [s.id, s]));
     const rateMap = new Map((storeRates as any[]).map((r) => [r.id, r]));
 
@@ -178,10 +202,12 @@ export class PickupDispatchController {
       unitPrice: number;
       tagCode: string;
       itemNotes?: string;
+      damagePhotoUrl?: string;
     }> = [];
 
     let itemsSubtotal = 0;
     let totalWeightKg = 0;
+    let hasExpressItem = false;
 
     for (let idx = 0; idx < rawItems.length; idx++) {
       const item = rawItems[idx];
@@ -229,6 +255,10 @@ export class PickupDispatchController {
           : normalizePricingUnit((svc as any).pricingUnit);
 
       const qty = Math.max(1, Math.round(Number(item.quantity || 1)));
+      if ((item.itemNotes || '').toLowerCase().includes('express')) {
+        hasExpressItem = true;
+      }
+
       const fallbackPrice = rateRow
         ? Number(rateRow.basePrice ?? 0)
         : Number(svc.basePrice ?? 0);
@@ -265,27 +295,54 @@ export class PickupDispatchController {
         unitPrice,
         tagCode: `${order.orderNumber}-${idx + 1}`,
         ...(item.itemNotes?.trim() ? { itemNotes: item.itemNotes.trim() } : {}),
+        ...(allowConditionPhotos && item.damagePhotoUrl?.trim()
+          ? { damagePhotoUrl: item.damagePhotoUrl.trim() }
+          : {}),
       });
     }
 
     itemsSubtotal = roundMoney(itemsSubtotal);
+
+    const isExpress = Boolean(opts.expressDelivery) || hasExpressItem;
+    const totalPieces = orderItemsData.reduce((sum, item) => sum + item.quantity, 0);
+    const expressSlabs = totalPieces > 0 ? Math.ceil(totalPieces / 10) : 0;
+    const configuredExpressFee = Math.max(0, Number((tenant as any).expressFee ?? 40));
+    const expressFee = isExpress ? configuredExpressFee * expressSlabs : 0;
+
+    const preTaxAmount = roundMoney(itemsSubtotal + expressFee);
     const gstEnabled = Boolean((tenant as any).gstEnabled);
     const gstRate = Math.min(28, Math.max(0, Number((tenant as any).gstRate ?? 18)));
     const gstInclusive = Boolean((tenant as any).gstInclusive);
 
     let gstAmount = 0;
-    let totalAmount = itemsSubtotal;
-    if (gstEnabled && gstRate > 0) {
+    let totalAmount = preTaxAmount;
+    if (gstEnabled && gstRate > 0 && preTaxAmount > 0) {
       if (gstInclusive) {
-        gstAmount = roundMoney((itemsSubtotal * gstRate) / (100 + gstRate));
-        totalAmount = itemsSubtotal;
+        gstAmount = roundMoney(preTaxAmount - preTaxAmount / (1 + gstRate / 100));
+        totalAmount = preTaxAmount;
       } else {
-        gstAmount = roundMoney((itemsSubtotal * gstRate) / 100);
-        totalAmount = roundMoney(itemsSubtotal + gstAmount);
+        gstAmount = roundMoney((preTaxAmount * gstRate) / 100);
+        totalAmount = roundMoney(preTaxAmount + gstAmount);
       }
     }
 
-    const paidAmount = Math.max(0, Number(order.paidAmount || 0));
+    const sanitizedPhotos =
+      allowConditionPhotos && Array.isArray(opts.garmentPhotos)
+        ? opts.garmentPhotos
+            .filter((p) => p && typeof p.url === 'string' && p.url.trim().length > 0)
+            .slice(0, 8)
+            .map((p) => ({
+              url: p.url.trim(),
+              note: (p.note || '').trim() || undefined,
+              uploadedAt: new Date().toISOString(),
+            }))
+        : undefined;
+
+    const rawPaid =
+      opts.advancePaid !== undefined
+        ? Number(opts.advancePaid || 0)
+        : Number(order.paidAmount || 0);
+    const paidAmount = Math.min(totalAmount, Math.max(0, Number.isFinite(rawPaid) ? rawPaid : 0));
     const paymentStatus: PaymentStatus =
       paidAmount >= totalAmount && totalAmount > 0
         ? PaymentStatus.PAID
@@ -293,9 +350,16 @@ export class PickupDispatchController {
           ? PaymentStatus.PARTIAL
           : PaymentStatus.UNPAID;
 
+    const nextPaymentMode =
+      paidAmount > 0
+        ? opts.advanceMode === 'UPI' || opts.advanceMode === 'CASH'
+          ? opts.advanceMode
+          : order.paymentMode || 'CASH'
+        : null;
+
     const nextExpected =
-      expectedDeliveryAt && !Number.isNaN(new Date(expectedDeliveryAt).getTime())
-        ? new Date(expectedDeliveryAt)
+      opts.expectedDeliveryAt && !Number.isNaN(new Date(opts.expectedDeliveryAt).getTime())
+        ? new Date(opts.expectedDeliveryAt)
         : undefined;
 
     await tx.orderItem.deleteMany({ where: { orderId: order.id } });
@@ -305,13 +369,18 @@ export class PickupDispatchController {
       where: { id: order.id },
       data: {
         status: order.status === OrderStatus.RECEIVED ? OrderStatus.IN_PROCESS : order.status,
+        expressDelivery: isExpress,
+        expressFee: new Prisma.Decimal(expressFee),
         gstAmount: new Prisma.Decimal(gstAmount),
         totalAmount: new Prisma.Decimal(totalAmount),
         totalWeightKg: totalWeightKg > 0 ? new Prisma.Decimal(totalWeightKg) : null,
+        paidAmount: new Prisma.Decimal(paidAmount),
         paymentStatus,
-        ...(notes !== undefined ? { notes: notes.trim() || null } : {}),
+        paymentMode: nextPaymentMode,
+        ...(sanitizedPhotos !== undefined ? { garmentPhotos: sanitizedPhotos as any } : {}),
+        ...(opts.notes !== undefined ? { notes: opts.notes.trim() || null } : {}),
         ...(nextExpected ? { expectedDeliveryAt: nextExpected } : {}),
-      },
+      } as any,
       select: TASK_ORDER_INCLUDE.order.select,
     });
   }
@@ -722,7 +791,46 @@ export class PickupDispatchController {
     return updated;
   }
 
-  // Step 6 & 7: Rider or Store Owner updates collected garments & estimates bill
+  // Hydrate Counter Billing (POS) with an existing doorstep pickup order
+  @Get('orders/:orderId')
+  async getPickupOrderForBilling(@Req() req: any, @Param('orderId') orderId: string) {
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, tenantId: session.tenantId },
+      select: {
+        ...TASK_ORDER_INCLUDE.order.select,
+        deliveryTasks: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            type: true,
+            status: true,
+            addressLine: true,
+            pincode: true,
+            slotWindow: true,
+            slotDate: true,
+          },
+        },
+        pickupInquiry: {
+          select: {
+            id: true,
+            addressLine: true,
+            pincode: true,
+            landmark: true,
+            slotWindow: true,
+            preferredDate: true,
+          },
+        },
+      },
+    });
+    if (!order) {
+      throw new NotFoundException('Pickup order not found.');
+    }
+    return order;
+  }
+
+  // Step 6 & 7: Store Owner updates collected garments & estimates bill from Counter Billing (POS)
   @Patch('orders/:orderId/items')
   async updatePickupOrderItems(
     @Req() req: any,
@@ -732,6 +840,11 @@ export class PickupDispatchController {
       items?: PickupLineItemInput[];
       notes?: string;
       expectedDeliveryAt?: string;
+      expressDelivery?: boolean;
+      expressFee?: number;
+      advancePaid?: number;
+      advanceMode?: 'CASH' | 'UPI';
+      garmentPhotos?: Array<{ url: string; note?: string }>;
     },
   ) {
     const session = this.getSessionUser(req);
@@ -754,14 +867,15 @@ export class PickupDispatchController {
     }
 
     const updatedOrder = await this.prisma.$transaction(async (tx) =>
-      this.upsertItemsAndEstimateBill(
-        tx,
-        tenantId,
-        existing,
-        body?.items || [],
-        body?.notes,
-        body?.expectedDeliveryAt,
-      ),
+      this.upsertItemsAndEstimateBill(tx, tenantId, existing, body?.items || [], {
+        notes: body?.notes,
+        expectedDeliveryAt: body?.expectedDeliveryAt,
+        expressDelivery: body?.expressDelivery,
+        expressFee: body?.expressFee,
+        advancePaid: body?.advancePaid,
+        advanceMode: body?.advanceMode,
+        garmentPhotos: body?.garmentPhotos,
+      }),
     );
 
     runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
@@ -991,7 +1105,7 @@ export class PickupDispatchController {
     return created;
   }
 
-  // Step 6 (PICKUP complete + optional inline items) & Step 9-10 (DROP complete + UPI/Cash)
+  // Step 6 (PICKUP collected by delivery partner; store bills at counter) & Step 9-10 (DROP complete + UPI/Cash)
   @Patch('tasks/:id/deliver')
   async completeDelivery(
     @Req() req: any,
@@ -1000,14 +1114,13 @@ export class PickupDispatchController {
     body: {
       mode?: 'UPI' | 'CASH';
       proofPhotoKey?: string;
-      items?: PickupLineItemInput[];
       notes?: string;
     },
   ) {
     const session = this.getSessionUser(req);
     const { tenantId } = session;
 
-    const { updatedTask, isDrop, billedInline } = await this.prisma.$transaction(
+    const { updatedTask, isDrop } = await this.prisma.$transaction(
       async (tx) => {
         const task = await tx.deliveryTask.findFirst({
           where: { id, tenantId },
@@ -1050,8 +1163,6 @@ export class PickupDispatchController {
           include: TASK_ORDER_INCLUDE,
         });
 
-        let hasInlineItems = false;
-
         if (drop) {
           const feedbackToken =
             task.order.feedbackToken ||
@@ -1069,29 +1180,18 @@ export class PickupDispatchController {
               ...(feedbackToken ? { feedbackToken } : {}),
             },
           });
-        } else {
-          // PICKUP completed: move order to IN_PROCESS, and if rider entered items, estimate bill too
-          if (Array.isArray(body?.items) && body.items.length > 0) {
-            await this.upsertItemsAndEstimateBill(
-              tx,
-              tenantId,
-              task.order,
-              body.items,
-              body.notes,
-            );
-            hasInlineItems = true;
-          } else if (task.order.status === OrderStatus.RECEIVED) {
-            await tx.order.update({
-              where: { id: task.orderId },
-              data: {
-                status: OrderStatus.IN_PROCESS,
-                ...(body?.notes?.trim() ? { notes: body.notes.trim() } : {}),
-              },
-            });
-          }
+        } else if (task.order.status === OrderStatus.RECEIVED) {
+          // PICKUP completed: move order to IN_PROCESS; store owner will add items & bill in Counter Billing (POS)
+          await tx.order.update({
+            where: { id: task.orderId },
+            data: {
+              status: OrderStatus.IN_PROCESS,
+              ...(body?.notes?.trim() ? { notes: body.notes.trim() } : {}),
+            },
+          });
         }
 
-        return { updatedTask: nextTask, isDrop: drop, billedInline: hasInlineItems };
+        return { updatedTask: nextTask, isDrop: drop };
       },
     );
 
@@ -1103,9 +1203,6 @@ export class PickupDispatchController {
       this.fireWhatsApp(tenantId, updatedTask.orderId, 'PAYMENT_SUCCESSFUL', true);
     } else {
       this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_CONFIRMED');
-      if (billedInline) {
-        this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_BILL_ESTIMATED', true);
-      }
     }
 
     return updatedTask;

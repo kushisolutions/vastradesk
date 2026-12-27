@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  ClipboardEdit,
   Loader2,
   MapPin,
   Navigation,
@@ -11,11 +10,6 @@ import {
   Store,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
-import {
-  PickupOrderItemsModal,
-  type DispatchCatalogItem,
-  type ExistingOrderLine,
-} from './PickupOrderItemsModal';
 import { StopProgressBar } from './StopProgressBar';
 
 interface StopPayload {
@@ -49,9 +43,8 @@ interface StopPayload {
       name: string;
       phone: string;
     };
-    items: ExistingOrderLine[];
+    items: Array<{ id?: string; quantity?: number }>;
   };
-  catalog: DispatchCatalogItem[];
   expiresAt: string;
 }
 
@@ -64,7 +57,6 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [itemModalOpen, setItemModalOpen] = useState(false);
   const [confirmKind, setConfirmKind] = useState<
     'PICKUP_ONLY' | 'DROP_UPI' | 'DROP_CASH' | null
   >(null);
@@ -107,19 +99,7 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
     }
   };
 
-  const handleComplete = async (
-    mode?: 'UPI' | 'CASH',
-    itemsPayload?: {
-      items: Array<{
-        serviceId: string;
-        quantity: number;
-        weightKg?: number;
-        unitPrice: number;
-        pricingUnit: 'PIECE' | 'KG';
-      }>;
-      notes?: string;
-    },
-  ) => {
+  const handleComplete = async (mode?: 'UPI' | 'CASH') => {
     setBusy(true);
     setError(null);
     try {
@@ -128,14 +108,9 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
         {
           method: 'PATCH',
           suppress401Log: true,
-          body: JSON.stringify({
-            ...(mode ? { mode } : {}),
-            ...(itemsPayload?.items ? { items: itemsPayload.items } : {}),
-            ...(itemsPayload?.notes ? { notes: itemsPayload.notes } : {}),
-          }),
+          body: JSON.stringify(mode ? { mode } : {}),
         },
       );
-      setItemModalOpen(false);
       setConfirmKind(null);
       await loadStop();
     } catch (err: any) {
@@ -168,7 +143,7 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
     );
   }
 
-  const { task, store, order, catalog } = data;
+  const { task, store, order } = data;
   const isDrop = task.type === 'DROP';
   const isCompleted = task.status === 'COMPLETED';
   const isEnRoute = task.status === 'EN_ROUTE';
@@ -366,21 +341,9 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
                 </div>
               ) : (
                 <div className="space-y-2 pt-1">
-                  {catalog.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setItemModalOpen(true)}
-                      className="w-full py-3 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition"
-                    >
-                      <ClipboardEdit className="w-3.5 h-3.5" />
-                      <span>Collect &amp; Add Items Now</span>
-                    </button>
-                  )}
-
                   {confirmKind === 'PICKUP_ONLY' ? (
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
-                      <p className="text-xs font-bold text-amber-950 text-center">
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                      <p className="text-xs font-bold text-emerald-950 text-center">
                         Confirm laundry bag collected from customer?
                       </p>
                       <div className="grid grid-cols-2 gap-2">
@@ -407,32 +370,21 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
                       type="button"
                       disabled={busy}
                       onClick={() => setConfirmKind('PICKUP_ONLY')}
-                      className="w-full py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold disabled:opacity-60 transition"
+                      className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-60 transition"
                     >
-                      Mark Laundry Collected (Count at Store)
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Mark Laundry Collected</span>
                     </button>
                   )}
+                  <p className="text-[11px] text-slate-400 text-center">
+                    Store desk will count garments &amp; send the estimated bill to the customer.
+                  </p>
                 </div>
               )}
             </>
           )}
         </div>
       </div>
-
-      <PickupOrderItemsModal
-        open={itemModalOpen}
-        orderNumber={order.orderNumber}
-        customerName={order.customer.name}
-        initialItems={order.items}
-        initialNotes={order.notes}
-        preloadedCatalog={catalog}
-        submitLabel="Mark Collected & Send Bill"
-        submitting={busy}
-        onClose={() => setItemModalOpen(false)}
-        onSubmit={async (payload) => {
-          await handleComplete(undefined, payload);
-        }}
-      />
     </div>
   );
 };

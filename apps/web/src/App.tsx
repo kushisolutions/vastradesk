@@ -289,6 +289,12 @@ function searchToStatusFilter(search: string): OrderStatusFilter | null {
   return raw && VALID_STATUS_FILTERS.includes(raw) ? raw : null;
 }
 
+function searchToPickupOrderId(search: string): string | null {
+  if (!search) return null;
+  const raw = new URLSearchParams(search).get('pickupOrderId')?.trim();
+  return raw || null;
+}
+
 function RouteFallback() {
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
@@ -353,6 +359,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const [ordersFilter, setOrdersFilter] = useState<OrderStatusFilter>(
     () => searchToStatusFilter(window.location.search) || 'ALL_ACTIVE',
   );
+  const [posPickupOrderId, setPosPickupOrderId] = useState<string | null>(() =>
+    searchToPickupOrderId(window.location.search),
+  );
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('profile');
 
@@ -380,6 +389,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
       setPathname(effectivePath);
       setActiveRoute(resolvedRoute);
+      setPosPickupOrderId(
+        effectivePath === '/' ? searchToPickupOrderId(queryString) : null,
+      );
 
       const parsedFilter = searchToStatusFilter(queryString);
       if (parsedFilter) {
@@ -440,6 +452,17 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
   const handleOpenRider = useCallback(() => {
     navigatePath('/rider');
+  }, [navigatePath]);
+
+  const handleOpenPickupInPos = useCallback(
+    (orderId: string) => {
+      navigatePath(`/?pickupOrderId=${encodeURIComponent(orderId)}`);
+    },
+    [navigatePath],
+  );
+
+  const handleClearPickupOrderId = useCallback(() => {
+    navigatePath('/');
   }, [navigatePath]);
 
   const handlePendingCountChange = useCallback((count: number) => {
@@ -562,6 +585,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       const resolvedRoute = pathToPortalRoute(nextPathname, allowOwnerRoutes);
       setPathname(nextPathname);
       setActiveRoute(resolvedRoute);
+      setPosPickupOrderId(
+        nextPathname === '/' ? searchToPickupOrderId(window.location.search) : null,
+      );
       const parsedFilter = searchToStatusFilter(window.location.search);
       if (parsedFilter) {
         setOrdersFilter(parsedFilter);
@@ -1165,6 +1191,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             <PickupDispatchPage
               storeCode={tenant.storeCode}
               onOpenRider={handleOpenRider}
+              onOpenPickupInPos={handleOpenPickupInPos}
               onPendingCountChange={handlePendingCountChange}
             />
           )}
@@ -1173,6 +1200,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             <PosPage
               tenant={tenant}
               isActive={activeRoute === 'pos'}
+              pickupOrderId={posPickupOrderId}
+              onClearPickupOrderId={handleClearPickupOrderId}
               onOrderCreatedRedirect={() => navigatePortalRoute('orders', 'ALL_ACTIVE')}
             />
           )}

@@ -20,10 +20,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
-import {
-  PickupOrderItemsModal,
-  type ExistingOrderLine,
-} from './PickupOrderItemsModal';
 
 interface PickupInquiry {
   id: string;
@@ -76,7 +72,7 @@ interface DeliveryTask {
     paidAmount?: string | number;
     paymentStatus: string;
     notes?: string | null;
-    items?: ExistingOrderLine[];
+    items?: Array<{ id?: string; quantity?: number }>;
     customer: {
       name: string;
       phone: string;
@@ -103,12 +99,14 @@ interface PickupDispatchPageProps {
   apiBaseUrl?: string;
   storeCode?: string;
   onOpenRider?: () => void;
+  onOpenPickupInPos?: (orderId: string) => void;
   onPendingCountChange?: (count: number) => void;
 }
 
 export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
   storeCode,
   onOpenRider,
+  onOpenPickupInPos,
   onPendingCountChange,
 }) => {
   const [tab, setTab] = useState<'INQUIRIES' | 'TASKS'>('INQUIRIES');
@@ -126,7 +124,6 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const [actionAlert, setActionAlert] = useState<RecentActionAlert | null>(null);
-  const [editingItemsTask, setEditingItemsTask] = useState<DeliveryTask | null>(null);
 
   const onPendingCountChangeRef = useRef(onPendingCountChange);
   onPendingCountChangeRef.current = onPendingCountChange;
@@ -255,45 +252,11 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
     }
   };
 
-  const handleSaveOrderItems = async (payload: {
-    items: Array<{
-      serviceId: string;
-      quantity: number;
-      weightKg?: number;
-      unitPrice: number;
-      pricingUnit: 'PIECE' | 'KG';
-    }>;
-    notes?: string;
-  }) => {
-    if (!editingItemsTask) return;
-    setBusyId(editingItemsTask.id);
-    setError(null);
-    try {
-      const updated = await apiFetch(
-        `/api/v1/dispatch/orders/${encodeURIComponent(editingItemsTask.order.id)}/items`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        },
-      );
-      const trackUrl = buildTrackUrl(updated?.publicToken || editingItemsTask.order.publicToken);
-      const total = Math.round(Number(updated?.totalAmount || 0));
-      const waText = `Hi ${editingItemsTask.order.customer.name}, your pickup order ${editingItemsTask.order.orderNumber} has been itemized. Estimated bill: ₹${total}.${
-        trackUrl ? ` View itemized bill & track status: ${trackUrl}` : ''
-      }`;
-      setActionAlert({
-        title: `Bill estimated (₹${total}) for ${editingItemsTask.order.orderNumber}`,
-        subtitle: `WhatsApp estimated bill alert sent to ${editingItemsTask.order.customer.name}.`,
-        waUrl: buildWaUrl(editingItemsTask.order.customer.phone, waText),
-        trackUrl,
-        waButtonLabel: 'Share Bill on WhatsApp',
-      });
-      setEditingItemsTask(null);
-      await loadData({ silent: true });
-    } catch (err: any) {
-      setError(err?.message || 'Could not update order items.');
-    } finally {
-      setBusyId(null);
+  const handleOpenInCounterPos = (orderId: string) => {
+    if (onOpenPickupInPos) {
+      onOpenPickupInPos(orderId);
+    } else {
+      window.location.href = `/?pickupOrderId=${encodeURIComponent(orderId)}`;
     }
   };
 
@@ -770,6 +733,21 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       </>
                     ) : (
                       <>
+                        {inq.status === 'APPROVED' &&
+                          inq.order &&
+                          pickupTask?.status === 'COMPLETED' &&
+                          (inq.order.items?.length || 0) === 0 &&
+                          inq.order.status !== 'DELIVERED' &&
+                          inq.order.status !== 'CANCELLED' && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInCounterPos(inq.order!.id)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
+                            >
+                              <ClipboardEdit className="w-3.5 h-3.5" />
+                              <span>Add Items &amp; Bill in POS</span>
+                            </button>
+                          )}
                         {inq.status === 'APPROVED' && (
                           <button
                             type="button"
@@ -963,7 +941,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       <button
                         type="button"
                         disabled={busyId === task.id}
-                        onClick={() => setEditingItemsTask(task)}
+                        onClick={() => handleOpenInCounterPos(task.order.id)}
                         className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition ${
                           hasEstimatedBill
                             ? 'bg-white border border-slate-200 hover:bg-slate-50 text-slate-700'
@@ -971,7 +949,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                         }`}
                       >
                         <ClipboardEdit className="w-3.5 h-3.5" />
-                        <span>{hasEstimatedBill ? 'Edit Items' : 'Add Items & Bill'}</span>
+                        <span>{hasEstimatedBill ? 'Edit Bill in POS' : 'Add Items & Bill in POS'}</span>
                       </button>
                     )}
 
@@ -1023,18 +1001,6 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
           )}
         </div>
       )}
-
-      <PickupOrderItemsModal
-        open={Boolean(editingItemsTask)}
-        orderNumber={editingItemsTask?.order.orderNumber || ''}
-        customerName={editingItemsTask?.order.customer.name || ''}
-        initialItems={editingItemsTask?.order.items}
-        initialNotes={editingItemsTask?.order.notes}
-        submitLabel="Save Items & Send Bill Alert"
-        submitting={Boolean(editingItemsTask && busyId === editingItemsTask.id)}
-        onClose={() => setEditingItemsTask(null)}
-        onSubmit={handleSaveOrderItems}
-      />
     </div>
   );
 };

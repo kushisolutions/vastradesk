@@ -65,7 +65,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
   const [isStaffLoggedIn, setIsStaffLoggedIn] = useState(false);
 
   useEffect(() => {
-    apiFetch('/api/v1/auth/me')
+    apiFetch('/api/v1/auth/me', { suppress401Log: true })
       .then((res) => setIsStaffLoggedIn(Boolean(res?.user)))
       .catch(() => setIsStaffLoggedIn(false));
   }, []);
@@ -73,9 +73,13 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
   useEffect(() => {
     if (!resolvedToken) return;
     setLoading(true);
-    apiFetch(`/api/v1/public/track/${resolvedToken}`)
+    setError(null);
+    apiFetch(`/api/v1/public/track/${encodeURIComponent(resolvedToken)}`, {
+      suppress401Log: true,
+      bypassCache: true,
+    })
       .then((res) => setData(res))
-      .catch((err: any) => setError(err?.message || 'Receipt not found.'))
+      .catch((err: any) => setError(err?.message || 'Order details not found.'))
       .finally(() => setLoading(false));
   }, [resolvedToken]);
 
@@ -83,7 +87,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center gap-3 p-4">
         <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
-        <p className="text-xs font-medium text-slate-500">Loading digital receipt...</p>
+        <p className="text-xs font-medium text-slate-500">Loading order details...</p>
       </div>
     );
   }
@@ -91,11 +95,29 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
   if (error || !data) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 text-center space-y-3">
-          <p className="text-base font-semibold text-slate-900 dark:text-white">
-            Receipt Not Available
-          </p>
-          <p className="text-xs text-slate-500">{error}</p>
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 text-center space-y-4">
+          <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+            <Truck className="w-5 h-5" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-base font-bold text-slate-900 dark:text-white">
+              Order Details Not Found
+            </p>
+            <p className="text-xs text-slate-500 leading-relaxed">{error}</p>
+          </div>
+          <a
+            href="/pickup"
+            onClick={(e) => {
+              if (onNavigate) {
+                e.preventDefault();
+                onNavigate('/pickup');
+              }
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold transition"
+          >
+            <Truck className="w-3.5 h-3.5" />
+            <span>Track Doorstep Pickup by Mobile</span>
+          </a>
         </div>
       </div>
     );
@@ -210,8 +232,12 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                   )}
                 </h1>
                 <p className="text-xs text-slate-500">
-                  {tr('Customer Digital Receipt', lang)}
-                  {tenant.gstEnabled && tenant.gstin ? ` · GSTIN: ${tenant.gstin}` : ''}
+                  {isAwaitingWeighing
+                    ? 'Doorstep Pickup Live Tracking'
+                    : tr('Customer Digital Receipt', lang)}
+                  {!isAwaitingWeighing && tenant.gstEnabled && tenant.gstin
+                    ? ` · GSTIN: ${tenant.gstin}`
+                    : ''}
                 </p>
               </div>
             </div>
@@ -228,18 +254,38 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                   {order.orderNumber}
                 </p>
               </div>
-              <p className="text-xs text-slate-500">
-                {tr('Expected Date of Delivery:', lang)}{' '}
-                <strong className="font-medium text-slate-700 dark:text-slate-300">
-                  {new Date(order.expectedDeliveryAt).toLocaleDateString('en-IN')}
-                </strong>
-              </p>
+              {isAwaitingWeighing ? (
+                <p className="text-xs text-slate-500">
+                  Pickup Slot:{' '}
+                  <strong className="font-medium text-slate-700 dark:text-slate-300">
+                    {pickupTask?.slotDate || pickupInquiry?.preferredDate
+                      ? new Date(
+                          pickupTask?.slotDate || pickupInquiry?.preferredDate,
+                        ).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
+                      : 'Scheduled'}
+                    {pickupTask?.slotWindow || pickupInquiry?.slotWindow
+                      ? ` · ${pickupTask?.slotWindow || pickupInquiry?.slotWindow}`
+                      : ''}
+                  </strong>
+                </p>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  {tr('Expected Date of Delivery:', lang)}{' '}
+                  <strong className="font-medium text-slate-700 dark:text-slate-300">
+                    {order.expectedDeliveryAt
+                      ? new Date(order.expectedDeliveryAt).toLocaleDateString('en-IN')
+                      : '—'}
+                  </strong>
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-            <OrderStepper status={order.status} rackLocation={order.rackLocation} />
-          </div>
+          {!isDoorstepOrder && (
+            <div className="p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+              <OrderStepper status={order.status} rackLocation={order.rackLocation} />
+            </div>
+          )}
 
           {isDoorstepOrder && (
             <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900 space-y-3">
@@ -439,45 +485,47 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
             </div>
           )}
 
-          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 space-y-2 text-sm tabular-nums">
-            {isExpressOrder && (
+          {!isAwaitingWeighing && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 space-y-2 text-sm tabular-nums">
+              {isExpressOrder && (
+                <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <span>{tr('Express Delivery', lang)} Fee</span>
+                  <span className="font-medium text-amber-600">+₹{expressFee}</span>
+                </div>
+              )}
+              {gstAmount > 0 && (
+                <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <span>GST</span>
+                  <span className="font-medium text-slate-900 dark:text-white">₹{gstAmount}</span>
+                </div>
+              )}
               <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                <span>{tr('Express Delivery', lang)} Fee</span>
-                <span className="font-medium text-amber-600">+₹{expressFee}</span>
+                <span>{tr('Total Bill', lang)}</span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  ₹{order.totalAmount}
+                </span>
               </div>
-            )}
-            {gstAmount > 0 && (
               <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                <span>GST</span>
-                <span className="font-medium text-slate-900 dark:text-white">₹{gstAmount}</span>
+                <span>
+                  {tr('Advance / Paid', lang)}
+                  {paymentModeLabel ? ` (${paymentModeLabel})` : ''}
+                </span>
+                <span className="font-semibold text-emerald-600">₹{order.paidAmount}</span>
               </div>
-            )}
-            <div className="flex justify-between text-slate-600 dark:text-slate-300">
-              <span>{tr('Total Bill', lang)}</span>
-              <span className="font-semibold text-slate-900 dark:text-white">
-                ₹{order.totalAmount}
-              </span>
+              <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                <span>{tr('Payment Mode', lang)}</span>
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {paymentModeLabel || (Number(order.paidAmount || 0) > 0 ? 'CASH / UPI' : tr('Unpaid (Pay on Pickup)', lang))}
+                </span>
+              </div>
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex justify-between text-base font-semibold">
+                <span className="text-slate-900 dark:text-white">{tr('Balance Due', lang)}</span>
+                <span className={dueAmount > 0 ? 'text-amber-600' : 'text-emerald-600'}>
+                  ₹{dueAmount}
+                </span>
+              </div>
             </div>
-            <div className="flex justify-between text-slate-600 dark:text-slate-300">
-              <span>
-                {tr('Advance / Paid', lang)}
-                {paymentModeLabel ? ` (${paymentModeLabel})` : ''}
-              </span>
-              <span className="font-semibold text-emerald-600">₹{order.paidAmount}</span>
-            </div>
-            <div className="flex justify-between text-slate-600 dark:text-slate-300">
-              <span>{tr('Payment Mode', lang)}</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {paymentModeLabel || (Number(order.paidAmount || 0) > 0 ? 'CASH / UPI' : tr('Unpaid (Pay on Pickup)', lang))}
-              </span>
-            </div>
-            <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex justify-between text-base font-semibold">
-              <span className="text-slate-900 dark:text-white">{tr('Balance Due', lang)}</span>
-              <span className={dueAmount > 0 ? 'text-amber-600' : 'text-emerald-600'}>
-                ₹{dueAmount}
-              </span>
-            </div>
-          </div>
+          )}
 
           {isAwaitingWeighing ? (
             <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center justify-center gap-2 text-center">

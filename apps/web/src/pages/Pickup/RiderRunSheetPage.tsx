@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
-  ClipboardEdit,
   LogOut,
   MapPin,
   Navigation,
@@ -10,10 +9,6 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
-import {
-  PickupOrderItemsModal,
-  type ExistingOrderLine,
-} from './PickupOrderItemsModal';
 import { StopProgressBar } from './StopProgressBar';
 
 interface RiderTask {
@@ -31,7 +26,7 @@ interface RiderTask {
     paidAmount?: string | number;
     paymentStatus: string;
     notes?: string | null;
-    items?: ExistingOrderLine[];
+    items?: Array<{ id?: string; quantity?: number }>;
     customer: {
       name: string;
       phone: string;
@@ -58,7 +53,6 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [itemizingTask, setItemizingTask] = useState<RiderTask | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     taskId: string;
     kind: 'PICKUP_ONLY' | 'DROP_UPI' | 'DROP_CASH';
@@ -123,39 +117,6 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
       await loadTasks({ silent: true });
     } catch (err: any) {
       setError(err?.message || 'Update failed.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handlePickupWithItems = async (payload: {
-    items: Array<{
-      serviceId: string;
-      quantity: number;
-      weightKg?: number;
-      unitPrice: number;
-      pricingUnit: 'PIECE' | 'KG';
-    }>;
-    notes?: string;
-  }) => {
-    if (!itemizingTask) return;
-    setBusyId(itemizingTask.id);
-    setError(null);
-    try {
-      await apiFetch(
-        `/api/v1/dispatch/tasks/${encodeURIComponent(itemizingTask.id)}/deliver`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({
-            items: payload.items,
-            notes: payload.notes,
-          }),
-        },
-      );
-      setItemizingTask(null);
-      await loadTasks({ silent: true });
-    } catch (err: any) {
-      setError(err?.message || 'Could not complete pickup with items.');
     } finally {
       setBusyId(null);
     }
@@ -402,20 +363,10 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2 pt-0.5">
-                      <button
-                        type="button"
-                        disabled={busyId === task.id}
-                        onClick={() => setItemizingTask(task)}
-                        className="w-full py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition"
-                      >
-                        <ClipboardEdit className="w-3.5 h-3.5" />
-                        <span>Collect &amp; Add Items Now</span>
-                      </button>
-
                       {confirmAction?.taskId === task.id &&
                       confirmAction.kind === 'PICKUP_ONLY' ? (
-                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
-                          <p className="text-xs font-bold text-amber-950 text-center">
+                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                          <p className="text-xs font-bold text-emerald-950 text-center">
                             Confirm laundry bag collected from customer?
                           </p>
                           <div className="grid grid-cols-2 gap-2">
@@ -444,11 +395,15 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
                           onClick={() =>
                             setConfirmAction({ taskId: task.id, kind: 'PICKUP_ONLY' })
                           }
-                          className="w-full py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold disabled:opacity-60 transition"
+                          className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-60 transition"
                         >
-                          Mark Laundry Collected (Count at Store)
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Mark Laundry Collected</span>
                         </button>
                       )}
+                      <p className="text-[11px] text-slate-400 text-center">
+                        Store desk will count garments &amp; send the estimated bill to the customer.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -457,18 +412,6 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
           </div>
         )}
       </div>
-
-      <PickupOrderItemsModal
-        open={Boolean(itemizingTask)}
-        orderNumber={itemizingTask?.order.orderNumber || ''}
-        customerName={itemizingTask?.order.customer.name || ''}
-        initialItems={itemizingTask?.order.items}
-        initialNotes={itemizingTask?.order.notes}
-        submitLabel="Mark Picked Up & Send Bill"
-        submitting={Boolean(itemizingTask && busyId === itemizingTask.id)}
-        onClose={() => setItemizingTask(null)}
-        onSubmit={handlePickupWithItems}
-      />
     </div>
   );
 };
