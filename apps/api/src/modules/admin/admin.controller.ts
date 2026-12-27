@@ -408,6 +408,9 @@ export class AdminController {
         tenantId: o.tenantId,
         storeName: t.name || 'Store',
         storeCode: t.storeCode || '',
+        address: t.address || '',
+        servicePincodes: Array.isArray(t.servicePincodes) ? t.servicePincodes : [],
+        pickupEnabled: Boolean(t.pickupEnabled),
         upiVpa: t.upiVpa || '',
         upiId: t.upiVpa || '',
         planTier: resolvedTier,
@@ -444,6 +447,10 @@ export class AdminController {
       mustChangePassword?: boolean;
       upiId?: string;
       upiVpa?: string;
+      address?: string;
+      pincode?: string;
+      servicePincodes?: string[] | string;
+      pickupEnabled?: boolean;
       planTier?: string;
       billingCycle?: 'MONTHLY' | 'ANNUAL';
       subscriptionStatus?: string;
@@ -531,6 +538,12 @@ export class AdminController {
       body.maxStaffCount !== undefined ? Number(body.maxStaffCount) : preset.maxStaffCount;
 
     const normalizedUpiVpa = (body.upiVpa ?? body.upiId ?? '').trim() || null;
+    const normalizedAddress = (body.address || '').trim() || null;
+    const parsedPincodes = this.normalizeServicePincodes(body.servicePincodes, body.pincode);
+    const resolvedPickupEnabled =
+      body.pickupEnabled !== undefined
+        ? Boolean(body.pickupEnabled)
+        : parsedPincodes.length > 0;
 
     const forceChange = body.mustChangePassword !== false;
     const plainActivationCode = forceChange ? generateEightCharCode() : null;
@@ -563,6 +576,9 @@ export class AdminController {
       storeCode,
       phone: ownerPhone,
       ...(normalizedUpiVpa ? { upiVpa: normalizedUpiVpa } : {}),
+      ...(normalizedAddress ? { address: normalizedAddress } : {}),
+      servicePincodes: parsedPincodes,
+      pickupEnabled: resolvedPickupEnabled,
       planTier,
       subscriptionStatus: body.subscriptionStatus || 'ACTIVE',
       billingCycle,
@@ -939,19 +955,70 @@ export class AdminController {
     };
   }
 
+  private normalizeServicePincodes(
+    raw?: string[] | string,
+    primaryPincode?: string,
+  ): string[] {
+    const tokens: string[] = [];
+    if (primaryPincode) {
+      tokens.push(...String(primaryPincode).split(/[\s,;]+/));
+    }
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        tokens.push(...String(item || '').split(/[\s,;]+/));
+      }
+    } else if (typeof raw === 'string') {
+      tokens.push(...raw.split(/[\s,;]+/));
+    }
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const token of tokens) {
+      const clean = token.replace(/\D/g, '');
+      if (clean.length === 6 && !seen.has(clean)) {
+        seen.add(clean);
+        result.push(clean);
+      }
+    }
+    return result;
+  }
+
   @Patch('tenants/:id')
   async updateTenant(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
     @Param('id') id: string,
-    @Body() body: { waQuotaMonthly?: number; name?: string; upiId?: string; upiVpa?: string },
+    @Body()
+    body: {
+      waQuotaMonthly?: number;
+      name?: string;
+      upiId?: string;
+      upiVpa?: string;
+      address?: string;
+      pincode?: string;
+      servicePincodes?: string[] | string;
+      pickupEnabled?: boolean;
+    },
   ) {
     this.requireSuperAdmin(req, authHeader);
     const nextUpi = body.upiVpa !== undefined ? body.upiVpa : body.upiId;
+    const hasPincodePatch =
+      body.servicePincodes !== undefined || body.pincode !== undefined;
     const data = {
       ...(body.waQuotaMonthly !== undefined ? { waQuotaMonthly: Number(body.waQuotaMonthly) } : {}),
       ...(body.name?.trim() ? { name: body.name.trim() } : {}),
       ...(nextUpi !== undefined ? { upiVpa: nextUpi.trim() || null } : {}),
+      ...(body.address !== undefined ? { address: body.address.trim() || null } : {}),
+      ...(hasPincodePatch
+        ? {
+            servicePincodes: this.normalizeServicePincodes(
+              body.servicePincodes,
+              body.pincode,
+            ),
+          }
+        : {}),
+      ...(body.pickupEnabled !== undefined
+        ? { pickupEnabled: Boolean(body.pickupEnabled) }
+        : {}),
     } as any;
 
     let updatedTenant: any;
@@ -1122,6 +1189,20 @@ export class AdminController {
     await this.prisma.$transaction(async (tx: any) => {
       if (tenantId) {
         await tx.webhookEvent?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.deliveryTask?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.pickupInquiry?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.orderItem
+          ?.deleteMany?.({
+            where: {
+              OR: [{ order: { tenantId } }, { service: { tenantId } }],
+            },
+          })
+          .catch(() => null);
+        await tx.order?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.service?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.customer?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.whatsAppLog?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+        await tx.subscriptionPayment?.deleteMany?.({ where: { tenantId } }).catch(() => null);
         await tx.tenant.delete({ where: { id: tenantId } });
       } else {
         await tx.user.delete({ where: { id: user.id } });

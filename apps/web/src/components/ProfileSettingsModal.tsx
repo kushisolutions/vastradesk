@@ -54,6 +54,11 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [phone, setPhone] = useState(user?.phone || '');
   const [storeName, setStoreName] = useState(tenant?.name || '');
   const [storeAddress, setStoreAddress] = useState(tenant?.address || '');
+  const [pickupEnabled, setPickupEnabled] = useState(Boolean(tenant?.pickupEnabled));
+  const [servicePincodesText, setServicePincodesText] = useState<string>(
+    Array.isArray(tenant?.servicePincodes) ? tenant.servicePincodes.join(', ') : '',
+  );
+  const [copiedPickupUrl, setCopiedPickupUrl] = useState(false);
   const [expressFee, setExpressFee] = useState(String(tenant?.expressFee ?? 40));
   const [gstEnabled, setGstEnabled] = useState(Boolean(tenant?.gstEnabled));
 
@@ -115,6 +120,11 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setPhone(user?.phone || '');
     setStoreName(tenant?.name || '');
     setStoreAddress(tenant?.address || '');
+    setPickupEnabled(Boolean(tenant?.pickupEnabled));
+    setServicePincodesText(
+      Array.isArray(tenant?.servicePincodes) ? tenant.servicePincodes.join(', ') : '',
+    );
+    setCopiedPickupUrl(false);
     setExpressFee(String(tenant?.expressFee ?? 40));
     setGstEnabled(Boolean(tenant?.gstEnabled));
     setUpiId(tenant?.upiId || tenant?.upiVpa || '');
@@ -196,12 +206,22 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
       let updatedTenant = profileRes?.tenant || tenant;
       if (isStoreOwner) {
+        const parsedPincodes: string[] = Array.from(
+          new Set(
+            servicePincodesText
+              .split(/[\s,;]+/)
+              .map((v: string) => v.replace(/\D/g, ''))
+              .filter((v: string) => v.length === 6),
+          ),
+        );
         const storeRes = await apiFetch('/api/v1/store/settings', {
           method: 'PATCH',
           body: JSON.stringify({
             name: storeName.trim(),
             upiId: upiId.trim(),
             address: storeAddress.trim(),
+            pickupEnabled,
+            servicePincodes: parsedPincodes,
             expressFee: Math.max(0, Number(expressFee) || 0),
             gstEnabled,
           }),
@@ -218,6 +238,11 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           name: storeName.trim() || tenant?.name,
           upiId: upiId.trim(),
           address: storeAddress.trim(),
+          pickupEnabled:
+            merged.pickupEnabled !== undefined ? Boolean(merged.pickupEnabled) : pickupEnabled,
+          servicePincodes: Array.isArray(merged.servicePincodes)
+            ? merged.servicePincodes
+            : parsedPincodes,
           expressFee: Math.max(0, Number(expressFee) || 0),
           gstEnabled,
           waQuotaMonthly:
@@ -484,6 +509,68 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       placeholder="Store address"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-900"
                     />
+                  </div>
+                  <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-[#F8FAFC] p-4 space-y-3">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <span className="text-xs font-bold text-slate-900 block">
+                          Enable Doorstep Pickup &amp; Drop
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Accept zero-fee doorstep pickup bookings by pincode &amp; store link
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={pickupEnabled}
+                        onChange={(e) => setPickupEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-[#4F46E5] rounded shrink-0"
+                      />
+                    </label>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Serviceable Pincodes (6-digit, comma-separated)
+                      </label>
+                      <input
+                        type="text"
+                        value={servicePincodesText}
+                        onChange={(e) => setServicePincodesText(e.target.value)}
+                        placeholder="e.g. 500090, 500072, 500049"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 tabular-nums"
+                      />
+                    </div>
+                    {tenant?.storeCode && (
+                      <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                        <span className="text-slate-600 truncate">
+                          Booking link:{' '}
+                          <strong className="text-slate-900">/p/{tenant.storeCode}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const link = `${window.location.origin}/p/${encodeURIComponent(
+                              tenant.storeCode,
+                            )}`;
+                            await navigator.clipboard.writeText(link).catch(() => {});
+                            setCopiedPickupUrl(true);
+                            setTimeout(() => setCopiedPickupUrl(false), 2000);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold shrink-0"
+                        >
+                          {copiedPickupUrl ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              Copy Link
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <label className="sm:col-span-2 flex items-center justify-between rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-3 cursor-pointer">
                     <span className="text-xs font-bold text-slate-800">

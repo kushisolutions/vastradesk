@@ -67,6 +67,26 @@ enum SubscriptionPaymentStatus {
   FAILED
 }
 
+enum PickupInquiryStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum DeliveryTaskType {
+  PICKUP
+  DROP
+}
+
+enum DeliveryTaskStatus {
+  PENDING
+  ASSIGNED
+  EN_ROUTE
+  COMPLETED
+  FAILED
+}
+
 model Tenant {
   id                     String             @id @default(uuid())
   storeCode              String             @unique
@@ -74,6 +94,8 @@ model Tenant {
   phone                  String
   upiVpa                 String?
   address                String?
+  servicePincodes        String[]           @default([])
+  pickupEnabled          Boolean            @default(false)
   gstEnabled             Boolean            @default(false)
   gstin                  String?
   gstRate                Decimal            @default(18) @db.Decimal(5, 2)
@@ -102,6 +124,8 @@ model Tenant {
   storeServiceRates    StoreServiceRate[]
   customers            Customer[]
   orders               Order[]
+  pickupInquiries      PickupInquiry[]
+  deliveryTasks        DeliveryTask[]
   whatsappLogs         WhatsAppLog[]
   subscriptionPayments SubscriptionPayment[]
   waTopupOrders        WaTopupOrder[]
@@ -310,6 +334,7 @@ model Customer {
   tenantId  String
   name      String
   phone     String
+  address   String?
   notes     String?
   createdAt DateTime @default(now())
 
@@ -338,21 +363,73 @@ model Order {
   paidAmount         Decimal       @default(0) @db.Decimal(10, 2)
   paymentStatus      PaymentStatus @default(UNPAID)
   paymentMode        String? // CASH, UPI
+  notes              String?
   garmentPhotos      Json? // Array of { url, note, uploadedAt }
   expectedDeliveryAt DateTime
   deliveredAt        DateTime?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
-  tenant       Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  customer     Customer         @relation(fields: [customerId], references: [id])
-  items        OrderItem[]
-  whatsappLogs WhatsAppLog[]
-  feedback     CustomerFeedback?
+  tenant        Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer      Customer         @relation(fields: [customerId], references: [id])
+  items         OrderItem[]
+  pickupInquiry PickupInquiry?
+  deliveryTasks DeliveryTask[]
+  whatsappLogs  WhatsAppLog[]
+  feedback      CustomerFeedback?
 
   @@unique([tenantId, orderNumber])
   @@index([tenantId, status])
   @@index([tenantId, customerId])
+}
+
+model PickupInquiry {
+  id              String              @id @default(uuid())
+  tenantId        String
+  customerName    String
+  customerPhone   String
+  addressLine     String
+  landmark        String?
+  pincode         String
+  preferredDate   DateTime
+  slotWindow      String
+  notes           String?
+  status          PickupInquiryStatus @default(PENDING)
+  rejectionReason String?
+  orderId         String?             @unique
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  order  Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status, preferredDate])
+  @@index([pincode])
+}
+
+model DeliveryTask {
+  id            String             @id @default(uuid())
+  tenantId      String
+  orderId       String
+  type          DeliveryTaskType
+  status        DeliveryTaskStatus @default(PENDING)
+  riderId       String?
+  addressLine   String
+  pincode       String
+  slotDate      DateTime
+  slotWindow    String
+  proofPhotoKey String?
+  collectedMode String?
+  collectedAt   DateTime?
+  notes         String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status, slotDate])
+  @@index([riderId, status])
 }
 
 model OrderItem {

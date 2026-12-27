@@ -43,10 +43,30 @@ const PublicCustomerOrderPage = lazy(() =>
 const SuperAdminPage = lazy(() =>
   import('./pages/SuperAdminPage').then((m) => ({ default: m.SuperAdminPage })),
 );
+const PublicPickupDirectoryPage = lazy(() =>
+  import('./pages/Pickup/PublicPickupDirectoryPage').then((m) => ({
+    default: m.PublicPickupDirectoryPage,
+  })),
+);
+const PublicStorePickupPage = lazy(() =>
+  import('./pages/Pickup/PublicStorePickupPage').then((m) => ({
+    default: m.PublicStorePickupPage,
+  })),
+);
+const PickupDispatchPage = lazy(() =>
+  import('./pages/Pickup/PickupDispatchPage').then((m) => ({
+    default: m.PickupDispatchPage,
+  })),
+);
+const RiderRunSheetPage = lazy(() =>
+  import('./pages/Pickup/RiderRunSheetPage').then((m) => ({
+    default: m.RiderRunSheetPage,
+  })),
+);
 import { ToastContainer } from './components/Toast';
 import { apiFetch } from './lib/apiClient';
 import { useTheme } from './lib/useTheme';
-import { AlertTriangle, CalendarClock, Loader2, LogOut, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, BellRing, CalendarClock, Loader2, LogOut, X } from 'lucide-react';
 
 export type PlanTier = 'TRIAL' | 'STARTER' | 'GROWTH' | 'PRO';
 export type SubscriptionStatus = 'TRIALING' | 'ACTIVE' | 'PAST_DUE' | 'EXPIRED' | 'SUSPENDED';
@@ -59,6 +79,8 @@ interface TenantSettings {
   upiId?: string;
   address?: string;
   phone?: string;
+  pickupEnabled?: boolean;
+  servicePincodes?: string[];
   expressFee?: number;
   dailyDeliverySlotLimit?: number;
   dailyExpressSlotLimit?: number;
@@ -238,6 +260,7 @@ function clearExpiryReminderSessionKeys() {
 function pathToPortalRoute(pathname: string, canAccessOwnerRoutes = true): PortalRoute {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
   if (clean === '/orders') return 'orders';
+  if (clean === '/dispatch') return 'dispatch';
   if (clean === '/pricing') return canAccessOwnerRoutes ? 'pricing' : 'pos';
   if (clean === '/reports') return canAccessOwnerRoutes ? 'reports' : 'pos';
   if (clean === '/feedback') return canAccessOwnerRoutes ? 'feedback' : 'pos';
@@ -246,6 +269,7 @@ function pathToPortalRoute(pathname: string, canAccessOwnerRoutes = true): Porta
 
 function portalRouteToPath(route: PortalRoute): string {
   if (route === 'orders') return '/orders';
+  if (route === 'dispatch') return '/dispatch';
   if (route === 'pricing') return '/pricing';
   if (route === 'reports') return '/reports';
   if (route === 'feedback') return '/feedback';
@@ -258,6 +282,14 @@ function searchToStatusFilter(search: string): OrderStatusFilter | null {
     | OrderStatusFilter
     | undefined;
   return raw && VALID_STATUS_FILTERS.includes(raw) ? raw : null;
+}
+
+function RouteFallback() {
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+      <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
+    </div>
+  );
 }
 
 function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
@@ -273,11 +305,27 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   const [subscriptionExpiredNotice, setSubscriptionExpiredNotice] = useState(false);
   const wasOwnerLockedRef = useRef(false);
 
+  const [pendingPickups, setPendingPickups] = useState<
+    Array<{ id: string; customerName: string; pincode: string; slotWindow: string }>
+  >([]);
+  const [pendingPickupCount, setPendingPickupCount] = useState(0);
+  const [dismissedPickupSignature, setDismissedPickupSignature] = useState<string | null>(null);
+
+  const isPickupOrRiderPath =
+    pathname === '/pickup' ||
+    pathname.startsWith('/p/') ||
+    pathname === '/dispatch' ||
+    pathname === '/rider';
   const analyticsTrackedPath =
     String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN' && !currentUser?.tenantId
       ? '/super-admin'
       : pathname;
-  useVisitorAnalytics(analyticsTrackedPath, currentUser?.role || 'GUEST', gpsFix);
+  useVisitorAnalytics(
+    analyticsTrackedPath,
+    currentUser?.role || 'GUEST',
+    gpsFix,
+    Boolean(currentUser || hasSessionHint || isPickupOrRiderPath),
+  );
 
   const effectiveUser = currentUser || (hasSessionHint ? { name: 'Store User', role: 'OWNER' } : null);
   const isStoreOwner = isOwnerOrAdminRole(effectiveUser?.role);
@@ -377,6 +425,74 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     }
   }, [currentUser, isStoreOwner, subscriptionLocked, navigatePath]);
 
+  const isSuperAdminStandalone =
+    String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN' && !currentUser?.tenantId;
+
+  const handleOpenRider = useCallback(() => {
+    navigatePath('/rider');
+  }, [navigatePath]);
+
+  const handlePendingCountChange = useCallback((count: number) => {
+    setPendingPickupCount((prev) => (prev === count ? prev : count));
+    if (count === 0) {
+      setPendingPickups((prev) => (prev.length === 0 ? prev : []));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser || isSuperAdminStandalone || subscriptionLocked) {
+      setPendingPickups((prev) => (prev.length === 0 ? prev : []));
+      setPendingPickupCount((prev) => (prev === 0 ? prev : 0));
+      return;
+    }
+
+    if (activeRoute === 'dispatch') {
+      return;
+    }
+
+    let active = true;
+    let lastPolledAt = 0;
+    const pollPendingPickups = async (force = false) => {
+      if (!force && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (!force && now - lastPolledAt < 20_000) return;
+      lastPolledAt = now;
+      try {
+        const data = await apiFetch('/api/v1/dispatch/inquiries?status=PENDING', {
+          suppress401Log: true,
+          bypassCache: true,
+        });
+        if (!active) return;
+        const list = Array.isArray(data) ? data : [];
+        setPendingPickups(list);
+        setPendingPickupCount(list.length);
+      } catch {
+        // Ignore transient polling errors
+      }
+    };
+
+    void pollPendingPickups(true);
+    const interval = window.setInterval(() => void pollPendingPickups(false), 60_000);
+    const onFocus = () => void pollPendingPickups(false);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [currentUser, isSuperAdminStandalone, subscriptionLocked, activeRoute]);
+
+  const pickupAlertSignature = useMemo(
+    () => pendingPickups.map((p) => p.id).join(','),
+    [pendingPickups],
+  );
+  const showPickupAlertBanner =
+    !isMandatorySubscriptionLock &&
+    activeRoute !== 'dispatch' &&
+    pendingPickupCount > 0 &&
+    dismissedPickupSignature !== pickupAlertSignature;
+
   const ownerExpiryReminder = useMemo(
     () =>
       currentUser && isStoreOwner && !subscriptionLocked
@@ -457,8 +573,23 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     }
   }, [effectiveUser, activeRoute]);
 
+  const authHydratedRef = useRef(false);
+  const navigatePathRef = useRef(navigatePath);
+  navigatePathRef.current = navigatePath;
+
+  const isPublicBypassRoute =
+    pathname === '/order' ||
+    pathname.startsWith('/order/') ||
+    pathname.startsWith('/track/') ||
+    pathname === '/pickup' ||
+    pathname.startsWith('/p/') ||
+    (pathname.startsWith('/feedback/') && pathname.length > '/feedback/'.length);
+
   useEffect(() => {
-    if (pathname === '/order' || pathname.startsWith('/order/') || pathname.startsWith('/track/')) {
+    if (isPublicBypassRoute) {
+      return;
+    }
+    if (authHydratedRef.current) {
       return;
     }
 
@@ -467,6 +598,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     void apiFetch('/api/v1/auth/me', { suppress401Log: true, bypassCache: true })
       .then(async (meRes) => {
         if (!active) return;
+        authHydratedRef.current = true;
         if (!meRes?.user) {
           writeSessionHint(false);
           setHasSessionHint(false);
@@ -479,7 +611,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
           setHasSessionHint(false);
           setCurrentUser(null);
           if (window.location.pathname !== '/login') {
-            navigatePath('/login', false);
+            navigatePathRef.current('/login', false);
           }
           return;
         }
@@ -494,7 +626,6 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
         const settingsRes = await apiFetch('/api/v1/store/settings', {
           suppress401Log: true,
-          bypassCache: true,
         }).catch(() => null);
         if (!active) return;
 
@@ -538,10 +669,11 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         }
 
         if (window.location.pathname === '/login') {
-          navigatePath('/', allowOwnerRoutes);
+          navigatePathRef.current('/', allowOwnerRoutes);
         }
         setTimeout(() => {
           void import('./pages/OrdersPage');
+          void import('./pages/Pickup/PickupDispatchPage');
           if (allowOwnerRoutes) {
             void import('./pages/ServicesPricingPage');
             void import('./pages/ReportsPage');
@@ -550,6 +682,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       })
       .catch(() => {
         if (!active) return;
+        authHydratedRef.current = true;
         writeSessionHint(false);
         setHasSessionHint(false);
         setCurrentUser(null);
@@ -558,11 +691,12 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     return () => {
       active = false;
     };
-  }, [navigatePath, pathname]);
+  }, [isPublicBypassRoute]);
 
   const handleProfileMenuAction = async (action: ProfileMenuAction) => {
     if (action === 'logout') {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+      authHydratedRef.current = false;
       writeSessionHint(false);
       setHasSessionHint(false);
       clearExpiryReminderSessionKeys();
@@ -582,6 +716,30 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     setSettingsModalOpen(true);
   };
 
+  if (pathname === '/pickup') {
+    return (
+      <>
+        <ToastContainer />
+        <Suspense fallback={<RouteFallback />}>
+          <PublicPickupDirectoryPage
+            onSelectStore={(storeCode) => navigatePath(`/p/${encodeURIComponent(storeCode)}`)}
+            onNavigate={navigatePath}
+          />
+        </Suspense>
+      </>
+    );
+  }
+  if (pathname.startsWith('/p/') && pathname.length > '/p/'.length) {
+    const storeCodeParam = pathname.slice('/p/'.length).split('/')[0];
+    return (
+      <>
+        <ToastContainer />
+        <Suspense fallback={<RouteFallback />}>
+          <PublicStorePickupPage storeCode={storeCodeParam} onNavigate={navigatePath} />
+        </Suspense>
+      </>
+    );
+  }
   if (pathname === '/order' || pathname.startsWith('/order/')) {
     const storeCodeParam = pathname.startsWith('/order/')
       ? pathname.slice('/order/'.length).split('/')[0]
@@ -589,13 +747,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     return (
       <>
         <ToastContainer />
-        <Suspense
-          fallback={
-            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-            </div>
-          }
-        >
+        <Suspense fallback={<RouteFallback />}>
           <PublicCustomerOrderPage initialStoreCode={storeCodeParam} onNavigate={navigatePath} />
         </Suspense>
       </>
@@ -605,13 +757,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     return (
       <>
         <ToastContainer />
-        <Suspense
-          fallback={
-            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-            </div>
-          }
-        >
+        <Suspense fallback={<RouteFallback />}>
           <PublicTrackPage onNavigate={navigatePath} />
         </Suspense>
       </>
@@ -621,13 +767,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     return (
       <>
         <ToastContainer />
-        <Suspense
-          fallback={
-            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-            </div>
-          }
-        >
+        <Suspense fallback={<RouteFallback />}>
           <PublicFeedbackPage onNavigate={navigatePath} />
         </Suspense>
       </>
@@ -692,13 +832,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     return (
       <>
         <ToastContainer />
-        <Suspense
-          fallback={
-            <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-            </div>
-          }
-        >
+        <Suspense fallback={<RouteFallback />}>
           <SuperAdminPage
             user={currentUser}
             dark={dark}
@@ -717,6 +851,17 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             }}
             onLogout={() => handleProfileMenuAction('logout')}
           />
+        </Suspense>
+      </>
+    );
+  }
+
+  if (pathname === '/rider') {
+    return (
+      <>
+        <ToastContainer />
+        <Suspense fallback={<RouteFallback />}>
+          <RiderRunSheetPage />
         </Suspense>
       </>
     );
@@ -809,7 +954,56 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         userName={currentUser?.name || effectiveUser.name}
         isStoreOwner={isStoreOwner}
         canAccessFeedback={isProFeedbackActive}
+        pendingPickupCount={pendingPickupCount}
       />
+
+      {showPickupAlertBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="w-full bg-amber-50 border-b border-amber-200/90 px-3 sm:px-6 py-2.5"
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <BellRing className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-amber-950 truncate">
+                  {pendingPickupCount === 1
+                    ? '1 new doorstep pickup request awaiting approval'
+                    : `${pendingPickupCount} new doorstep pickup requests awaiting approval`}
+                </p>
+                {pendingPickups[0] && (
+                  <p className="text-[11px] text-amber-800 truncate">
+                    Latest: {pendingPickups[0].customerName} ({pendingPickups[0].pincode}) ·{' '}
+                    {pendingPickups[0].slotWindow}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigatePortalRoute('dispatch')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-semibold transition"
+              >
+                <span>Review &amp; Approve</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss pickup alert"
+                onClick={() => setDismissedPickupSignature(pickupAlertSignature)}
+                className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-100 transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {!isMandatorySubscriptionLock && expiryPopupVisible && ownerExpiryReminder && (
         <div
@@ -920,13 +1114,15 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       )}
 
       <main className={`pb-20 lg:pb-0 ${isMandatorySubscriptionLock ? 'pointer-events-none select-none' : ''}`}>
-        <Suspense
-          fallback={
-            <div className="min-h-[40vh] flex items-center justify-center">
-              <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-            </div>
-          }
-        >
+        <Suspense fallback={<RouteFallback />}>
+          {activeRoute === 'dispatch' && (
+            <PickupDispatchPage
+              storeCode={tenant.storeCode}
+              onOpenRider={handleOpenRider}
+              onPendingCountChange={handlePendingCountChange}
+            />
+          )}
+
           {activeRoute === 'pos' && (
             <PosPage
               tenant={tenant}

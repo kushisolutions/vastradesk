@@ -13,6 +13,7 @@ import {
   Pencil,
   Power,
   Trash2,
+  MapPin,
 } from 'lucide-react';
 import {
   type AdminViewTab,
@@ -203,6 +204,7 @@ export const StoresTable: React.FC<StoresTableProps> = ({
                 <tr className="border-b border-slate-100 dark:border-slate-800 bg-[#F8FAFC]/80 dark:bg-slate-800/40 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <th className="py-3 px-5">Store &amp; Code</th>
                   <th className="py-3 px-4">Owner &amp; Contact</th>
+                  <th className="py-3 px-4">Address &amp; Pincode</th>
                   <th className="py-3 px-4">Plan &amp; Renewal</th>
                   <th className="py-3 px-4">WhatsApp Quota</th>
                   <th className="py-3 px-4">Orders</th>
@@ -244,6 +246,49 @@ export const StoresTable: React.FC<StoresTableProps> = ({
                           {owner.phone}
                           {owner.username ? ` · @${owner.username}` : ''}
                         </p>
+                      </td>
+
+                      <td className="py-3.5 px-4 max-w-[230px]">
+                        <p
+                          title={owner.address || 'No store address set'}
+                          className="text-slate-800 dark:text-slate-200 font-medium truncate flex items-center gap-1"
+                        >
+                          <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="truncate">
+                            {owner.address || <span className="text-slate-400">No address</span>}
+                          </span>
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {Array.isArray(owner.servicePincodes) &&
+                          owner.servicePincodes.length > 0 ? (
+                            <>
+                              {owner.servicePincodes.slice(0, 3).map((pin: string) => (
+                                <span
+                                  key={pin}
+                                  className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-[#4338CA] dark:text-indigo-300 text-[10px] font-bold"
+                                >
+                                  {pin}
+                                </span>
+                              ))}
+                              {owner.servicePincodes.length > 3 && (
+                                <span className="text-[10px] font-semibold text-slate-500">
+                                  +{owner.servicePincodes.length - 3}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">No pincode</span>
+                          )}
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              owner.pickupEnabled
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            }`}
+                          >
+                            {owner.pickupEnabled ? 'Pickup On' : 'Pickup Off'}
+                          </span>
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -437,6 +482,21 @@ export const StoresTable: React.FC<StoresTableProps> = ({
                       <p className="text-xs text-slate-500">
                         {owner.name} · {owner.phone}
                       </p>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-600">
+                        <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span className="truncate max-w-[200px]">
+                          {owner.address || 'No address'}
+                        </span>
+                        {Array.isArray(owner.servicePincodes) &&
+                          owner.servicePincodes.slice(0, 2).map((pin: string) => (
+                            <span
+                              key={pin}
+                              className="px-1.5 py-0.5 rounded bg-indigo-50 text-[#4338CA] text-[10px] font-bold"
+                            >
+                              {pin}
+                            </span>
+                          ))}
+                      </div>
                     </div>
                     <span
                       className={`text-[11px] font-bold ${

@@ -14,6 +14,10 @@ interface RegisterStoreDrawerProps {
   onClose: () => void;
   onSubmit: (payload: {
     storeName: string;
+    address: string;
+    pincode: string;
+    servicePincodes: string;
+    pickupEnabled: boolean;
     ownerName: string;
     ownerUsername: string;
     ownerPhone: string;
@@ -34,6 +38,10 @@ export const RegisterStoreDrawer: React.FC<RegisterStoreDrawerProps> = ({
   onSubmit,
 }) => {
   const [storeName, setStoreName] = useState('');
+  const [address, setAddress] = useState('');
+  const [pincode, setPincode] = useState('');
+  const [servicePincodes, setServicePincodes] = useState('');
+  const [pickupEnabled, setPickupEnabled] = useState(true);
   const [ownerName, setOwnerName] = useState('');
   const [ownerUsername, setOwnerUsername] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
@@ -50,6 +58,10 @@ export const RegisterStoreDrawer: React.FC<RegisterStoreDrawerProps> = ({
     e.preventDefault();
     const ok = await onSubmit({
       storeName,
+      address,
+      pincode,
+      servicePincodes,
+      pickupEnabled,
       ownerName,
       ownerUsername,
       ownerPhone,
@@ -62,6 +74,10 @@ export const RegisterStoreDrawer: React.FC<RegisterStoreDrawerProps> = ({
     });
     if (ok) {
       setStoreName('');
+      setAddress('');
+      setPincode('');
+      setServicePincodes('');
+      setPickupEnabled(true);
       setOwnerName('');
       setOwnerUsername('');
       setOwnerPhone('');
@@ -139,6 +155,63 @@ export const RegisterStoreDrawer: React.FC<RegisterStoreDrawerProps> = ({
                   value={upiId}
                   onChange={(e) => setUpiId(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800"
+                />
+              </label>
+              <label className="space-y-1 sm:col-span-2">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  Store Address
+                </span>
+                <input
+                  type="text"
+                  required
+                  placeholder="Shop No., Street, Landmark, Area, City"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  Store Pincode (6-digit)
+                </span>
+                <input
+                  type="text"
+                  required
+                  inputMode="numeric"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  placeholder="e.g. 500090"
+                  value={pincode}
+                  onChange={(e) => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 tabular-nums"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  Extra Pickup Pincodes (optional)
+                </span>
+                <input
+                  type="text"
+                  placeholder="e.g. 500072, 500049"
+                  value={servicePincodes}
+                  onChange={(e) => setServicePincodes(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 tabular-nums"
+                />
+              </label>
+              <label className="sm:col-span-2 flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 px-3.5 py-2.5 cursor-pointer">
+                <div>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                    Enable Doorstep Pickup &amp; Drop
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Show this store in public pincode search (/pickup) &amp; booking link
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={pickupEnabled}
+                  onChange={(e) => setPickupEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[#4F46E5] rounded shrink-0"
                 />
               </label>
             </div>

@@ -21,6 +21,7 @@ import { OrdersController } from './modules/orders/orders.controller';
 import { OrdersService } from './modules/orders/orders.service';
 import { CustomerHistoryService } from './modules/orders/customer-history.service';
 import { PublicController } from './modules/public/public.controller';
+import { PickupModule } from './modules/pickup/pickup.module';
 import { WhatsAppWorker } from './modules/notifications/whatsapp.worker';
 import { WhatsappController } from './modules/notifications/whatsapp.controller';
 import { WhatsAppConsumer } from './modules/notifications/whatsapp.consumer';
@@ -79,6 +80,7 @@ export class ActivationScopeGuard implements CanActivate {
     BillingModule,
     FeedbackModule,
     MessagingModule,
+    PickupModule,
   ],
   controllers: [
     AuthController,

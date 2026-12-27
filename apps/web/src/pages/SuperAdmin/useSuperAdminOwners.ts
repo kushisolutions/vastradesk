@@ -193,9 +193,12 @@ export function useSuperAdminOwners() {
       if (directoryFilter === 'SUSPENDED' && o.isActive) return false;
 
       if (!q) return true;
+      const pinText = Array.isArray(o.servicePincodes) ? o.servicePincodes.join(' ') : '';
       return (
         String(o.storeName || '').toLowerCase().includes(q) ||
         String(o.storeCode || '').toLowerCase().includes(q) ||
+        String(o.address || '').toLowerCase().includes(q) ||
+        pinText.toLowerCase().includes(q) ||
         String(o.name || '').toLowerCase().includes(q) ||
         String(o.phone || '').toLowerCase().includes(q) ||
         String(o.username || '').toLowerCase().includes(q)
@@ -215,6 +218,10 @@ export function useSuperAdminOwners() {
 
   const createTenant = async (payload: {
     storeName: string;
+    address: string;
+    pincode: string;
+    servicePincodes: string;
+    pickupEnabled: boolean;
     ownerName: string;
     ownerUsername: string;
     ownerPhone: string;
@@ -243,6 +250,10 @@ export function useSuperAdminOwners() {
         method: 'POST',
         body: JSON.stringify({
           storeName: payload.storeName,
+          address: payload.address.trim() || undefined,
+          pincode: payload.pincode.replace(/\D/g, '').slice(0, 6) || undefined,
+          servicePincodes: payload.servicePincodes.trim() || undefined,
+          pickupEnabled: payload.pickupEnabled,
           ownerName: payload.ownerName,
           ownerUsername: cleanedUsername,
           ownerPhone: payload.ownerPhone,
@@ -323,7 +334,15 @@ export function useSuperAdminOwners() {
 
   const saveOwnerEdit = async (
     ownerId: string,
-    payload: { name: string; phone: string; username: string },
+    payload: {
+      name: string;
+      phone: string;
+      username: string;
+      tenantId?: string | null;
+      address?: string;
+      servicePincodes?: string;
+      pickupEnabled?: boolean;
+    },
   ) => {
     setSavingOwnerEdit(true);
     try {
@@ -335,7 +354,26 @@ export function useSuperAdminOwners() {
           username: payload.username.trim().toLowerCase() || null,
         }),
       });
-      toast.success('Store Owner Updated', `${payload.name} (${payload.phone}) saved.`);
+      if (
+        payload.tenantId &&
+        (payload.address !== undefined ||
+          payload.servicePincodes !== undefined ||
+          payload.pickupEnabled !== undefined)
+      ) {
+        await apiFetch(`/api/v1/admin/tenants/${payload.tenantId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(payload.address !== undefined ? { address: payload.address.trim() } : {}),
+            ...(payload.servicePincodes !== undefined
+              ? { servicePincodes: payload.servicePincodes }
+              : {}),
+            ...(payload.pickupEnabled !== undefined
+              ? { pickupEnabled: payload.pickupEnabled }
+              : {}),
+          }),
+        });
+      }
+      toast.success('Store & Owner Updated', `${payload.name} (${payload.phone}) saved.`);
       await loadOwners();
       return true;
     } catch (err: any) {

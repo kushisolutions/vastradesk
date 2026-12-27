@@ -19,7 +19,15 @@ interface StoreInspectorDrawerProps {
   onClose: () => void;
   onSaveEdit: (
     ownerId: string,
-    payload: { name: string; phone: string; username: string },
+    payload: {
+      name: string;
+      phone: string;
+      username: string;
+      tenantId?: string | null;
+      address?: string;
+      servicePincodes?: string;
+      pickupEnabled?: boolean;
+    },
   ) => Promise<boolean>;
   onOpenQuota: (owner: any) => void;
   onNewCode: (owner: any) => void;
@@ -44,6 +52,9 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editUsername, setEditUsername] = useState('');
+  const [editAddress, setEditAddress] = useState('');
+  const [editServicePincodes, setEditServicePincodes] = useState('');
+  const [editPickupEnabled, setEditPickupEnabled] = useState(false);
 
   useEffect(() => {
     if (!owner) return;
@@ -51,6 +62,11 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
     setEditName(owner.name || '');
     setEditPhone(owner.phone || '');
     setEditUsername(owner.username || '');
+    setEditAddress(owner.address || '');
+    setEditServicePincodes(
+      Array.isArray(owner.servicePincodes) ? owner.servicePincodes.join(', ') : '',
+    );
+    setEditPickupEnabled(Boolean(owner.pickupEnabled));
   }, [owner, startInEditMode]);
 
   if (!owner) return null;
@@ -62,6 +78,10 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
       name: editName,
       phone: editPhone,
       username: editUsername,
+      tenantId: owner.tenantId,
+      address: editAddress,
+      servicePincodes: editServicePincodes,
+      pickupEnabled: editPickupEnabled,
     });
     if (ok) setEditing(false);
   };
@@ -124,11 +144,39 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
               <span className="text-slate-500">Orders</span>
               <span className="font-bold">{owner.ordersCount ?? 0}</span>
             </div>
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 space-y-1.5">
+              <div className="flex items-start justify-between gap-3">
+                <span className="text-slate-500 shrink-0">Address</span>
+                <span className="font-semibold text-right text-slate-800 dark:text-slate-200">
+                  {owner.address || '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Pickup Pincodes</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {Array.isArray(owner.servicePincodes) && owner.servicePincodes.length > 0
+                    ? owner.servicePincodes.join(', ')
+                    : '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Doorstep Pickup</span>
+                <span
+                  className={`px-2 py-0.5 rounded-md font-bold ${
+                    owner.pickupEnabled
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {owner.pickupEnabled ? 'Enabled' : 'Disabled'}
+                </span>
+              </div>
+            </div>
           </div>
 
           {editing ? (
             <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
-              <p className="font-extrabold text-[#4338CA]">Edit Owner Details</p>
+              <p className="font-extrabold text-[#4338CA]">Edit Store &amp; Owner Details</p>
               <input
                 type="text"
                 value={editName}
@@ -151,6 +199,29 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
                 placeholder="Mobile"
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
               />
+              <input
+                type="text"
+                value={editAddress}
+                onChange={(e) => setEditAddress(e.target.value)}
+                placeholder="Store Address"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+              />
+              <input
+                type="text"
+                value={editServicePincodes}
+                onChange={(e) => setEditServicePincodes(e.target.value)}
+                placeholder="Service Pincodes (e.g. 500090, 500072)"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900 tabular-nums"
+              />
+              <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2 cursor-pointer">
+                <span className="font-semibold text-slate-700">Enable Doorstep Pickup</span>
+                <input
+                  type="checkbox"
+                  checked={editPickupEnabled}
+                  onChange={(e) => setEditPickupEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[#4F46E5] rounded"
+                />
+              </label>
               <div className="flex gap-2">
                 <button
                   type="button"

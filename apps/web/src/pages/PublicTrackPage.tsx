@@ -2,10 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Clock,
   ExternalLink,
   MapPin,
+  MessageCircle,
   Loader2,
   Printer,
+  Truck,
   Zap,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
@@ -98,8 +101,15 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
     );
   }
 
-  const { order, customer, tenant, items } = data;
+  const { order, customer, tenant, items, pickupInquiry, deliveryTasks } = data;
   const safeItems = Array.isArray(items) ? items : [];
+  const safeTasks: any[] = Array.isArray(deliveryTasks) ? deliveryTasks : [];
+  const pickupTask = safeTasks.find((t) => t.type === 'PICKUP') || null;
+  const dropTask = safeTasks.find((t) => t.type === 'DROP') || null;
+  const isDoorstepOrder = Boolean(
+    pickupInquiry || safeTasks.length > 0 || String(order.orderNumber || '').startsWith('PK-'),
+  );
+  const isAwaitingWeighing = isDoorstepOrder && safeItems.length === 0 && Number(order.totalAmount || 0) === 0;
   const itemsSubtotal = safeItems.reduce((sum: number, item: any) => {
     const qty = Number(item.quantity || 1);
     const unit = Number(item.unitPrice || 0);
@@ -231,11 +241,80 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
             <OrderStepper status={order.status} rackLocation={order.rackLocation} />
           </div>
 
+          {isDoorstepOrder && (
+            <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-indigo-950 dark:text-indigo-200">
+                  <Truck className="w-4 h-4 text-indigo-600" />
+                  <span>Doorstep Pickup &amp; Drop Status</span>
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-indigo-200/80 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                  {dropTask?.status === 'COMPLETED'
+                    ? 'Delivered'
+                    : dropTask
+                      ? 'Drop Scheduled'
+                      : order.status === 'READY'
+                        ? 'Ready for Drop / Pickup'
+                        : pickupTask?.status === 'COMPLETED'
+                          ? 'Bag Picked Up'
+                          : 'Pickup Confirmed'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="rounded-xl bg-white dark:bg-slate-900/80 border border-indigo-100 dark:border-slate-800 p-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    1. Doorstep Pickup
+                  </p>
+                  <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                    {pickupTask?.status === 'COMPLETED'
+                      ? 'Bag collected by rider'
+                      : `Scheduled · ${pickupTask?.slotWindow || pickupInquiry?.slotWindow || 'Confirmed'}`}
+                  </p>
+                  {(pickupTask?.addressLine || pickupInquiry?.addressLine) && (
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {pickupTask?.addressLine || pickupInquiry?.addressLine} (
+                      {pickupTask?.pincode || pickupInquiry?.pincode})
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-white dark:bg-slate-900/80 border border-indigo-100 dark:border-slate-800 p-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    2. Ready &amp; Delivery
+                  </p>
+                  <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                    {dropTask?.status === 'COMPLETED'
+                      ? `Delivered${dropTask.collectedMode ? ` (${dropTask.collectedMode})` : ''}`
+                      : dropTask
+                        ? `Drop scheduled · ${dropTask.slotWindow}`
+                        : order.status === 'READY'
+                          ? 'Clothes ready — drop / pickup next'
+                          : 'In progress at store'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {order.status === 'READY'
+                      ? 'You can pay via UPI below or on delivery.'
+                      : 'We will notify you on WhatsApp when ready.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-3">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               {tr('Garments for', lang)} {customer.name}
             </p>
 
+            {safeItems.length === 0 && isDoorstepOrder ? (
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <span>
+                  Your itemized garment count and final bill will appear here once our rider collects your bag and the store inspects &amp; weighs your clothes.
+                </span>
+              </div>
+            ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {safeItems.map((item: any) => {
                 const garmentName = (
@@ -280,6 +359,7 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
                 );
               })}
             </div>
+            )}
           </div>
 
           {photos.length > 0 && (
@@ -359,7 +439,12 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
             </div>
           </div>
 
-          {dueAmount > 0 && order.status !== 'CANCELLED' ? (
+          {isAwaitingWeighing ? (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center justify-center gap-2 text-center">
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>Bill pending inspection &amp; weighing · Pay via UPI or Cash once ready</span>
+            </div>
+          ) : dueAmount > 0 && order.status !== 'CANCELLED' ? (
             <UpiQrCode
               upiId={tenant.upiId}
               payeeName={tenant.name}
@@ -373,12 +458,27 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
             </div>
           )}
 
-          {tenant.address && (
+          {(tenant.address || tenant.phone) && (
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-              <span className="inline-flex items-center gap-1">
-                <MapPin className="w-3.5 h-3.5" />
-                {tenant.address}
-              </span>
+              {tenant.address && (
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5" />
+                  {tenant.address}
+                </span>
+              )}
+              {tenant.phone && (
+                <a
+                  href={`https://wa.me/91${String(tenant.phone).replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(
+                    `Hi ${tenant.name}, I have a question about my order ${order.orderNumber}.`,
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold hover:bg-emerald-100 transition print:hidden"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp Store</span>
+                </a>
+              )}
             </div>
           )}
         </div>

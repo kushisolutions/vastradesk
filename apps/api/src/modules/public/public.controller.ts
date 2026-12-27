@@ -643,6 +643,31 @@ export class PublicController {
       include: {
         customer: true,
         tenant: true,
+        pickupInquiry: {
+          select: {
+            id: true,
+            preferredDate: true,
+            slotWindow: true,
+            addressLine: true,
+            landmark: true,
+            pincode: true,
+            status: true,
+          },
+        },
+        deliveryTasks: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            type: true,
+            status: true,
+            addressLine: true,
+            pincode: true,
+            slotDate: true,
+            slotWindow: true,
+            collectedMode: true,
+            collectedAt: true,
+          },
+        },
         items: {
           include: {
             service: true,
@@ -727,6 +752,10 @@ export class PublicController {
         gstEnabled: Boolean((order.tenant as any).gstEnabled),
         gstin: (order.tenant as any).gstin || '',
       },
+      pickupInquiry: (order as any).pickupInquiry || null,
+      deliveryTasks: Array.isArray((order as any).deliveryTasks)
+        ? (order as any).deliveryTasks
+        : [],
       items: order.items.map((item) => {
         const cleanName = item.service.itemName.replace(/^\[ARCHIVED\]\s*/, '');
         const gm = garmentMetaMap.get(cleanName.toLowerCase());
@@ -874,60 +903,65 @@ export class PublicController {
       userRole: true,
     };
 
-    const existing = await siteVisit.findUnique({
-      where: { visitKey },
-      select: visitSelect,
-    });
+    let existing: any = null;
+    try {
+      existing = await siteVisit.findUnique({
+        where: { visitKey },
+        select: visitSelect,
+      });
 
-    if (existing) {
-      await applyMergeUpdate(existing);
-    } else {
-      let locationLabel: string | null = null;
-      if (gpsLat !== null && gpsLng !== null && ipAddress !== 'Unknown' && !isPrivateOrLocalIp(ipAddress)) {
-        const geo = await resolveIpGeoLocation(ipAddress, req?.headers).catch(() => ({ locationLabel: null }));
-        locationLabel = geo.locationLabel;
-      }
-      try {
-        await siteVisit.create({
-          data: {
-            visitKey,
-            visitorId,
-            sessionId,
-            path,
-            referrer,
-            ipAddress,
-            locationLabel,
-            locationUrl: gpsMapsUrl,
-            latitude: gpsLat,
-            longitude: gpsLng,
-            userAgent: uaHeader ? uaHeader.slice(0, 500) : null,
-            deviceType: parsedUa.deviceType,
-            deviceModel: parsedUa.deviceModel,
-            osName: parsedUa.osName,
-            browserName: parsedUa.browserName,
-            screenWidth,
-            screenHeight,
-            durationSeconds,
-            maxScrollDepth,
-            fullScrolled,
-            userRole,
-            startedAt: now,
-            lastSeenAt: now,
-          },
-        });
-      } catch (err: any) {
-        if (err?.code === 'P2002') {
-          const raced = await siteVisit.findUnique({
-            where: { visitKey },
-            select: visitSelect,
+      if (existing) {
+        await applyMergeUpdate(existing);
+      } else {
+        let locationLabel: string | null = null;
+        if (gpsLat !== null && gpsLng !== null && ipAddress !== 'Unknown' && !isPrivateOrLocalIp(ipAddress)) {
+          const geo = await resolveIpGeoLocation(ipAddress, req?.headers).catch(() => ({ locationLabel: null }));
+          locationLabel = geo.locationLabel;
+        }
+        try {
+          await siteVisit.create({
+            data: {
+              visitKey,
+              visitorId,
+              sessionId,
+              path,
+              referrer,
+              ipAddress,
+              locationLabel,
+              locationUrl: gpsMapsUrl,
+              latitude: gpsLat,
+              longitude: gpsLng,
+              userAgent: uaHeader ? uaHeader.slice(0, 500) : null,
+              deviceType: parsedUa.deviceType,
+              deviceModel: parsedUa.deviceModel,
+              osName: parsedUa.osName,
+              browserName: parsedUa.browserName,
+              screenWidth,
+              screenHeight,
+              durationSeconds,
+              maxScrollDepth,
+              fullScrolled,
+              userRole,
+              startedAt: now,
+              lastSeenAt: now,
+            },
           });
-          if (raced) {
-            await applyMergeUpdate(raced);
+        } catch (err: any) {
+          if (err?.code === 'P2002') {
+            const raced = await siteVisit.findUnique({
+              where: { visitKey },
+              select: visitSelect,
+            });
+            if (raced) {
+              await applyMergeUpdate(raced);
+            }
+          } else {
+            throw err;
           }
-        } else {
-          throw err;
         }
       }
+    } catch {
+      return { ok: false };
     }
 
     return { ok: true };

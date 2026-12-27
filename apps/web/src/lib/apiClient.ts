@@ -18,6 +18,8 @@ const CACHEABLE_READ_PREFIXES = [
   '/api/v1/store/settings',
   '/api/v1/store/profile',
   '/api/v1/public/stores',
+  '/api/v1/public/pickup/stores',
+  '/api/v1/public/pickup/store/',
 ];
 
 function isCacheableReadPath(path: string): boolean {
@@ -52,7 +54,9 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
       return cached.data;
     }
   }
-  if (method === 'GET' && !fetchOptions.signal && !bypassCache) {
+  // Always deduplicate simultaneous identical GET requests (e.g., React StrictMode double-mounts),
+  // even when bypassCache is true (bypassCache only skips the completed response cache).
+  if (method === 'GET' && !fetchOptions.signal) {
     const existing = inFlightGetRequests.get(url);
     if (existing) {
       return existing;
@@ -114,9 +118,7 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
         inFlightGetRequests.delete(url);
       }
     });
-    if (!bypassCache) {
-      inFlightGetRequests.set(url, promise);
-    }
+    inFlightGetRequests.set(url, promise);
     return promise;
   }
 

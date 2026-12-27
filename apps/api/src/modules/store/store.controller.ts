@@ -100,6 +100,8 @@ export class StoreController {
       upiVpa: tenant.upiVpa || tenant.upiId || '',
       phone: tenant.phone || '',
       address: tenant.address || '',
+      pickupEnabled: Boolean(tenant.pickupEnabled),
+      servicePincodes: Array.isArray(tenant.servicePincodes) ? tenant.servicePincodes : [],
       gstEnabled: Boolean(tenant.gstEnabled),
       gstin: tenant.gstin || '',
       gstRate: Number(tenant.gstRate ?? 18),
@@ -148,6 +150,24 @@ export class StoreController {
     });
   }
 
+  private normalizeServicePincodes(raw?: string[] | string): string[] {
+    const tokens = Array.isArray(raw)
+      ? raw.flatMap((v) => String(v || '').split(/[\s,;]+/))
+      : typeof raw === 'string'
+        ? raw.split(/[\s,;]+/)
+        : [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const token of tokens) {
+      const clean = token.replace(/\D/g, '');
+      if (clean.length === 6 && !seen.has(clean)) {
+        seen.add(clean);
+        result.push(clean);
+      }
+    }
+    return result;
+  }
+
   @Patch('profile')
   async updateStoreProfile(
     @Req() req: any,
@@ -159,6 +179,8 @@ export class StoreController {
       upiVpa?: string;
       phone?: string;
       address?: string;
+      pickupEnabled?: boolean;
+      servicePincodes?: string[] | string;
       gstEnabled?: boolean;
       gstin?: string;
       gstRate?: number;
@@ -181,6 +203,10 @@ export class StoreController {
     if (rawUpi !== undefined) patch.upiVpa = rawUpi.trim() || null;
     if (body.phone?.trim()) patch.phone = body.phone.trim();
     if (body.address !== undefined) patch.address = body.address.trim() || null;
+    if (body.pickupEnabled !== undefined) patch.pickupEnabled = Boolean(body.pickupEnabled);
+    if (body.servicePincodes !== undefined) {
+      patch.servicePincodes = this.normalizeServicePincodes(body.servicePincodes);
+    }
     if (body.gstEnabled !== undefined) patch.gstEnabled = Boolean(body.gstEnabled);
     if (body.gstin !== undefined) patch.gstin = body.gstin.trim().toUpperCase() || null;
     if (body.gstRate !== undefined && !Number.isNaN(Number(body.gstRate))) {
@@ -214,6 +240,7 @@ export class StoreController {
       data: patch,
     });
     runtimeCache.invalidateTenant(tenantId!);
+    runtimeCache.invalidatePrefix('public:stores');
     return this.serializeStoreProfile(updated);
   }
 
@@ -236,6 +263,8 @@ export class StoreController {
       upiVpa?: string;
       phone?: string;
       address?: string;
+      pickupEnabled?: boolean;
+      servicePincodes?: string[] | string;
       gstEnabled?: boolean;
       gstin?: string;
       gstRate?: number;

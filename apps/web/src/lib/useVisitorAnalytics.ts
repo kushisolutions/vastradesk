@@ -167,6 +167,7 @@ export function useVisitorAnalytics(
     let initialSent = false;
     let scrollRafId = 0;
     let mounted = true;
+    const mountedAt = Date.now();
 
     const getElapsedSeconds = (): number => {
       const activeExtra = visibleSince !== null ? Date.now() - visibleSince : 0;
@@ -294,21 +295,19 @@ export function useVisitorAnalytics(
       if (mounted && !initialSent) {
         sendTelemetry(false, true);
       }
-    }, 550);
+    }, 1000);
 
-    void ipPromise.then((ip) => {
-      if (!mounted) return;
-      if (!initialSent || (ip && ip !== lastSentIp)) {
-        window.clearTimeout(initialTimer);
-        sendTelemetry(false, true);
-      }
+    void ipPromise.then(() => {
+      if (!mounted || initialSent) return;
+      window.clearTimeout(initialTimer);
+      sendTelemetry(false, true);
     });
 
     const heartbeatTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         sendTelemetry(false, false);
       }
-    }, 15000);
+    }, 45000);
 
     window.addEventListener('scroll', onScroll, { passive: true, capture: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -326,7 +325,10 @@ export function useVisitorAnalytics(
         accumulatedMs += Date.now() - visibleSince;
         visibleSince = null;
       }
-      sendTelemetry(true, true);
+      // Skip unmount beacon for React StrictMode dev double-mount (< 900ms lifetime)
+      if (initialSent && Date.now() - mountedAt >= 900) {
+        sendTelemetry(true, false);
+      }
     };
   }, [trackedPath, gpsFix?.latitude, gpsFix?.longitude, isGuestSession]);
 }

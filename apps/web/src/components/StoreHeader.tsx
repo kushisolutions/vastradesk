@@ -15,11 +15,12 @@ import {
   CreditCard,
   LogOut,
   Star,
+  Truck,
 } from 'lucide-react';
 import { LanguageSwitch, useLanguage } from '../lib/useLanguage';
 import { tr } from '../lib/i18n';
 
-export type PortalRoute = 'pos' | 'orders' | 'pricing' | 'reports' | 'feedback';
+export type PortalRoute = 'pos' | 'orders' | 'dispatch' | 'pricing' | 'reports' | 'feedback';
 
 export type ProfileMenuAction = 'profile' | 'upi' | 'password' | 'staff' | 'billing' | 'logout';
 
@@ -37,6 +38,7 @@ interface StoreHeaderProps {
   userAvatarUrl?: string;
   isStoreOwner?: boolean;
   canAccessFeedback?: boolean;
+  pendingPickupCount?: number;
 }
 
 const NAV_TABS: Array<{
@@ -48,6 +50,7 @@ const NAV_TABS: Array<{
 }> = [
   { id: 'pos', label: 'Counter Billing', icon: ReceiptText },
   { id: 'orders', label: 'Orders & Racks', icon: ClipboardList },
+  { id: 'dispatch', label: 'Pickup & Drop', icon: Truck },
   { id: 'pricing', label: 'Services & Pricing', icon: Tag, ownerOnly: true },
   { id: 'reports', label: 'Reports & Insights', icon: BarChart3, ownerOnly: true },
   {
@@ -72,6 +75,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
   userAvatarUrl,
   isStoreOwner = true,
   canAccessFeedback = false,
+  pendingPickupCount = 0,
 }) => {
   const { lang, setLang } = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -199,6 +203,11 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span>{tr(tab.label, lang)}</span>
+                  {tab.id === 'dispatch' && pendingPickupCount > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold leading-none tabular-nums">
+                      {pendingPickupCount > 99 ? '99+' : pendingPickupCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -331,13 +340,15 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
       <nav
         aria-label="Mobile Store Navigation"
         className={`lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-6px_24px_rgba(15,23,42,0.07)] grid ${
-          visibleTabs.length >= 5
-            ? 'grid-cols-5'
-            : visibleTabs.length === 4
-              ? 'grid-cols-4'
-              : visibleTabs.length === 3
-                ? 'grid-cols-3'
-                : 'grid-cols-2'
+          visibleTabs.length >= 6
+            ? 'grid-cols-6'
+            : visibleTabs.length === 5
+              ? 'grid-cols-5'
+              : visibleTabs.length === 4
+                ? 'grid-cols-4'
+                : visibleTabs.length === 3
+                  ? 'grid-cols-3'
+                  : 'grid-cols-2'
         } gap-1 px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom,0px))] pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))]`}
       >
         {visibleTabs.map((tab) => {
@@ -352,30 +363,39 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
                 ? lang === 'te'
                   ? 'ఆర్డర్లు'
                   : 'Orders'
-                : tab.id === 'pricing'
+                : tab.id === 'dispatch'
                   ? lang === 'te'
-                    ? 'ధరలు'
-                    : 'Pricing'
-                  : tab.id === 'feedback'
+                    ? 'పికప్'
+                    : 'Pickup'
+                  : tab.id === 'pricing'
                     ? lang === 'te'
-                      ? 'ఫీడ్‌బ్యాక్'
-                      : 'Feedback'
-                    : lang === 'te'
-                      ? 'నివేదికలు'
-                      : 'Reports';
+                      ? 'ధరలు'
+                      : 'Pricing'
+                    : tab.id === 'feedback'
+                      ? lang === 'te'
+                        ? 'ఫీడ్‌బ్యాక్'
+                        : 'Feedback'
+                      : lang === 'te'
+                        ? 'నివేదికలు'
+                        : 'Reports';
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => onNavigate(tab.id)}
               aria-current={active ? 'page' : undefined}
-              className={`min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition ${
+              className={`relative min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition ${
                 active
                   ? 'bg-[#EEF2FF] text-[#4338CA]'
                   : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
               }`}
             >
               <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#4F46E5]' : ''}`} />
+              {tab.id === 'dispatch' && pendingPickupCount > 0 && (
+                <span className="absolute top-1 right-2 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-extrabold flex items-center justify-center leading-none tabular-nums">
+                  {pendingPickupCount > 9 ? '9+' : pendingPickupCount}
+                </span>
+              )}
               <span className="text-[10px] font-bold leading-tight truncate max-w-full">
                 {shortLabel}
               </span>

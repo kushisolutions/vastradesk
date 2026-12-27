@@ -4,6 +4,7 @@ import { EDITORIAL_STYLES } from './styles';
 import { HEADER_NAV, type PublicSitePageProps, type SectionId } from './types';
 import { PublicHeader } from './Header';
 import { HeroSection, CapabilitiesRevealSection } from './HeroAndCapabilities';
+import { PickupDropSection } from './PickupDropSection';
 import { PricingSection, ContactAndAboutSection } from './WorkflowPricingContact';
 import {
   PrivacyPolicySection,
@@ -14,21 +15,22 @@ import {
 
 export const PublicSitePage: React.FC<PublicSitePageProps> = ({ pathname, onNavigate }) => {
   const cleanPath = useMemo(() => (pathname || '/').replace(/\/+$/, '') || '/', [pathname]);
-  const isLegalPage = (['/privacy-policy', '/terms', '/refund-policy'] as string[]).includes(cleanPath);
+  const isLegalPage = ['/privacy-policy', '/terms', '/refund-policy'].includes(cleanPath);
   const [activeSection, setActiveSection] = useState<SectionId>('home');
-  const [selectedPlanForForm, setSelectedPlanForForm] = useState<string>('Growth (₹1,499/mo)');
+  const [selectedPlanForForm, setSelectedPlanForForm] = useState('Growth (₹1,499/mo)');
 
   useEffect(() => {
     if (isLegalPage) return;
     const handleScroll = () => {
-      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 48;
-      if (atBottom) { setActiveSection('contact'); return; }
-      const scrollMarker = window.scrollY + 140;
-      let current: SectionId = 'home';
-      for (const item of HEADER_NAV) {
-        const el = document.getElementById(item.id);
-        if (el && el.offsetTop <= scrollMarker) current = item.id;
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 48) {
+        setActiveSection('contact');
+        return;
       }
+      const scrollMarker = window.scrollY + 140;
+      const current = HEADER_NAV.reduce<SectionId>(
+        (acc, item) => ((document.getElementById(item.id)?.offsetTop ?? Infinity) <= scrollMarker ? item.id : acc),
+        'home',
+      );
       setActiveSection(current);
     };
     handleScroll();
@@ -84,6 +86,10 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({ pathname, onNavi
           <div>
             <HeroSection onScrollTo={scrollToSection} />
             <CapabilitiesRevealSection />
+            <PickupDropSection
+              onOpenPickup={(e) => goRoute(e, '/pickup')}
+              onRequestDemo={(e) => scrollToSection(e, 'contact')}
+            />
             <PricingSection onSelectPlan={handleChoosePlan} />
             <ContactAndAboutSection preselectedPlan={selectedPlanForForm} />
           </div>
