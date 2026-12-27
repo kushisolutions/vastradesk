@@ -1135,15 +1135,6 @@ export class OrdersController {
         : (existing as any).rackLocation || null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const nextOrder = await tx.order.update({
-        where: { id: existing.id },
-        data: {
-          status: 'READY',
-          rackLocation,
-        } as any,
-        select: ORDER_LIST_SELECT,
-      });
-
       if (isDoorstepPickupOrder) {
         const activeDrop = existing.deliveryTasks.find(
           (t) => t.type === 'DROP' && t.status !== 'FAILED',
@@ -1171,7 +1162,15 @@ export class OrdersController {
         }
       }
 
-      return nextOrder;
+      // Query AFTER creating the DROP task so deliveryTasks includes the new DROP stop immediately
+      return tx.order.update({
+        where: { id: existing.id },
+        data: {
+          status: 'READY',
+          rackLocation,
+        } as any,
+        select: ORDER_LIST_SELECT,
+      });
     });
 
     const result = attachTotalWeightKg(updated);
@@ -1180,7 +1179,7 @@ export class OrdersController {
       runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
     }
     const waEvent: OrderWaEvent = isDoorstepPickupOrder
-      ? 'PICKUP_READY_FOR_DROP'
+      ? 'DROP_READY'
       : 'ORDER_READY';
     this.dispatchOrderWhatsApp(tenantId, updated.id, waEvent, { tenant, order: result }).catch(
       () => {},
@@ -1199,6 +1198,7 @@ export class OrdersController {
       paymentMode?: string;
       amountPaidNow?: number;
       deliverNow?: boolean;
+      overrideCounterHandover?: boolean;
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
@@ -1231,9 +1231,31 @@ export class OrdersController {
     const isDoorstepOrder =
       existing.deliveryTasks.length > 0 ||
       String(existing.orderNumber || '').toUpperCase().startsWith('PK-');
+    const pickupTask = existing.deliveryTasks.find((t) => t.type === 'PICKUP');
     const openDropTask = existing.deliveryTasks.find(
       (t) => t.type === 'DROP' && t.status !== 'COMPLETED' && t.status !== 'FAILED',
     );
+
+    if (
+      isDoorstepOrder &&
+      pickupTask &&
+      pickupTask.status !== 'COMPLETED'
+    ) {
+      throw new BadRequestException(
+        'Delivery partner has not collected this laundry bag yet.',
+      );
+    }
+
+    if (
+      isDoorstepOrder &&
+      openDropTask &&
+      body.deliverNow !== false &&
+      !body.overrideCounterHandover
+    ) {
+      throw new BadRequestException(
+        'This doorstep order is in the Delivery Partner Drop Queue. The delivery partner should mark it delivered upon payment at the customer doorstep.',
+      );
+    }
 
     const total = Number(existing.totalAmount || 0);
     const alreadyPaid = Number(existing.paidAmount || 0);
@@ -1284,7 +1306,7 @@ export class OrdersController {
     }
     if (shouldDeliver) {
       const deliveredEvent: OrderWaEvent = isDoorstepOrder
-        ? 'PICKUP_COMPLETED'
+        ? 'DROP_COMPLETED'
         : 'ORDER_DELIVERED';
       this.dispatchOrderWhatsApp(tenantId, updated.id, deliveredEvent, {
         tenant,
@@ -1358,16 +1380,47 @@ export class OrdersController {
 
     const order = await this.prisma.order.findFirst({
       where: { id, tenantId },
-      select: { id: true, status: true, orderNumber: true },
+      select: {
+        id: true,
+        status: true,
+        orderNumber: true,
+        totalAmount: true,
+        deliveryTasks: { select: { type: true, status: true } },
+      },
     });
     if (!order) throw new NotFoundException('Order not found.');
 
-    const event: OrderWaEvent =
-      order.status === 'DELIVERED'
-        ? 'ORDER_DELIVERED'
-        : order.status === 'READY'
-          ? 'ORDER_READY'
-          : 'ORDER_CREATED';
+    const isDoorstep =
+      order.deliveryTasks.length > 0 ||
+      String(order.orderNumber || '').toUpperCase().startsWith('PK-');
+    const pickupTask = order.deliveryTasks.find((t) => t.type === 'PICKUP');
+    const dropTask = order.deliveryTasks.find((t) => t.type === 'DROP');
+
+    let event: OrderWaEvent;
+    if (isDoorstep) {
+      if (order.status === 'DELIVERED') {
+        event = 'DROP_COMPLETED';
+      } else if (dropTask?.status === 'EN_ROUTE') {
+        event = 'DROP_PARTNER_EN_ROUTE';
+      } else if (order.status === 'READY') {
+        event = 'DROP_READY';
+      } else if (Number(order.totalAmount || 0) > 0) {
+        event = 'PICKUP_BILL_GENERATED';
+      } else if (pickupTask?.status === 'COMPLETED') {
+        event = 'PICKUP_COLLECTED';
+      } else if (pickupTask?.status === 'EN_ROUTE') {
+        event = 'PICKUP_PARTNER_EN_ROUTE';
+      } else {
+        event = 'PICKUP_REQUEST_ACCEPTED';
+      }
+    } else {
+      event =
+        order.status === 'DELIVERED'
+          ? 'ORDER_DELIVERED'
+          : order.status === 'READY'
+            ? 'ORDER_READY'
+            : 'ORDER_CREATED';
+    }
 
     await this.dispatchOrderWhatsApp(tenantId, order.id, event, { allowDuplicate: true });
 

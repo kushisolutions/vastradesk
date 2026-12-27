@@ -1,14 +1,18 @@
 export type OrderWaEvent =
+  // Walk-in / Counter Orders
   | 'ORDER_CREATED'
   | 'ORDER_READY'
   | 'ORDER_DELIVERED'
   | 'PAYMENT_SUCCESSFUL'
+  // Doorstep Pickup Phase (Customer -> Store)
   | 'PICKUP_REQUEST_ACCEPTED'
-  | 'PICKUP_RIDER_IN_PROGRESS'
-  | 'PICKUP_CONFIRMED'
-  | 'PICKUP_BILL_ESTIMATED'
-  | 'PICKUP_READY_FOR_DROP'
-  | 'PICKUP_COMPLETED';
+  | 'PICKUP_PARTNER_EN_ROUTE'
+  | 'PICKUP_COLLECTED'
+  | 'PICKUP_BILL_GENERATED'
+  // Doorstep Drop Phase (Store -> Customer)
+  | 'DROP_READY'
+  | 'DROP_PARTNER_EN_ROUTE'
+  | 'DROP_COMPLETED';
 
 export const ALL_ORDER_WA_EVENTS: readonly OrderWaEvent[] = [
   'ORDER_CREATED',
@@ -16,11 +20,12 @@ export const ALL_ORDER_WA_EVENTS: readonly OrderWaEvent[] = [
   'ORDER_DELIVERED',
   'PAYMENT_SUCCESSFUL',
   'PICKUP_REQUEST_ACCEPTED',
-  'PICKUP_RIDER_IN_PROGRESS',
-  'PICKUP_CONFIRMED',
-  'PICKUP_BILL_ESTIMATED',
-  'PICKUP_READY_FOR_DROP',
-  'PICKUP_COMPLETED',
+  'PICKUP_PARTNER_EN_ROUTE',
+  'PICKUP_COLLECTED',
+  'PICKUP_BILL_GENERATED',
+  'DROP_READY',
+  'DROP_PARTNER_EN_ROUTE',
+  'DROP_COMPLETED',
 ];
 
 export interface OrderNotificationContext {
@@ -62,7 +67,6 @@ export interface OrderNotificationContext {
   deliveredDateStr: string;
   rackLocation: string;
   pickupSlotDisplay: string;
-  riderStageText: string;
 }
 
 export interface WhatsAppTemplateHelpers {
@@ -76,6 +80,7 @@ export interface WhatsAppTemplateHelpers {
 export interface WhatsAppAlertTemplateConfig {
   recipient: 'CUSTOMER' | 'OWNER';
   envTemplateKey: string;
+  fallbackEnvTemplateKey?: string;
   envParamsKey: string;
   defaultTemplateName: string;
   defaultParamCount: number;
@@ -246,7 +251,7 @@ export const WHATSAPP_ALERT_TEMPLATES: Record<
       ].join('\n'),
   },
 
-  // ── Doorstep Pickup & Drop Lifecycle ───────────────────────────────────────
+  // ── Doorstep Pickup Phase (Customer -> Store) ──────────────────────────────
   PICKUP_REQUEST_ACCEPTED: {
     recipient: 'CUSTOMER',
     envTemplateKey: 'META_WA_TEMPLATE_PICKUP_ACCEPTED',
@@ -264,17 +269,18 @@ export const WHATSAPP_ALERT_TEMPLATES: Record<
       [
         `Hello *${ctx.customerName}*,`,
         ``,
-        `Your doorstep pickup request (*${ctx.orderNumber}*) at *${ctx.businessName}* has been approved!`,
+        `Your doorstep pickup request (*${ctx.orderNumber}*) with *${ctx.businessName}* has been approved!`,
         `• *Pickup Slot:* ${ctx.pickupSlotDisplay}`,
         ``,
-        `Our delivery partner will arrive during your chosen slot. Track live order status anytime:`,
+        `Our delivery partner will arrive during your chosen slot. Track live status anytime:`,
         ctx.trackUrl,
       ].join('\n'),
   },
 
-  PICKUP_RIDER_IN_PROGRESS: {
+  PICKUP_PARTNER_EN_ROUTE: {
     recipient: 'CUSTOMER',
-    envTemplateKey: 'META_WA_TEMPLATE_PICKUP_RIDER_INPROGRESS',
+    envTemplateKey: 'META_WA_TEMPLATE_PICKUP_EN_ROUTE',
+    fallbackEnvTemplateKey: 'META_WA_TEMPLATE_PICKUP_RIDER_INPROGRESS',
     envParamsKey: 'META_WA_PARAMS_PICKUP_RIDER_INPROGRESS',
     defaultTemplateName: 'pickup_order_rider_inprogress',
     defaultParamCount: 4,
@@ -283,22 +289,23 @@ export const WHATSAPP_ALERT_TEMPLATES: Record<
       ctx.customerName,
       ctx.orderNumber,
       ctx.businessName,
-      ctx.riderStageText,
+      'on the way to pick up your laundry',
     ],
     composeText: (ctx) =>
       [
         `Hello *${ctx.customerName}*,`,
         ``,
-        `Our delivery partner from *${ctx.businessName}* is ${ctx.riderStageText} for order *${ctx.orderNumber}*.`,
+        `Our delivery partner from *${ctx.businessName}* is on the way to pick up your laundry for order *${ctx.orderNumber}*.`,
         ``,
         `Track live status:`,
         ctx.trackUrl,
       ].join('\n'),
   },
 
-  PICKUP_CONFIRMED: {
+  PICKUP_COLLECTED: {
     recipient: 'CUSTOMER',
-    envTemplateKey: 'META_WA_TEMPLATE_PICKUP_CONFIRMED',
+    envTemplateKey: 'META_WA_TEMPLATE_PICKUP_COLLECTED',
+    fallbackEnvTemplateKey: 'META_WA_TEMPLATE_PICKUP_CONFIRMED',
     envParamsKey: 'META_WA_PARAMS_PICKUP_CONFIRMED',
     defaultTemplateName: 'pickup_order_confirmed',
     defaultParamCount: 3,
@@ -319,7 +326,7 @@ export const WHATSAPP_ALERT_TEMPLATES: Record<
       ].join('\n'),
   },
 
-  PICKUP_BILL_ESTIMATED: {
+  PICKUP_BILL_GENERATED: {
     recipient: 'CUSTOMER',
     envTemplateKey: 'META_WA_TEMPLATE_PICKUP_BILL',
     envParamsKey: 'META_WA_PARAMS_PICKUP_BILL',
@@ -348,9 +355,11 @@ export const WHATSAPP_ALERT_TEMPLATES: Record<
       ].join('\n'),
   },
 
-  PICKUP_READY_FOR_DROP: {
+  // ── Doorstep Drop Phase (Store -> Customer) ────────────────────────────────
+  DROP_READY: {
     recipient: 'CUSTOMER',
-    envTemplateKey: 'META_WA_TEMPLATE_PICKUP_READY_FOR_DROP',
+    envTemplateKey: 'META_WA_TEMPLATE_DROP_READY',
+    fallbackEnvTemplateKey: 'META_WA_TEMPLATE_PICKUP_READY_FOR_DROP',
     envParamsKey: 'META_WA_PARAMS_PICKUP_READY_FOR_DROP',
     defaultTemplateName: 'pickup_order_ready_for_drop',
     defaultParamCount: 5,
@@ -366,18 +375,49 @@ export const WHATSAPP_ALERT_TEMPLATES: Record<
       [
         `Good news, *${ctx.customerName}*! ✨`,
         ``,
-        `Your order *${ctx.orderNumber}* at *${ctx.businessName}* is ready for doorstep delivery.`,
+        `Your order *${ctx.orderNumber}* at *${ctx.businessName}* is cleaned, pressed, and ready for doorstep delivery.`,
         `• *Items:* ${getItemsDisplay(ctx)}`,
-        `• *Balance Due:* *${ctx.balanceFormatted}* (UPI / Cash on delivery)`,
+        `• *Balance Due:* *${ctx.balanceFormatted}* (UPI or Cash on delivery)`,
         ``,
-        `Tap *View Bill* below to track delivery or pay via UPI:`,
+        `Our delivery partner will reach you soon. Tap *View Bill & Pay* below to track delivery or pay via UPI:`,
         ctx.trackUrl,
       ].join('\n'),
   },
 
-  PICKUP_COMPLETED: {
+  DROP_PARTNER_EN_ROUTE: {
     recipient: 'CUSTOMER',
-    envTemplateKey: 'META_WA_TEMPLATE_PICKUP_COMPLETED',
+    envTemplateKey: 'META_WA_TEMPLATE_DROP_EN_ROUTE',
+    fallbackEnvTemplateKey: 'META_WA_TEMPLATE_PICKUP_RIDER_INPROGRESS',
+    envParamsKey: 'META_WA_PARAMS_DROP_EN_ROUTE',
+    defaultTemplateName: 'pickup_order_rider_inprogress',
+    defaultParamCount: 4,
+    includeTrackButton: true,
+    buildParams: (ctx, h) => [
+      ctx.customerName,
+      ctx.orderNumber,
+      ctx.businessName,
+      ctx.balanceDue > 0
+        ? `on the way to deliver your clothes (Balance due: ₹${h.formatPlainAmount(ctx.balanceDue)} via UPI or Cash)`
+        : 'on the way to deliver your clothes (Paid in full)',
+    ],
+    composeText: (ctx) =>
+      [
+        `Hello *${ctx.customerName}*,`,
+        ``,
+        `Our delivery partner from *${ctx.businessName}* is on the way to deliver your clothes for order *${ctx.orderNumber}*.`,
+        ctx.balanceDue > 0
+          ? `• *Balance Due:* *${ctx.balanceFormatted}* (Pay via UPI or Cash on delivery)`
+          : `• *Payment:* Paid in full`,
+        ``,
+        `Track live status:`,
+        ctx.trackUrl,
+      ].join('\n'),
+  },
+
+  DROP_COMPLETED: {
+    recipient: 'CUSTOMER',
+    envTemplateKey: 'META_WA_TEMPLATE_DROP_COMPLETED',
+    fallbackEnvTemplateKey: 'META_WA_TEMPLATE_PICKUP_COMPLETED',
     envParamsKey: 'META_WA_PARAMS_PICKUP_COMPLETED',
     defaultTemplateName: 'vastradesk_order_delivered',
     defaultParamCount: 5,
@@ -425,9 +465,13 @@ export function resolveWhatsAppTemplateMeta(
     process.env.META_WA_TEMPLATE_ORDER_DELIVERED_PRO?.trim() || '';
 
   const fallbackDefault =
-    event === 'PICKUP_COMPLETED' ? deliveredDefault : config.defaultTemplateName;
+    event === 'DROP_COMPLETED' ? deliveredDefault : config.defaultTemplateName;
   const baseTemplateName =
-    process.env[config.envTemplateKey]?.trim() || fallbackDefault;
+    process.env[config.envTemplateKey]?.trim() ||
+    (config.fallbackEnvTemplateKey
+      ? process.env[config.fallbackEnvTemplateKey]?.trim()
+      : '') ||
+    fallbackDefault;
 
   const useDeliveredProTemplate =
     event === 'ORDER_DELIVERED' &&

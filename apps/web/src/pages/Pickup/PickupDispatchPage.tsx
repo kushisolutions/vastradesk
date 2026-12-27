@@ -2,12 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   CheckCircle2,
-  ClipboardEdit,
+  ClipboardList,
   Clock,
   Copy,
   ExternalLink,
+  Link2,
   MapPin,
-  MessageCircle,
   Navigation,
   PackageCheck,
   Phone,
@@ -87,13 +87,15 @@ interface DeliveryPartnerOption {
   phone: string;
 }
 
-interface RecentActionAlert {
+interface StatusBanner {
+  tone: 'success' | 'info';
   title: string;
   subtitle: string;
-  waUrl: string;
-  trackUrl: string;
-  waButtonLabel: string;
+  copyValue?: string;
+  copyLabel?: string;
 }
+
+type DispatchTab = 'REQUESTS' | 'BILLING' | 'QUEUE';
 
 interface PickupDispatchPageProps {
   apiBaseUrl?: string;
@@ -103,16 +105,28 @@ interface PickupDispatchPageProps {
   onPendingCountChange?: (count: number) => void;
 }
 
+function formatSlotWindow(raw?: string | null): string {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up === 'MORNING') return 'Morning (8 AM–12 PM)';
+  if (up === 'AFTERNOON') return 'Afternoon (12–4 PM)';
+  if (up === 'EVENING') return 'Evening (4–8 PM)';
+  return raw || 'Scheduled';
+}
+
+function formatShortDate(raw?: string | null): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
 export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
   storeCode,
   onOpenRider,
   onOpenPickupInPos,
   onPendingCountChange,
 }) => {
-  const [tab, setTab] = useState<'INQUIRIES' | 'TASKS'>('INQUIRIES');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>(
-    'ALL',
-  );
+  const [tab, setTab] = useState<DispatchTab>('REQUESTS');
   const [searchQuery, setSearchQuery] = useState('');
   const [inquiries, setInquiries] = useState<PickupInquiry[]>([]);
   const [tasks, setTasks] = useState<DeliveryTask[]>([]);
@@ -121,14 +135,15 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
-  const [actionAlert, setActionAlert] = useState<RecentActionAlert | null>(null);
+  const [copiedBookingLink, setCopiedBookingLink] = useState(false);
+  const [copiedBannerLink, setCopiedBannerLink] = useState(false);
+  const [banner, setBanner] = useState<StatusBanner | null>(null);
 
   const onPendingCountChangeRef = useRef(onPendingCountChange);
   onPendingCountChangeRef.current = onPendingCountChange;
   const hasLoadedRef = useRef(false);
   const inFlightRef = useRef(false);
+  const didAutoSelectTabRef = useRef(false);
 
   const loadData = useCallback(async (opts?: { silent?: boolean }) => {
     if (inFlightRef.current) return;
@@ -159,11 +174,39 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
       setTasks(nextTasks);
       setPartners(Array.isArray(partnerData) ? (partnerData as DeliveryPartnerOption[]) : []);
       hasLoadedRef.current = true;
-      onPendingCountChangeRef.current?.(
-        nextInquiries.filter((item) => item.status === 'PENDING').length,
-      );
+
+      const pendingInqCount = nextInquiries.filter((item) => item.status === 'PENDING').length;
+      onPendingCountChangeRef.current?.(pendingInqCount);
+
+      // On first load, smartly land on the first tab that actually needs attention
+      if (!didAutoSelectTabRef.current) {
+        didAutoSelectTabRef.current = true;
+        if (pendingInqCount > 0) {
+          setTab('REQUESTS');
+        } else {
+          const hasBillingWork = nextTasks.some((t) => {
+            if (t.type !== 'PICKUP' || t.status !== 'COMPLETED') return false;
+            const st = String(t.order.status || '').toUpperCase();
+            if (st === 'DELIVERED' || st === 'CANCELLED' || st === 'READY') return false;
+            const hasDrop = nextTasks.some(
+              (d) => d.order.id === t.order.id && d.type === 'DROP' && d.status !== 'FAILED',
+            );
+            return !hasDrop;
+          });
+          const hasActiveStops = nextTasks.some(
+            (t) => t.status !== 'COMPLETED' && t.status !== 'FAILED',
+          );
+          if (hasBillingWork) {
+            setTab('BILLING');
+          } else if (hasActiveStops) {
+            setTab('QUEUE');
+          } else {
+            setTab('REQUESTS');
+          }
+        }
+      }
     } catch (err: any) {
-      setError(err?.message || 'Failed to load dispatch data.');
+      setError(err?.message || 'Failed to load dispatch queue.');
     } finally {
       inFlightRef.current = false;
       setLoading(false);
@@ -175,27 +218,124 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
     void loadData();
   }, [loadData]);
 
-  const buildTrackUrl = (publicToken?: string | null): string => {
-    if (!publicToken) return '';
-    return `${window.location.origin}/track/${encodeURIComponent(publicToken)}`;
-  };
+  // 1. Incoming Requests: ONLY pending requests needing approval (completed/approved live in Orders & Queue)
+  const pendingRequests = useMemo(
+    () => inquiries.filter((i) => i.status === 'PENDING'),
+    [inquiries],
+  );
 
-  const buildWaUrl = (phone: string, text: string): string =>
-    `https://wa.me/91${phone.replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(text)}`;
+  // 2. Store Action (Needs Billing / Ready for Drop):
+  //    Collected PICKUP orders still in-process at the store (not yet READY, DELIVERED, or CANCELLED, and no active DROP yet)
+  const storeActionOrders = useMemo(() => {
+    const dropOrderIds = new Set(
+      tasks
+        .filter((t) => t.type === 'DROP' && t.status !== 'FAILED')
+        .map((t) => t.order.id),
+    );
+    const seenOrders = new Set<string>();
+    const list: Array<{
+      task: DeliveryTask;
+      itemCount: number;
+      orderTotal: number;
+      needsBilling: boolean;
+    }> = [];
 
-  const handleCopyTrackUrl = async (key: string, url: string) => {
-    if (!url) return;
-    await navigator.clipboard.writeText(url).catch(() => {});
-    setCopiedTrackId(key);
-    setTimeout(() => setCopiedTrackId((prev) => (prev === key ? null : prev)), 2000);
-  };
+    for (const task of tasks) {
+      if (task.type !== 'PICKUP' || task.status !== 'COMPLETED') continue;
+      const st = String(task.order.status || '').toUpperCase();
+      if (st === 'DELIVERED' || st === 'CANCELLED' || st === 'READY') continue;
+      if (dropOrderIds.has(task.order.id)) continue;
+      if (seenOrders.has(task.order.id)) continue;
+      seenOrders.add(task.order.id);
+
+      const itemCount =
+        task.order.items?.reduce((sum, it) => sum + Number(it.quantity || 1), 0) || 0;
+      const orderTotal = Math.round(Number(task.order.totalAmount || 0));
+      const needsBilling = itemCount === 0 || orderTotal <= 0;
+      list.push({ task, itemCount, orderTotal, needsBilling });
+    }
+
+    // Prioritize unbilled collected bags at the top
+    return list.sort((a, b) => Number(b.needsBilling) - Number(a.needsBilling));
+  }, [tasks]);
+
+  // 3. Delivery Queue: ONLY active, open stops (PENDING, ASSIGNED, EN_ROUTE) — never COMPLETED or FAILED
+  const activeDeliveryStops = useMemo(() => {
+    const open = tasks.filter(
+      (t) =>
+        t.status !== 'COMPLETED' &&
+        t.status !== 'FAILED' &&
+        t.order.status !== 'DELIVERED' &&
+        t.order.status !== 'CANCELLED',
+    );
+    const priority = (t: DeliveryTask) =>
+      t.status === 'EN_ROUTE' ? 0 : t.type === 'DROP' ? 1 : 2;
+    return open.sort((a, b) => priority(a) - priority(b));
+  }, [tasks]);
+
+  const unbilledCount = useMemo(
+    () => storeActionOrders.filter((row) => row.needsBilling).length,
+    [storeActionOrders],
+  );
+
+  const filteredRequests = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return pendingRequests;
+    return pendingRequests.filter(
+      (inq) =>
+        inq.customerName.toLowerCase().includes(q) ||
+        inq.customerPhone.toLowerCase().includes(q) ||
+        inq.pincode.toLowerCase().includes(q) ||
+        inq.addressLine.toLowerCase().includes(q),
+    );
+  }, [pendingRequests, searchQuery]);
+
+  const filteredStoreActions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return storeActionOrders;
+    return storeActionOrders.filter(
+      ({ task }) =>
+        task.order.orderNumber.toLowerCase().includes(q) ||
+        task.order.customer.name.toLowerCase().includes(q) ||
+        task.order.customer.phone.toLowerCase().includes(q) ||
+        task.pincode.toLowerCase().includes(q) ||
+        task.addressLine.toLowerCase().includes(q),
+    );
+  }, [storeActionOrders, searchQuery]);
+
+  const filteredDeliveryStops = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return activeDeliveryStops;
+    return activeDeliveryStops.filter(
+      (task) =>
+        task.order.orderNumber.toLowerCase().includes(q) ||
+        task.order.customer.name.toLowerCase().includes(q) ||
+        task.order.customer.phone.toLowerCase().includes(q) ||
+        task.pincode.toLowerCase().includes(q) ||
+        task.addressLine.toLowerCase().includes(q),
+    );
+  }, [activeDeliveryStops, searchQuery]);
 
   const handleCopyBookingLink = async () => {
     if (!storeCode) return;
     const url = `${window.location.origin}/p/${encodeURIComponent(storeCode)}`;
     await navigator.clipboard.writeText(url).catch(() => {});
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+    setCopiedBookingLink(true);
+    setTimeout(() => setCopiedBookingLink(false), 2000);
+  };
+
+  const handleCopyBannerValue = async (val: string) => {
+    await navigator.clipboard.writeText(val).catch(() => {});
+    setCopiedBannerLink(true);
+    setTimeout(() => setCopiedBannerLink(false), 2000);
+  };
+
+  const handleOpenInCounterPos = (orderId: string) => {
+    if (onOpenPickupInPos) {
+      onOpenPickupInPos(orderId);
+    } else {
+      window.location.href = `/?pickupOrderId=${encodeURIComponent(orderId)}`;
+    }
   };
 
   const handleApprove = async (inq: PickupInquiry) => {
@@ -210,27 +350,14 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
         },
       );
       const orderNum = res?.order?.orderNumber || '';
-      const publicToken = res?.order?.publicToken || '';
-      const trackUrl = buildTrackUrl(publicToken);
-      const dateLabel = new Date(inq.preferredDate).toLocaleDateString('en-IN', {
-        day: 'numeric',
-        month: 'short',
-      });
-      const waText = `Hi ${inq.customerName}, your doorstep pickup${
-        orderNum ? ` (${orderNum})` : ''
-      } for ${dateLabel} (${inq.slotWindow}) is APPROVED! Our delivery partner will arrive during your chosen slot.${
-        trackUrl ? ` Track live order status anytime: ${trackUrl}` : ''
-      }`;
-      setActionAlert({
-        title: `Pickup approved${orderNum ? ` · ${orderNum}` : ''} & added to Rider Queue`,
-        subtitle: `WhatsApp approval alert triggered for ${inq.customerName} (+91 ${inq.customerPhone}). You can also share directly below.`,
-        waUrl: buildWaUrl(inq.customerPhone, waText),
-        trackUrl,
-        waButtonLabel: 'Share on WhatsApp',
+      setBanner({
+        tone: 'success',
+        title: `Pickup approved${orderNum ? ` · ${orderNum}` : ''}`,
+        subtitle: `Moved to Delivery Queue. Customer (${inq.customerName}) has been notified automatically.`,
       });
       await loadData({ silent: true });
     } catch (err: any) {
-      setError(err?.message || 'Could not approve request.');
+      setError(err?.message || 'Could not approve pickup request.');
     } finally {
       setBusyId(null);
     }
@@ -244,19 +371,16 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
         method: 'PATCH',
         body: JSON.stringify({ reason: 'Slot unavailable' }),
       });
+      setBanner({
+        tone: 'info',
+        title: 'Pickup request declined',
+        subtitle: 'Removed from incoming requests.',
+      });
       await loadData({ silent: true });
     } catch (err: any) {
       setError(err?.message || 'Could not reject request.');
     } finally {
       setBusyId(null);
-    }
-  };
-
-  const handleOpenInCounterPos = (orderId: string) => {
-    if (onOpenPickupInPos) {
-      onOpenPickupInPos(orderId);
-    } else {
-      window.location.href = `/?pickupOrderId=${encodeURIComponent(orderId)}`;
     }
   };
 
@@ -287,23 +411,18 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
       const stopUrl = res?.path
         ? `${window.location.origin}${res.path}`
         : String(res?.url || '');
-      const assignedPartner = partners.find((p) => p.id === task.riderId);
-      const partnerPhone = assignedPartner?.phone
-        ? `91${assignedPartner.phone.replace(/\D/g, '').slice(-10)}`
-        : '';
-      const stopMsg = `${task.type} STOP · ${task.order.orderNumber}\nCustomer: ${task.order.customer.name} (+91 ${task.order.customer.phone})\nAddress: ${task.addressLine}, ${task.pincode} (${task.slotWindow})\nOpen single-stop link (valid 24h, no login needed): ${stopUrl}`;
-      const waHref = partnerPhone
-        ? `https://wa.me/${partnerPhone}?text=${encodeURIComponent(stopMsg)}`
-        : `https://wa.me/?text=${encodeURIComponent(stopMsg)}`;
-      setActionAlert({
-        title: `24-hour single-stop link ready for ${task.order.orderNumber} (${task.type})`,
+      if (stopUrl) {
+        await navigator.clipboard.writeText(stopUrl).catch(() => {});
+        setCopiedBannerLink(true);
+        setTimeout(() => setCopiedBannerLink(false), 2500);
+      }
+      setBanner({
+        tone: 'info',
+        title: `24-hour partner stop link copied for ${task.order.orderNumber} (${task.type})`,
         subtitle:
-          'No login required — scoped strictly to this single stop. Send to any delivery partner on WhatsApp or copy the link.',
-        waUrl: waHref,
-        trackUrl: stopUrl,
-        waButtonLabel: assignedPartner
-          ? `Send Stop to ${assignedPartner.name}`
-          : 'Send Stop via WhatsApp',
+          'Scoped strictly to this stop (no login required). Paste and send to your delivery partner.',
+        copyValue: stopUrl,
+        copyLabel: 'Copy Stop Link',
       });
     } catch (err: any) {
       setError(err?.message || 'Could not generate delivery stop link.');
@@ -323,75 +442,29 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
           body: JSON.stringify({ slotWindow: 'EVENING' }),
         },
       );
-      const trackUrl = buildTrackUrl(task.order.publicToken);
-      const due = Math.max(
-        0,
-        Number(task.order.totalAmount || 0) - Number(task.order.paidAmount || 0),
-      );
-      const waText = `Hi ${task.order.customer.name}, great news! Your laundry order ${task.order.orderNumber} is READY for doorstep drop.${
-        due > 0 ? ` Balance due: ₹${due.toFixed(0)} (UPI / Cash on drop).` : ''
-      }${trackUrl ? ` Track delivery & pay via UPI: ${trackUrl}` : ''}`;
-      setActionAlert({
-        title: `${task.order.orderNumber} marked Ready & added to Rider Drop Queue`,
-        subtitle: `WhatsApp Ready-for-Drop alert sent to ${task.order.customer.name}.`,
-        waUrl: buildWaUrl(task.order.customer.phone, waText),
-        trackUrl,
-        waButtonLabel: 'Share Ready Alert',
+      setBanner({
+        tone: 'success',
+        title: `${task.order.orderNumber} queued for doorstep delivery`,
+        subtitle: `Moved to Delivery Queue. Customer (${task.order.customer.name}) has been notified automatically.`,
       });
       await loadData({ silent: true });
     } catch (err: any) {
-      setError(err?.message || 'Could not mark order Ready for Drop.');
+      setError(err?.message || 'Could not mark order ready for drop.');
     } finally {
       setBusyId(null);
     }
   };
 
-  const pendingCount = useMemo(
-    () => inquiries.filter((i) => i.status === 'PENDING').length,
-    [inquiries],
-  );
-  const activeTaskCount = useMemo(
-    () => tasks.filter((t) => t.status !== 'COMPLETED' && t.status !== 'FAILED').length,
-    [tasks],
-  );
-
-  const filteredInquiries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return inquiries.filter((inq) => {
-      if (statusFilter !== 'ALL' && inq.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        inq.customerName.toLowerCase().includes(q) ||
-        inq.customerPhone.toLowerCase().includes(q) ||
-        inq.pincode.toLowerCase().includes(q) ||
-        inq.addressLine.toLowerCase().includes(q)
-      );
-    });
-  }, [inquiries, statusFilter, searchQuery]);
-
-  const filteredTasks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return tasks;
-    return tasks.filter(
-      (task) =>
-        task.order.orderNumber.toLowerCase().includes(q) ||
-        task.order.customer.name.toLowerCase().includes(q) ||
-        task.order.customer.phone.toLowerCase().includes(q) ||
-        task.pincode.toLowerCase().includes(q) ||
-        task.addressLine.toLowerCase().includes(q),
-    );
-  }, [tasks, searchQuery]);
-
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3.5 sm:py-6 space-y-3.5 sm:space-y-5">
-      {/* Header & Actions */}
+    <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-4 sm:py-6 space-y-4 sm:space-y-5">
+      {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
             Pickup &amp; Drop Dispatch
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Approve pickups, update collected items &amp; bills, and dispatch rider drops with automated WhatsApp alerts.
+            Action-only workbench for pending pickups, collected laundry billing, and live delivery stops.
           </p>
         </div>
 
@@ -402,7 +475,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
               onClick={() => void handleCopyBookingLink()}
               className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 transition"
             >
-              {copiedLink ? (
+              {copiedBookingLink ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-600" />
                   <span className="text-emerald-700">Copied /p/{storeCode}</span>
@@ -410,7 +483,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5 text-[#4F46E5]" />
-                  <span>Copy Pickup Link</span>
+                  <span>Copy Booking Link</span>
                 </>
               )}
             </button>
@@ -426,13 +499,13 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
           >
             <Navigation className="w-3.5 h-3.5" />
-            <span>Rider Run Sheet</span>
+            <span>Partner Run Sheet</span>
           </a>
           <button
             type="button"
             disabled={loading || refreshing}
             onClick={() => void loadData({ silent: true })}
-            title="Refresh dispatch queue"
+            title="Refresh dispatch queues"
             className="p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-60 shrink-0 transition"
           >
             <RefreshCw className={`w-4 h-4 ${loading || refreshing ? 'animate-spin' : ''}`} />
@@ -440,98 +513,101 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
         </div>
       </div>
 
-      {/* Filter & Tab Bar Card */}
-      <div className="bg-white border border-slate-200/80 rounded-2xl p-3.5 shadow-2xs space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            <button
-              type="button"
-              onClick={() => setTab('INQUIRIES')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition tabular-nums inline-flex items-center gap-1.5 ${
-                tab === 'INQUIRIES'
-                  ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+      {/* Action-Oriented Segmented Tabs + Search */}
+      <div className="bg-white border border-slate-200/80 rounded-2xl p-3 shadow-2xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <button
+            type="button"
+            onClick={() => setTab('REQUESTS')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition tabular-nums inline-flex items-center gap-2 ${
+              tab === 'REQUESTS'
+                ? 'bg-[#4F46E5] text-white shadow-2xs'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span>Incoming Requests</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold leading-none ${
+                tab === 'REQUESTS'
+                  ? 'bg-white/20 text-white'
+                  : pendingRequests.length > 0
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-slate-200/80 text-slate-600'
               }`}
             >
-              <span>Pickup Requests</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold leading-none ${
-                  tab === 'INQUIRIES'
-                    ? 'bg-white/20 text-white'
-                    : pendingCount > 0
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {pendingCount > 0 ? `${pendingCount} pending` : inquiries.length}
-              </span>
-            </button>
+              {pendingRequests.length}
+            </span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setTab('TASKS')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition tabular-nums inline-flex items-center gap-1.5 ${
-                tab === 'TASKS'
-                  ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+          <button
+            type="button"
+            onClick={() => setTab('BILLING')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition tabular-nums inline-flex items-center gap-2 ${
+              tab === 'BILLING'
+                ? 'bg-[#4F46E5] text-white shadow-2xs'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span>Store Billing &amp; Ready</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold leading-none ${
+                tab === 'BILLING'
+                  ? 'bg-white/20 text-white'
+                  : unbilledCount > 0
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-slate-200/80 text-slate-600'
               }`}
             >
-              <span>Rider Queue &amp; Billing</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold leading-none ${
-                  tab === 'TASKS' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {activeTaskCount > 0 ? `${activeTaskCount} active` : tasks.length}
-              </span>
+              {storeActionOrders.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('QUEUE')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition tabular-nums inline-flex items-center gap-2 ${
+              tab === 'QUEUE'
+                ? 'bg-[#4F46E5] text-white shadow-2xs'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span>Delivery Queue</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold leading-none ${
+                tab === 'QUEUE'
+                  ? 'bg-white/20 text-white'
+                  : activeDeliveryStops.length > 0
+                    ? 'bg-indigo-100 text-[#4338CA]'
+                    : 'bg-slate-200/80 text-slate-600'
+              }`}
+            >
+              {activeDeliveryStops.length}
+            </span>
+          </button>
+        </div>
+
+        <div className="relative w-full lg:w-72">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={
+              tab === 'REQUESTS'
+                ? 'Search customer, phone, pincode...'
+                : 'Search order #, customer, pincode...'
+            }
+            className="w-full pl-9 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2"
+            >
+              <X className="w-3.5 h-3.5" />
             </button>
-
-            {tab === 'INQUIRIES' && (
-              <div className="hidden sm:flex items-center gap-1 pl-2 ml-1 border-l border-slate-200">
-                {(['ALL', 'PENDING', 'APPROVED', 'REJECTED'] as const).map((st) => {
-                  const active = statusFilter === st;
-                  return (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setStatusFilter(st)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                        active
-                          ? 'bg-[#EEF2FF] text-[#4338CA]'
-                          : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                      }`}
-                    >
-                      {st === 'ALL' ? 'All' : st[0] + st.slice(1).toLowerCase()}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="relative w-full lg:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                tab === 'INQUIRIES'
-                  ? 'Search customer, phone, pincode...'
-                  : 'Search order #, customer, pincode...'
-              }
-              className="w-full pl-9 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+          )}
         </div>
       </div>
 
@@ -541,46 +617,55 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
         </div>
       )}
 
-      {actionAlert && (
-        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {banner && (
+        <div
+          className={`p-3.5 sm:p-4 rounded-2xl border shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            banner.tone === 'success'
+              ? 'bg-emerald-50 border-emerald-200'
+              : 'bg-[#EEF2FF] border-[#C7D2FE]'
+          }`}
+        >
           <div className="min-w-0">
-            <p className="text-sm font-extrabold text-emerald-950">{actionAlert.title}</p>
-            <p className="text-xs text-emerald-800 mt-0.5">{actionAlert.subtitle}</p>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap shrink-0">
-            <a
-              href={actionAlert.waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition"
+            <p
+              className={`text-xs sm:text-sm font-extrabold ${
+                banner.tone === 'success' ? 'text-emerald-950' : 'text-slate-900'
+              }`}
             >
-              <MessageCircle className="w-3.5 h-3.5" />
-              <span>{actionAlert.waButtonLabel}</span>
-            </a>
-            {actionAlert.trackUrl && (
+              {banner.title}
+            </p>
+            <p
+              className={`text-xs mt-0.5 ${
+                banner.tone === 'success' ? 'text-emerald-800' : 'text-slate-600'
+              }`}
+            >
+              {banner.subtitle}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {banner.copyValue && (
               <button
                 type="button"
-                onClick={() => void handleCopyTrackUrl('alert', actionAlert.trackUrl)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-emerald-200 text-emerald-800 text-xs font-bold hover:bg-emerald-100/60 transition"
+                onClick={() => void handleCopyBannerValue(banner.copyValue!)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-bold transition"
               >
-                {copiedTrackId === 'alert' ? (
+                {copiedBannerLink ? (
                   <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Copied Link</span>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="text-emerald-700">Copied</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Track Link</span>
+                    <Link2 className="w-3.5 h-3.5 text-[#4F46E5]" />
+                    <span>{banner.copyLabel || 'Copy Link'}</span>
                   </>
                 )}
               </button>
             )}
             <button
               type="button"
-              aria-label="Dismiss alert"
-              onClick={() => setActionAlert(null)}
-              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 transition"
+              aria-label="Dismiss notice"
+              onClick={() => setBanner(null)}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-white/70 transition"
             >
               <X className="w-4 h-4" />
             </button>
@@ -588,9 +673,10 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
         </div>
       )}
 
+      {/* Main Content */}
       {loading ? (
         <div className="space-y-3">
-          {[1, 2, 3].map((n) => (
+          {[1, 2].map((n) => (
             <div
               key={n}
               className="bg-white rounded-2xl border border-slate-200/80 p-5 animate-pulse flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs"
@@ -598,68 +684,31 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
               <div className="space-y-2 flex-1">
                 <div className="h-4 w-44 bg-slate-200 rounded" />
                 <div className="h-3 w-72 bg-slate-100 rounded" />
-                <div className="h-3 w-52 bg-slate-100 rounded" />
               </div>
-              <div className="flex gap-2">
-                <div className="h-9 w-24 bg-slate-200 rounded-xl" />
-                <div className="h-9 w-20 bg-slate-100 rounded-xl" />
-              </div>
+              <div className="h-9 w-32 bg-slate-200 rounded-xl" />
             </div>
           ))}
         </div>
-      ) : tab === 'INQUIRIES' ? (
+      ) : tab === 'REQUESTS' ? (
+        /* TAB 1: INCOMING REQUESTS (PENDING ONLY) */
         <div className="space-y-3">
-          {filteredInquiries.length === 0 ? (
+          {filteredRequests.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center shadow-2xs space-y-2">
-              <div className="w-11 h-11 rounded-2xl bg-[#EEF2FF] text-[#4F46E5] flex items-center justify-center mx-auto">
-                <Truck className="w-5 h-5" />
+              <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-5 h-5" />
               </div>
               <p className="text-sm font-extrabold text-slate-900">
-                {inquiries.length === 0
-                  ? 'No doorstep pickup requests yet'
-                  : 'No matching pickup requests'}
+                {pendingRequests.length === 0
+                  ? 'All caught up — no pending pickup requests'
+                  : 'No pending requests match your search'}
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                {inquiries.length === 0
-                  ? `Share your booking link ${storeCode ? `/p/${storeCode}` : '/pickup'} with customers to receive doorstep pickup bookings.`
-                  : 'Try clearing your search or switching the status filter.'}
+                Approved and completed doorstep orders move automatically to Delivery Queue and Orders &amp; Racks.
               </p>
             </div>
           ) : (
-            filteredInquiries.map((inq) => {
-              const isPending = inq.status === 'PENDING';
-              const dateLabel = new Date(inq.preferredDate).toLocaleDateString('en-IN', {
-                day: 'numeric',
-                month: 'short',
-              });
-              const trackUrl = buildTrackUrl(inq.order?.publicToken);
-              const pickupTask = inq.order?.deliveryTasks?.find((t) => t.type === 'PICKUP');
-              const dropTask = inq.order?.deliveryTasks?.find((t) => t.type === 'DROP');
-              const stageBadge = !inq.order
-                ? null
-                : dropTask?.status === 'COMPLETED' || inq.order.status === 'DELIVERED'
-                  ? 'Completed'
-                  : dropTask?.status === 'EN_ROUTE'
-                    ? 'Rider Out for Drop'
-                    : dropTask
-                      ? 'Ready · In Drop Queue'
-                      : pickupTask?.status === 'COMPLETED'
-                        ? (inq.order.items?.length || 0) > 0
-                          ? `In Process · ₹${Math.round(Number(inq.order.totalAmount || 0))}`
-                          : 'Bag Picked Up · Needs Items'
-                        : pickupTask?.status === 'EN_ROUTE'
-                          ? 'Rider En Route'
-                          : 'In Rider Pickup Queue';
-
-              const waConfirmUrl = buildWaUrl(
-                inq.customerPhone,
-                `Hi ${inq.customerName}, your pickup request${
-                  inq.order?.orderNumber ? ` (${inq.order.orderNumber})` : ''
-                } for ${dateLabel} (${inq.slotWindow}) is approved!${
-                  trackUrl ? ` Track live status anytime: ${trackUrl}` : ''
-                }`,
-              );
-
+            filteredRequests.map((inq) => {
+              const dateLabel = formatShortDate(inq.preferredDate);
               return (
                 <div
                   key={inq.id}
@@ -670,23 +719,9 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
                         {inq.customerName}
                       </h3>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
-                          inq.status === 'PENDING'
-                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                            : inq.status === 'APPROVED'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border border-slate-200'
-                        }`}
-                      >
-                        {inq.status}
+                      <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold uppercase tracking-wide">
+                        Needs Approval
                       </span>
-                      {inq.order?.orderNumber && (
-                        <span className="px-2 py-0.5 rounded-md bg-[#EEF2FF] text-[#4338CA] border border-[#C7D2FE] text-[10px] font-bold tabular-nums">
-                          {inq.order.orderNumber}
-                          {stageBadge ? ` · ${stageBadge}` : ''}
-                        </span>
-                      )}
                     </div>
                     <p className="text-xs text-slate-600 flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -701,7 +736,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 text-slate-400" /> {dateLabel} ·{' '}
-                        {inq.slotWindow}
+                        {formatSlotWindow(inq.slotWindow)}
                       </span>
                     </p>
                     {inq.notes && (
@@ -709,282 +744,242 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    {isPending ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busyId === inq.id}
-                          onClick={() => void handleApprove(inq)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Approve</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === inq.id}
-                          onClick={() => void handleReject(inq.id)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-60 text-rose-600 text-xs font-bold transition"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          <span>Reject</span>
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        {inq.status === 'APPROVED' &&
-                          inq.order &&
-                          pickupTask?.status === 'COMPLETED' &&
-                          (inq.order.items?.length || 0) === 0 &&
-                          inq.order.status !== 'DELIVERED' &&
-                          inq.order.status !== 'CANCELLED' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenInCounterPos(inq.order!.id)}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
-                            >
-                              <ClipboardEdit className="w-3.5 h-3.5" />
-                              <span>Add Items &amp; Bill in POS</span>
-                            </button>
-                          )}
-                        {inq.status === 'APPROVED' && (
-                          <button
-                            type="button"
-                            onClick={() => setTab('TASKS')}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EEF2FF] text-[#4338CA] text-xs font-bold hover:bg-indigo-100 transition"
-                          >
-                            <Truck className="w-3.5 h-3.5" />
-                            <span>Manage in Queue</span>
-                          </button>
-                        )}
-                        {trackUrl && (
-                          <a
-                            href={trackUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5 text-[#4F46E5]" />
-                            <span>Track</span>
-                          </a>
-                        )}
-                        <a
-                          href={waConfirmUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>WhatsApp</span>
-                        </a>
-                      </>
-                    )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyId === inq.id}
+                      onClick={() => void handleReject(inq.id)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-60 text-slate-600 text-xs font-bold transition"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Decline</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === inq.id}
+                      onClick={() => void handleApprove(inq)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Approve Pickup</span>
+                    </button>
                   </div>
                 </div>
               );
             })
           )}
         </div>
-      ) : (
+      ) : tab === 'BILLING' ? (
+        /* TAB 2: COLLECTED AT STORE — NEEDS BILLING IN POS OR READY FOR DROP */
         <div className="space-y-3">
-          {filteredTasks.length === 0 ? (
+          {filteredStoreActions.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center shadow-2xs space-y-2">
-              <div className="w-11 h-11 rounded-2xl bg-[#EEF2FF] text-[#4F46E5] flex items-center justify-center mx-auto">
-                <Navigation className="w-5 h-5" />
+              <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+                <ClipboardList className="w-5 h-5" />
               </div>
               <p className="text-sm font-extrabold text-slate-900">
-                {tasks.length === 0 ? 'No rider tasks yet' : 'No matching rider tasks'}
+                {storeActionOrders.length === 0
+                  ? 'No collected pickups waiting for billing'
+                  : 'No orders match your search'}
               </p>
-              <p className="text-xs text-slate-500">
-                Approve a pickup request to send it to the Rider Queue automatically.
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Once a delivery partner collects laundry from a customer, the order appears here for Counter POS billing and dispatch.
               </p>
             </div>
           ) : (
-            filteredTasks.map((task) => {
+            filteredStoreActions.map(({ task, itemCount, orderTotal, needsBilling }) => (
+              <div
+                key={task.id}
+                className="bg-white rounded-2xl border border-slate-200/80 hover:border-slate-300 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs transition"
+              >
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {task.order.publicToken ? (
+                      <a
+                        href={`/track/${encodeURIComponent(task.order.publicToken)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-sm font-extrabold text-[#4338CA] hover:underline tabular-nums"
+                      >
+                        <span>{task.order.orderNumber}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    ) : (
+                      <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                        {task.order.orderNumber}
+                      </span>
+                    )}
+
+                    {needsBilling ? (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold uppercase tracking-wide">
+                        Needs Billing
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-bold tabular-nums">
+                        {itemCount} pcs · ₹{orderTotal}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-slate-800 font-semibold tabular-nums">
+                    {task.order.customer.name} · +91 {task.order.customer.phone}
+                  </p>
+                  <p className="text-xs text-slate-500 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>
+                      {task.addressLine} ({task.pincode})
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {needsBilling ? (
+                    <button
+                      type="button"
+                      disabled={busyId === task.id}
+                      onClick={() => handleOpenInCounterPos(task.order.id)}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
+                    >
+                      <ClipboardList className="w-3.5 h-3.5" />
+                      <span>Bill in POS</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyId === task.id}
+                        onClick={() => handleOpenInCounterPos(task.order.id)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
+                      >
+                        <span>Edit Bill</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === task.id}
+                        onClick={() => void handleMarkReadyForDrop(task)}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
+                      >
+                        <PackageCheck className="w-3.5 h-3.5" />
+                        <span>Ready for Drop</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        /* TAB 3: ACTIVE DELIVERY QUEUE ONLY (NO COMPLETED/DELIVERED CLUTTER) */
+        <div className="space-y-3">
+          {filteredDeliveryStops.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center shadow-2xs space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-[#EEF2FF] text-[#4F46E5] flex items-center justify-center mx-auto">
+                <Truck className="w-5 h-5" />
+              </div>
+              <p className="text-sm font-extrabold text-slate-900">
+                {activeDeliveryStops.length === 0
+                  ? 'No active pickup or drop stops right now'
+                  : 'No active stops match your search'}
+              </p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Only live stops awaiting pickup or doorstep delivery appear here. Completed orders are tracked in Orders &amp; Racks.
+              </p>
+            </div>
+          ) : (
+            filteredDeliveryStops.map((task) => {
+              const isDrop = task.type === 'DROP';
+              const isEnRoute = task.status === 'EN_ROUTE';
+              const due = Math.max(
+                0,
+                Math.round(Number(task.order.totalAmount || 0) - Number(task.order.paidAmount || 0)),
+              );
               const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
                 `${task.addressLine}, ${task.pincode}`,
               )}`;
-              const hasDropForOrder = tasks.some(
-                (t) =>
-                  t.order.id === task.order.id &&
-                  t.type === 'DROP' &&
-                  t.status !== 'FAILED',
-              );
-              const itemCount =
-                task.order.items?.reduce((s, it) => s + Number(it.quantity || 1), 0) || 0;
-              const orderTotal = Math.round(Number(task.order.totalAmount || 0));
-              const hasEstimatedBill = itemCount > 0 && orderTotal > 0;
-              const isOrderClosed =
-                task.order.status === 'DELIVERED' || task.order.status === 'CANCELLED';
-
-              // Step 6b-7: Store owner can add/update items once rider picks up (or before drop completes)
-              const canEditItems =
-                task.type === 'PICKUP' &&
-                task.status === 'COMPLETED' &&
-                !isOrderClosed &&
-                task.order.status !== 'READY';
-
-              // Step 8: Store owner can ONLY mark Ready for Drop AFTER bag is picked up AND bill is estimated
-              const canMarkReadyForDrop =
-                task.type === 'PICKUP' &&
-                task.status === 'COMPLETED' &&
-                hasEstimatedBill &&
-                !hasDropForOrder &&
-                !isOrderClosed;
-
-              const awaitingRiderPickup =
-                task.type === 'PICKUP' && task.status !== 'COMPLETED';
-
-              const trackUrl = buildTrackUrl(task.order.publicToken);
-              const due = Math.max(
-                0,
-                Number(task.order.totalAmount || 0) - Number(task.order.paidAmount || 0),
-              );
-              const isReadyOrDrop = task.type === 'DROP' || task.order.status === 'READY';
-              const taskWaUrl = buildWaUrl(
-                task.order.customer.phone,
-                isReadyOrDrop
-                  ? `Hi ${task.order.customer.name}, great news! Your order ${task.order.orderNumber} is READY for doorstep drop.${
-                      due > 0 ? ` Balance due: ₹${due.toFixed(0)} (UPI / Cash).` : ''
-                    }${trackUrl ? ` Track live status & pay via UPI: ${trackUrl}` : ''}`
-                  : task.status === 'COMPLETED'
-                    ? `Hi ${task.order.customer.name}, we have picked up your laundry bag (${task.order.orderNumber})${
-                        orderTotal > 0 ? ` (Est. bill: ₹${orderTotal})` : ''
-                      }.${trackUrl ? ` Track live status anytime: ${trackUrl}` : ''}`
-                    : `Hi ${task.order.customer.name}, our delivery partner is scheduled for your doorstep pickup (${task.order.orderNumber}) for ${task.slotWindow}.${
-                        trackUrl ? ` Track live status anytime: ${trackUrl}` : ''
-                      }`,
-              );
 
               return (
                 <div
                   key={task.id}
-                  className="bg-white rounded-2xl border border-slate-200/80 hover:border-slate-300 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs transition"
+                  className="bg-white rounded-2xl border border-slate-200/80 hover:border-slate-300 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-2xs transition"
                 >
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Truck className="w-4 h-4 text-[#4F46E5] shrink-0" />
-                      <span className="text-sm font-extrabold text-slate-900 tabular-nums">
-                        {task.order.orderNumber} · {task.type}
-                      </span>
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
-                          task.status === 'COMPLETED'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : task.status === 'EN_ROUTE'
-                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                              : 'bg-indigo-50 text-[#4338CA] border border-indigo-200'
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider border ${
+                          isDrop
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE]'
                         }`}
                       >
-                        {task.status === 'EN_ROUTE' ? 'RIDER EN ROUTE' : task.status}
+                        {isDrop ? 'Drop' : 'Pickup'}
                       </span>
-                      {hasEstimatedBill ? (
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 text-[10px] font-bold tabular-nums">
-                          {itemCount} pcs · ₹{orderTotal}
-                        </span>
+
+                      {task.order.publicToken ? (
+                        <a
+                          href={`/track/${encodeURIComponent(task.order.publicToken)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-sm font-extrabold text-slate-900 hover:text-[#4338CA] tabular-nums"
+                        >
+                          <span>{task.order.orderNumber}</span>
+                          <ExternalLink className="w-3 h-3 text-slate-400" />
+                        </a>
                       ) : (
-                        task.type === 'PICKUP' && (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
-                            {awaitingRiderPickup
-                              ? 'Awaiting Rider Pickup'
-                              : 'Bill Pending · Add Items'}
-                          </span>
-                        )
+                        <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                          {task.order.orderNumber}
+                        </span>
                       )}
-                      {task.collectedMode && (
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
-                          Paid ({task.collectedMode})
+
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
+                          isEnRoute
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {isEnRoute ? 'Partner En Route' : 'Awaiting Partner'}
+                      </span>
+
+                      {isDrop && (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 text-[10px] font-bold tabular-nums">
+                          {due > 0 ? `Collect ₹${due}` : 'Paid'}
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-700 font-semibold tabular-nums">
+
+                    <p className="text-xs text-slate-800 font-semibold tabular-nums">
                       {task.order.customer.name} · +91 {task.order.customer.phone}
                     </p>
-                    <p className="text-xs text-slate-500">
-                      {task.addressLine} ({task.pincode}) · {task.slotWindow}
+                    <p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                      <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>
+                        {task.addressLine} ({task.pincode}) · {formatSlotWindow(task.slotWindow)}
+                      </span>
                     </p>
-                    {task.status !== 'COMPLETED' && task.status !== 'FAILED' && partners.length > 0 && (
-                      <div className="pt-1 flex items-center gap-2">
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    {partners.length > 0 && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50">
                         <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <select
                           aria-label={`Assign delivery partner for ${task.order.orderNumber}`}
                           disabled={busyId === task.id}
                           value={task.riderId || ''}
                           onChange={(e) => void handleAssignPartner(task.id, e.target.value)}
-                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-700 focus:outline-none focus:border-[#4F46E5]"
+                          className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none"
                         >
-                          <option value="">Any Delivery Partner</option>
+                          <option value="">Any Partner</option>
                           {partners.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} ({p.phone})
+                              {p.name}
                             </option>
                           ))}
                         </select>
                       </div>
                     )}
-                  </div>
 
-                  <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    {task.status !== 'COMPLETED' && task.status !== 'FAILED' && (
-                      <button
-                        type="button"
-                        disabled={busyId === task.id}
-                        onClick={() => void handleShareSingleStopLink(task)}
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-60 text-[#4338CA] text-xs font-bold transition"
-                      >
-                        <Share2 className="w-3.5 h-3.5" />
-                        <span>Send Stop Link</span>
-                      </button>
-                    )}
-                    {canEditItems && (
-                      <button
-                        type="button"
-                        disabled={busyId === task.id}
-                        onClick={() => handleOpenInCounterPos(task.order.id)}
-                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition ${
-                          hasEstimatedBill
-                            ? 'bg-white border border-slate-200 hover:bg-slate-50 text-slate-700'
-                            : 'bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-xs'
-                        }`}
-                      >
-                        <ClipboardEdit className="w-3.5 h-3.5" />
-                        <span>{hasEstimatedBill ? 'Edit Bill in POS' : 'Add Items & Bill in POS'}</span>
-                      </button>
-                    )}
-
-                    {canMarkReadyForDrop && (
-                      <button
-                        type="button"
-                        disabled={busyId === task.id}
-                        onClick={() => void handleMarkReadyForDrop(task)}
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
-                      >
-                        <PackageCheck className="w-3.5 h-3.5" />
-                        <span>Mark Ready for Drop</span>
-                      </button>
-                    )}
-
-                    <a
-                      href={taskWaUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 text-xs font-bold transition"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
-                    </a>
-                    {trackUrl && (
-                      <a
-                        href={trackUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5 text-[#4F46E5]" />
-                        <span>Track</span>
-                      </a>
-                    )}
                     <a
                       href={mapsUrl}
                       target="_blank"
@@ -994,6 +989,16 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       <MapPin className="w-3.5 h-3.5 text-[#4F46E5]" />
                       <span>Maps</span>
                     </a>
+
+                    <button
+                      type="button"
+                      disabled={busyId === task.id}
+                      onClick={() => void handleShareSingleStopLink(task)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Copy Stop Link</span>
+                    </button>
                   </div>
                 </div>
               );

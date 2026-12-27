@@ -1221,8 +1221,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             const inRiderDropQueue = Boolean(
               isDoorstepPickup &&
                 isReady &&
-                dropTask &&
-                dropTask.status !== 'COMPLETED',
+                dropTask?.status !== 'COMPLETED',
             );
 
             return (
@@ -1583,15 +1582,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         ) : inRiderDropQueue ? (
                           <button
                             type="button"
-                            onClick={() => onNavigate?.('/rider')}
-                            title="Order is in the Rider Drop Queue. Rider will mark delivered upon UPI/Cash collection."
+                            onClick={() => onNavigate?.('/dispatch')}
+                            title="Order is in the Delivery Partner Drop Queue. The delivery partner will mark it delivered upon UPI/Cash collection."
                             className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>
                               {dropTask?.status === 'EN_ROUTE'
-                                ? 'Rider Out for Drop'
-                                : 'In Rider Drop Queue'}
+                                ? 'Partner Out for Drop'
+                                : 'In Drop Queue'}
                             </span>
                           </button>
                         ) : (

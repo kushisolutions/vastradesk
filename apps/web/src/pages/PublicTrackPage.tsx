@@ -56,8 +56,23 @@ function isKgOrderItem(order: any, item: any): boolean {
 
 export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavigate }) => {
   const { lang, setLang } = useLanguage();
-  const resolvedToken =
-    token || window.location.pathname.replace(/^\/track\//, '').split('/')[0];
+  const rawTrackSegment =
+    token ||
+    window.location.pathname
+      .replace(/^\/track\/+/, '')
+      .split('/')
+      .filter(Boolean)
+      .pop() ||
+    '';
+  const resolvedToken = (() => {
+    let decoded = rawTrackSegment;
+    try {
+      decoded = decodeURIComponent(rawTrackSegment);
+    } catch {
+      decoded = rawTrackSegment;
+    }
+    return decoded.replace(/^(?:\{\{\d+\}\})+/g, '').trim();
+  })();
 
   const [data, setData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,6 +119,11 @@ export const PublicTrackPage: React.FC<PublicTrackPageProps> = ({ token, onNavig
               Order Details Not Found
             </p>
             <p className="text-xs text-slate-500 leading-relaxed">{error}</p>
+            {resolvedToken && (
+              <p className="text-[11px] font-mono text-slate-400 break-all pt-1">
+                Token: {resolvedToken}
+              </p>
+            )}
           </div>
           <a
             href="/pickup"

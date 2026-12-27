@@ -64,6 +64,12 @@ function normalizePricingUnit(raw?: string): 'PIECE' | 'KG' {
 }
 
 const TASK_ORDER_INCLUDE = {
+  tenant: {
+    select: {
+      name: true,
+      upiVpa: true,
+    },
+  },
   order: {
     select: {
       id: true,
@@ -787,7 +793,11 @@ export class PickupDispatchController {
     runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
     runtimeCache.invalidateOrders(tenantId);
 
-    this.fireWhatsApp(tenantId, task.orderId, 'PICKUP_RIDER_IN_PROGRESS', true);
+    const enRouteEvent: OrderWaEvent =
+      task.type === DeliveryTaskType.DROP
+        ? 'DROP_PARTNER_EN_ROUTE'
+        : 'PICKUP_PARTNER_EN_ROUTE';
+    this.fireWhatsApp(tenantId, task.orderId, enRouteEvent, true);
     return updated;
   }
 
@@ -882,7 +892,7 @@ export class PickupDispatchController {
     runtimeCache.invalidateOrders(tenantId);
 
     // Step 7: Automatically send estimated bill alert on WhatsApp
-    this.fireWhatsApp(tenantId, updatedOrder.id, 'PICKUP_BILL_ESTIMATED', true);
+    this.fireWhatsApp(tenantId, updatedOrder.id, 'PICKUP_BILL_GENERATED', true);
 
     return updatedOrder;
   }
@@ -976,7 +986,7 @@ export class PickupDispatchController {
     runtimeCache.invalidateOrders(tenantId);
 
     // Step 8: Automatically notify customer Ready for Drop on WhatsApp
-    this.fireWhatsApp(tenantId, result.order.id, 'PICKUP_READY_FOR_DROP');
+    this.fireWhatsApp(tenantId, result.order.id, 'DROP_READY');
 
     return result;
   }
@@ -1101,7 +1111,7 @@ export class PickupDispatchController {
 
     runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
     runtimeCache.invalidateOrders(tenantId);
-    this.fireWhatsApp(tenantId, order.id, 'PICKUP_READY_FOR_DROP');
+    this.fireWhatsApp(tenantId, order.id, 'DROP_READY');
     return created;
   }
 
@@ -1199,10 +1209,10 @@ export class PickupDispatchController {
     runtimeCache.invalidateOrders(tenantId);
 
     if (isDrop) {
-      this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_COMPLETED');
+      this.fireWhatsApp(tenantId, updatedTask.orderId, 'DROP_COMPLETED');
       this.fireWhatsApp(tenantId, updatedTask.orderId, 'PAYMENT_SUCCESSFUL', true);
     } else {
-      this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_CONFIRMED');
+      this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_COLLECTED');
     }
 
     return updatedTask;

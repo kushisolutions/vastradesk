@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Loader2,
   MapPin,
   Navigation,
   Phone,
+  QrCode,
   ShieldCheck,
   Store,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
+import { UpiQrCode } from '../../components/UpiQrCode';
 import { StopProgressBar } from './StopProgressBar';
 
 interface StopPayload {
@@ -34,6 +37,7 @@ interface StopPayload {
   order: {
     id: string;
     orderNumber: string;
+    publicToken?: string;
     status: string;
     totalAmount: number;
     paidAmount: number;
@@ -43,7 +47,12 @@ interface StopPayload {
       name: string;
       phone: string;
     };
-    items: Array<{ id?: string; quantity?: number }>;
+    items: Array<{
+      id?: string;
+      quantity?: number;
+      unitPrice?: number;
+      service?: { itemName?: string; serviceType?: string } | null;
+    }>;
   };
   expiresAt: string;
 }
@@ -60,6 +69,7 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
   const [confirmKind, setConfirmKind] = useState<
     'PICKUP_ONLY' | 'DROP_UPI' | 'DROP_CASH' | null
   >(null);
+  const [showQr, setShowQr] = useState(false);
 
   const loadStop = useCallback(async () => {
     setLoading(true);
@@ -223,13 +233,52 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
           </div>
 
           {isDrop && (
-            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs tabular-nums">
-              <span className="text-slate-600">
-                {order.items.reduce((s, it) => s + Number(it.quantity || 1), 0)} item(s)
-              </span>
-              <span className="text-sm font-extrabold text-slate-900">
-                Collect: ₹{balanceDue.toFixed(0)}
-              </span>
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-xs tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-600">
+                  {order.items.reduce((s, it) => s + Number(it.quantity || 1), 0)} item(s)
+                </span>
+                <div className="flex items-center gap-2">
+                  {order.publicToken && (
+                    <a
+                      href={`/track/${encodeURIComponent(order.publicToken)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#4F46E5] hover:underline"
+                    >
+                      <span>View Bill</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  <span className="text-sm font-extrabold text-slate-900">
+                    {balanceDue > 0 ? `Collect: ₹${balanceDue.toFixed(0)}` : 'Paid'}
+                  </span>
+                </div>
+              </div>
+              {order.items.length > 0 && (
+                <div className="pt-1 border-t border-slate-200/70 space-y-0.5 text-[11px] text-slate-600">
+                  {order.items.slice(0, 4).map((it, idx) => (
+                    <div key={it.id || idx} className="flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {Number(it.quantity || 1)}×{' '}
+                        {String(it.service?.itemName || 'Garment').replace(
+                          /^\[ARCHIVED\]\s*/,
+                          '',
+                        )}
+                        {it.service?.serviceType ? ` (${it.service.serviceType})` : ''}
+                      </span>
+                      <span className="shrink-0 font-semibold text-slate-700">
+                        ₹{Math.round(Number(it.unitPrice || 0) * Number(it.quantity || 1))}
+                      </span>
+                    </div>
+                  ))}
+                  {order.items.length > 4 && (
+                    <p className="text-[10px] text-slate-400">
+                      +{order.items.length - 4} more item(s)
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -288,7 +337,39 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
                   </p>
                 </div>
               ) : isDrop ? (
-                <div className="pt-1">
+                <div className="space-y-2.5 pt-1">
+                  {balanceDue > 0 && (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowQr((v) => !v)}
+                        className={`w-full py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                          showQr
+                            ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4338CA]'
+                            : 'bg-white border-indigo-200 hover:bg-indigo-50 text-[#4338CA]'
+                        }`}
+                      >
+                        <QrCode className="w-4 h-4" />
+                        <span>
+                          {showQr
+                            ? 'Hide Store UPI QR'
+                            : `Show Store UPI QR (₹${balanceDue.toFixed(0)})`}
+                        </span>
+                      </button>
+
+                      {showQr && (
+                        <UpiQrCode
+                          upiId={store.upiVpa || ''}
+                          payeeName={store.name || 'VastraDesk Store'}
+                          amount={balanceDue}
+                          orderNumber={order.orderNumber}
+                          compact
+                          showPayAppButton={false}
+                        />
+                      )}
+                    </div>
+                  )}
+
                   {confirmKind ? (
                     <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
                       <p className="text-xs font-bold text-emerald-950 text-center">
@@ -319,23 +400,29 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setConfirmKind('DROP_UPI')}
-                        className="py-3 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold disabled:opacity-60 transition"
-                      >
-                        Paid via UPI
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setConfirmKind('DROP_CASH')}
-                        className="py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60 transition"
-                      >
-                        Paid via Cash
-                      </button>
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-medium text-slate-500 text-center">
+                        At customer&apos;s doorstep? Hand over clothes &amp; collect ₹
+                        {balanceDue.toFixed(0)} first, then confirm payment:
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmKind('DROP_UPI')}
+                          className="py-3 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold disabled:opacity-60 transition"
+                        >
+                          Paid via UPI
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmKind('DROP_CASH')}
+                          className="py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60 transition"
+                        >
+                          Paid via Cash
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

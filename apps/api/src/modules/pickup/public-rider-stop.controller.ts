@@ -139,6 +139,7 @@ export class PublicRiderStopController {
       order: {
         id: task.order.id,
         orderNumber: task.order.orderNumber,
+        publicToken: task.order.publicToken,
         status: task.order.status,
         totalAmount: Number(task.order.totalAmount || 0),
         paidAmount: Number(task.order.paidAmount || 0),
@@ -183,12 +184,11 @@ export class PublicRiderStopController {
     runtimeCache.invalidatePrefix(`dispatch:${claims.tenantId}:`);
     runtimeCache.invalidateOrders(claims.tenantId);
 
-    this.fireWhatsApp(
-      claims.tenantId,
-      claims.orderId,
-      'PICKUP_RIDER_IN_PROGRESS',
-      true,
-    );
+    const enRouteEvent: OrderWaEvent =
+      task.type === DeliveryTaskType.DROP
+        ? 'DROP_PARTNER_EN_ROUTE'
+        : 'PICKUP_PARTNER_EN_ROUTE';
+    this.fireWhatsApp(claims.tenantId, claims.orderId, enRouteEvent, true);
 
     return { ok: true, status: updated.status };
   }
@@ -279,10 +279,10 @@ export class PublicRiderStopController {
     runtimeCache.invalidateOrders(claims.tenantId);
 
     if (isDrop) {
-      this.fireWhatsApp(claims.tenantId, claims.orderId, 'PICKUP_COMPLETED');
+      this.fireWhatsApp(claims.tenantId, claims.orderId, 'DROP_COMPLETED');
       this.fireWhatsApp(claims.tenantId, claims.orderId, 'PAYMENT_SUCCESSFUL', true);
     } else {
-      this.fireWhatsApp(claims.tenantId, claims.orderId, 'PICKUP_CONFIRMED');
+      this.fireWhatsApp(claims.tenantId, claims.orderId, 'PICKUP_COLLECTED');
     }
 
     return { ok: true, completed: true };

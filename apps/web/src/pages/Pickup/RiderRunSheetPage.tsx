@@ -2,13 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ExternalLink,
   LogOut,
   MapPin,
   Navigation,
   Phone,
+  QrCode,
   RefreshCw,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
+import { UpiQrCode } from '../../components/UpiQrCode';
 import { StopProgressBar } from './StopProgressBar';
 
 interface RiderTask {
@@ -19,14 +22,25 @@ interface RiderTask {
   pincode: string;
   slotDate: string;
   slotWindow: string;
+  tenant?: {
+    name?: string | null;
+    upiVpa?: string | null;
+  };
   order: {
     id: string;
     orderNumber: string;
+    publicToken?: string;
+    status?: string;
     totalAmount: string | number;
     paidAmount?: string | number;
     paymentStatus: string;
     notes?: string | null;
-    items?: Array<{ id?: string; quantity?: number }>;
+    items?: Array<{
+      id?: string;
+      quantity?: number;
+      unitPrice?: string | number;
+      service?: { itemName?: string; serviceType?: string } | null;
+    }>;
     customer: {
       name: string;
       phone: string;
@@ -57,6 +71,7 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
     taskId: string;
     kind: 'PICKUP_ONLY' | 'DROP_UPI' | 'DROP_CASH';
   } | null>(null);
+  const [openQrTaskId, setOpenQrTaskId] = useState<string | null>(null);
   const hasLoadedRef = useRef(false);
   const inFlightRef = useRef(false);
 
@@ -75,7 +90,15 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
         bypassCache: true,
       });
       const list: RiderTask[] = Array.isArray(data) ? data : [];
-      setTasks(list.filter((t) => t.status !== 'COMPLETED' && t.status !== 'FAILED'));
+      setTasks(
+        list.filter(
+          (t) =>
+            t.status !== 'COMPLETED' &&
+            t.status !== 'FAILED' &&
+            t.order?.status !== 'DELIVERED' &&
+            t.order?.status !== 'CANCELLED',
+        ),
+      );
       hasLoadedRef.current = true;
     } catch (err: any) {
       setError(err?.message || 'Failed to load tasks.');
@@ -251,15 +274,54 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
                       {task.addressLine}, {task.pincode}
                     </p>
                     {isDrop && (
-                      <div className="mt-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs tabular-nums">
-                        <span className="text-slate-600">
-                          {task.order.items?.reduce((s, it) => s + Number(it.quantity || 1), 0) ||
-                            0}{' '}
-                          item(s)
-                        </span>
-                        <span className="font-extrabold text-slate-900">
-                          Collect: ₹{balanceDue.toFixed(0)}
-                        </span>
+                      <div className="mt-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-xs tabular-nums">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-600">
+                            {task.order.items?.reduce((s, it) => s + Number(it.quantity || 1), 0) ||
+                              0}{' '}
+                            item(s)
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {task.order.publicToken && (
+                              <a
+                                href={`/track/${encodeURIComponent(task.order.publicToken)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#4F46E5] hover:underline"
+                              >
+                                <span>View Bill</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                            <span className="font-extrabold text-slate-900">
+                              {balanceDue > 0 ? `Collect: ₹${balanceDue.toFixed(0)}` : 'Paid'}
+                            </span>
+                          </div>
+                        </div>
+                        {Array.isArray(task.order.items) && task.order.items.length > 0 && (
+                          <div className="pt-1 border-t border-slate-200/70 space-y-0.5 text-[11px] text-slate-600">
+                            {task.order.items.slice(0, 4).map((it, idx) => (
+                              <div key={it.id || idx} className="flex items-center justify-between gap-2">
+                                <span className="truncate">
+                                  {Number(it.quantity || 1)}×{' '}
+                                  {String(it.service?.itemName || 'Garment').replace(
+                                    /^\[ARCHIVED\]\s*/,
+                                    '',
+                                  )}
+                                  {it.service?.serviceType ? ` (${it.service.serviceType})` : ''}
+                                </span>
+                                <span className="shrink-0 font-semibold text-slate-700">
+                                  ₹{Math.round(Number(it.unitPrice || 0) * Number(it.quantity || 1))}
+                                </span>
+                              </div>
+                            ))}
+                            {task.order.items.length > 4 && (
+                              <p className="text-[10px] text-slate-400">
+                                +{task.order.items.length - 4} more item(s)
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -305,7 +367,41 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
                       </p>
                     </div>
                   ) : isDrop ? (
-                    <div className="space-y-2 pt-0.5">
+                    <div className="space-y-2.5 pt-0.5">
+                      {balanceDue > 0 && (
+                        <div className="space-y-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenQrTaskId((prev) => (prev === task.id ? null : task.id))
+                            }
+                            className={`w-full py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                              openQrTaskId === task.id
+                                ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4338CA]'
+                                : 'bg-white border-indigo-200 hover:bg-indigo-50 text-[#4338CA]'
+                            }`}
+                          >
+                            <QrCode className="w-4 h-4" />
+                            <span>
+                              {openQrTaskId === task.id
+                                ? 'Hide Store UPI QR'
+                                : `Show Store UPI QR (₹${balanceDue.toFixed(0)})`}
+                            </span>
+                          </button>
+
+                          {openQrTaskId === task.id && (
+                            <UpiQrCode
+                              upiId={task.tenant?.upiVpa || ''}
+                              payeeName={task.tenant?.name || storeName || 'VastraDesk Store'}
+                              amount={balanceDue}
+                              orderNumber={task.order.orderNumber}
+                              compact
+                              showPayAppButton={false}
+                            />
+                          )}
+                        </div>
+                      )}
+
                       {confirmAction?.taskId === task.id ? (
                         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
                           <p className="text-xs font-bold text-emerald-950 text-center">
@@ -337,27 +433,33 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            disabled={busyId === task.id}
-                            onClick={() =>
-                              setConfirmAction({ taskId: task.id, kind: 'DROP_UPI' })
-                            }
-                            className="py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold disabled:opacity-60 transition"
-                          >
-                            Paid via UPI
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === task.id}
-                            onClick={() =>
-                              setConfirmAction({ taskId: task.id, kind: 'DROP_CASH' })
-                            }
-                            className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60 transition"
-                          >
-                            Paid via Cash
-                          </button>
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-medium text-slate-500 text-center">
+                            At customer&apos;s doorstep? Hand over clothes &amp; collect ₹
+                            {balanceDue.toFixed(0)} first, then confirm payment:
+                          </p>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={busyId === task.id}
+                              onClick={() =>
+                                setConfirmAction({ taskId: task.id, kind: 'DROP_UPI' })
+                              }
+                              className="py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold disabled:opacity-60 transition"
+                            >
+                              Paid via UPI
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === task.id}
+                              onClick={() =>
+                                setConfirmAction({ taskId: task.id, kind: 'DROP_CASH' })
+                              }
+                              className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60 transition"
+                            >
+                              Paid via Cash
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

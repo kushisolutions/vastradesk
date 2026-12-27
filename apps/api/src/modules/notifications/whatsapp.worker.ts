@@ -313,16 +313,22 @@ export class WhatsAppWorker implements OnModuleInit {
 
     const deliveryTasks = Array.isArray(order?.deliveryTasks) ? order.deliveryTasks : [];
     const pickupTask = deliveryTasks.find((t: any) => t?.type === 'PICKUP');
-    const dropTask = deliveryTasks.find((t: any) => t?.type === 'DROP');
     const inquiry = order?.pickupInquiry || null;
     const slotDateRaw = pickupTask?.slotDate || inquiry?.preferredDate || order?.createdAt;
-    const slotWindowRaw = String(pickupTask?.slotWindow || inquiry?.slotWindow || 'Scheduled').trim();
-    const pickupSlotDisplay = `${this.formatDate(slotDateRaw)} (${slotWindowRaw})`;
-    const isDropInProgress =
-      dropTask && (dropTask.status === 'EN_ROUTE' || dropTask.status === 'ASSIGNED' || dropTask.status === 'PENDING');
-    const riderStageText = isDropInProgress
-      ? 'on the way to deliver your clothes'
-      : 'on the way to pick up your laundry bag';
+    const slotWindowUpper = String(
+      pickupTask?.slotWindow || inquiry?.slotWindow || '',
+    )
+      .trim()
+      .toUpperCase();
+    const slotWindowHuman =
+      slotWindowUpper === 'MORNING'
+        ? 'Morning (8 AM – 12 PM)'
+        : slotWindowUpper === 'AFTERNOON'
+          ? 'Afternoon (12 PM – 4 PM)'
+          : slotWindowUpper === 'EVENING'
+            ? 'Evening (4 PM – 8 PM)'
+            : slotWindowUpper || 'Scheduled';
+    const pickupSlotDisplay = `${this.formatDate(slotDateRaw)} · ${slotWindowHuman}`;
 
     return {
       businessName,
@@ -363,7 +369,6 @@ export class WhatsAppWorker implements OnModuleInit {
       deliveredDateStr,
       rackLocation,
       pickupSlotDisplay,
-      riderStageText,
     };
   }
 
@@ -889,7 +894,7 @@ export class WhatsAppWorker implements OnModuleInit {
             ? this.buildTemplateParams(ctx, event, expectedCount)
             : bodyParams;
         this.logger.warn(
-          `Template "${templateName}" expected ${expectedCount || 'adjusted'} params for ${order.orderNumber}; retrying with aligned details.`,
+          `Template "${templateName}" param mismatch for ${order.orderNumber} (${detailText}); retrying${/button/i.test(detailText) ? ' without dynamic URL button parameter (check Meta template URL type is Dynamic with {{1}})' : ''}.`,
         );
         try {
           result = await this.postTemplateMessage({

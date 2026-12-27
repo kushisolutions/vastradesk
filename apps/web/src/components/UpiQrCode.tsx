@@ -7,6 +7,7 @@ interface UpiQrCodeProps {
   amount?: number;
   orderNumber: string;
   compact?: boolean;
+  showPayAppButton?: boolean;
 }
 
 export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
@@ -15,6 +16,7 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
   amount,
   orderNumber,
   compact = false,
+  showPayAppButton = true,
 }) => {
   const [copied, setCopied] = useState(false);
   const [imgError, setImgError] = useState(false);
@@ -32,11 +34,11 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
           <div>
             <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
               {hasAmount
-                ? `Pay ₹${numericAmount.toLocaleString('en-IN')} at store pickup`
-                : 'Pay at store pickup'}
+                ? `Pay ₹${numericAmount.toLocaleString('en-IN')} via Cash or Store UPI`
+                : 'Pay via Cash or Store UPI'}
             </p>
             <p className="text-xs text-amber-700 dark:text-amber-300/80 mt-0.5">
-              Store UPI ID is not configured yet. Add your store UPI ID in Profile Settings to display an instant scannable QR code here.
+              Store UPI ID is not configured yet. Add the store UPI ID in Profile Settings to show a scannable QR code here.
             </p>
           </div>
         </div>
@@ -88,11 +90,28 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
         )}
       </div>
 
-      <p className="text-xs text-slate-500 dark:text-slate-400 mt-2.5">
+      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 mt-2.5">
+        {payeeName}
+        {hasAmount ? ` · ₹${Math.round(numericAmount).toLocaleString('en-IN')}` : ''}
+      </p>
+      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
         GPay · PhonePe · Paytm · BHIM
       </p>
 
       <div className="mt-3 flex flex-col sm:flex-row items-center justify-center gap-2">
+        {showPayAppButton && (
+          <a
+            href={upiUri}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>
+              {hasAmount
+                ? `Pay ₹${Math.round(numericAmount).toLocaleString('en-IN')} via UPI App`
+                : 'Pay via UPI App'}
+            </span>
+          </a>
+        )}
         <button
           type="button"
           onClick={handleCopyUpi}

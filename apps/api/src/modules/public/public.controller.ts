@@ -638,7 +638,14 @@ export class PublicController {
 
   @Get('track/:token')
   async trackOrder(@Param('token') token: string) {
-    const cleanToken = String(token || '').trim();
+    let cleanToken = String(token || '').trim();
+    try {
+      cleanToken = decodeURIComponent(cleanToken);
+    } catch {
+      // Keep original token if already decoded or malformed
+    }
+    // Meta dynamic URL templates sometimes include literal "{{1}}" before the appended token
+    cleanToken = cleanToken.replace(/^(?:\{\{\d+\}\})+/g, '').trim();
     if (!cleanToken) {
       throw new NotFoundException('Order tracking link is invalid.');
     }
