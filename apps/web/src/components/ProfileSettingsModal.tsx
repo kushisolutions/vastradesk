@@ -77,6 +77,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [staffName, setStaffName] = useState('');
   const [staffPhone, setStaffPhone] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
+  const [staffType, setStaffType] = useState<'COUNTER_STAFF' | 'DELIVERY_PARTNER'>(
+    'COUNTER_STAFF',
+  );
   const [creatingStaff, setCreatingStaff] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -104,9 +107,18 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const remainingQuota = Math.max(0, totalQuota - waUsed);
 
   const maxStaffCount = planSummary.maxStaff;
-  const activeStaffCount = staffList.filter((m) => m.isActive !== false).length;
+  const activeCounterStaffCount = staffList.filter(
+    (m) => m.isActive !== false && !m.isDeliveryPartner,
+  ).length;
+  const activePartnerCount = staffList.filter(
+    (m) => m.isActive !== false && Boolean(m.isDeliveryPartner),
+  ).length;
+  const activeStaffCount = activeCounterStaffCount;
   const staffCapReached =
-    currentTier !== 'PRO' && maxStaffCount < 999 && activeStaffCount >= maxStaffCount;
+    staffType === 'COUNTER_STAFF' &&
+    currentTier !== 'PRO' &&
+    maxStaffCount < 999 &&
+    activeCounterStaffCount >= maxStaffCount;
 
   useEffect(() => {
     if (!open) return;
@@ -320,6 +332,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           name: staffName.trim(),
           phone: staffPhone.replace(/\D/g, '').slice(0, 10),
           password: staffPassword.trim(),
+          staffType,
         }),
       });
       setSharedCredential({
@@ -331,7 +344,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       setStaffPhone('');
       setStaffPassword('');
       await loadStaff();
-      toast.success('Staff Added', `${created.name} can now sign in.`);
+      toast.success(
+        staffType === 'DELIVERY_PARTNER' ? 'Delivery Partner Added' : 'Staff Added',
+        staffType === 'DELIVERY_PARTNER'
+          ? `${created.name} can sign in at /rider (Delivery Run Sheet only).`
+          : `${created.name} can now sign in.`,
+      );
     } catch (err: any) {
       const msg = err?.message || 'Could not create staff login.';
       setErrorMessage(msg);
@@ -684,14 +702,15 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
           {section === 'staff' && isStoreOwner && (
             <div className="space-y-4">
-              <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 flex items-center justify-between text-xs">
+              <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-slate-700">
-                  Plan Staff Allocation ({planVisual.shortLabel})
+                  Team Allocation ({planVisual.shortLabel})
                 </span>
                 <span className="font-extrabold text-[#4338CA] tabular-nums">
                   {activeStaffCount} /{' '}
-                  {currentTier === 'PRO' || maxStaffCount >= 999 ? 'Unlimited' : maxStaffCount} active
-                  staff
+                  {currentTier === 'PRO' || maxStaffCount >= 999 ? 'Unlimited' : maxStaffCount}{' '}
+                  counter staff · {activePartnerCount} delivery partner
+                  {activePartnerCount === 1 ? '' : 's'}
                 </span>
               </div>
 
@@ -741,10 +760,41 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 onSubmit={handleAddStaff}
                 className="p-4 rounded-2xl border border-slate-200 bg-[#F8FAFC] space-y-3"
               >
-                <p className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
-                  <UserPlus className="w-4 h-4 text-[#4F46E5]" />
-                  <span>{tr('Add Counter Staff', lang)}</span>
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1.5">
+                    <UserPlus className="w-4 h-4 text-[#4F46E5]" />
+                    <span>Add Team Member</span>
+                  </p>
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setStaffType('COUNTER_STAFF')}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                        staffType === 'COUNTER_STAFF'
+                          ? 'bg-[#4F46E5] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Counter Staff
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStaffType('DELIVERY_PARTNER')}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                        staffType === 'DELIVERY_PARTNER'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Delivery Partner
+                    </button>
+                  </div>
+                </div>
+                {staffType === 'DELIVERY_PARTNER' && (
+                  <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
+                    Locked strictly to the mobile Delivery Run Sheet (/rider) — cannot view counter billing, orders, or reports.
+                  </p>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <input
                     type="text"
@@ -821,7 +871,18 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       ) : (
                         <>
                           <div>
-                            <p className="text-xs font-bold text-slate-900">{member.name}</p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-xs font-bold text-slate-900">{member.name}</p>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  member.isDeliveryPartner
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {member.isDeliveryPartner ? 'Delivery Partner' : 'Counter Staff'}
+                              </span>
+                            </div>
                             <p className="text-[11px] text-slate-500 tabular-nums">{member.phone}</p>
                           </div>
                           <div className="flex items-center gap-1.5 ml-auto">

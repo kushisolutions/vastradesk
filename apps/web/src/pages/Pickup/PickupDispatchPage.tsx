@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   CheckCircle2,
+  ClipboardEdit,
   Clock,
   Copy,
   ExternalLink,
@@ -12,11 +13,17 @@ import {
   Phone,
   RefreshCw,
   Search,
+  Share2,
   Truck,
+  UserCheck,
   X,
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
+import {
+  PickupOrderItemsModal,
+  type ExistingOrderLine,
+} from './PickupOrderItemsModal';
 
 interface PickupInquiry {
   id: string;
@@ -38,6 +45,13 @@ interface PickupInquiry {
     totalAmount: string | number;
     paidAmount: string | number;
     paymentStatus: string;
+    deliveryTasks?: Array<{
+      id: string;
+      type: 'PICKUP' | 'DROP';
+      status: string;
+      slotWindow: string;
+    }>;
+    items?: Array<{ id: string; quantity: number }>;
   } | null;
   createdAt: string;
 }
@@ -46,6 +60,7 @@ interface DeliveryTask {
   id: string;
   type: 'PICKUP' | 'DROP';
   status: 'PENDING' | 'ASSIGNED' | 'EN_ROUTE' | 'COMPLETED' | 'FAILED';
+  riderId?: string | null;
   addressLine: string;
   pincode: string;
   slotDate: string;
@@ -60,12 +75,20 @@ interface DeliveryTask {
     totalAmount: string | number;
     paidAmount?: string | number;
     paymentStatus: string;
+    notes?: string | null;
+    items?: ExistingOrderLine[];
     customer: {
       name: string;
       phone: string;
       address: string | null;
     };
   };
+}
+
+interface DeliveryPartnerOption {
+  id: string;
+  name: string;
+  phone: string;
 }
 
 interface RecentActionAlert {
@@ -95,6 +118,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [inquiries, setInquiries] = useState<PickupInquiry[]>([]);
   const [tasks, setTasks] = useState<DeliveryTask[]>([]);
+  const [partners, setPartners] = useState<DeliveryPartnerOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -102,6 +126,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedTrackId, setCopiedTrackId] = useState<string | null>(null);
   const [actionAlert, setActionAlert] = useState<RecentActionAlert | null>(null);
+  const [editingItemsTask, setEditingItemsTask] = useState<DeliveryTask | null>(null);
 
   const onPendingCountChangeRef = useRef(onPendingCountChange);
   onPendingCountChangeRef.current = onPendingCountChange;
@@ -118,7 +143,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
     }
     setError(null);
     try {
-      const [inqData, taskData] = await Promise.all([
+      const [inqData, taskData, partnerData] = await Promise.all([
         apiFetch('/api/v1/dispatch/inquiries', {
           suppress401Log: true,
           bypassCache: true,
@@ -127,11 +152,15 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
           suppress401Log: true,
           bypassCache: true,
         }),
+        apiFetch('/api/v1/dispatch/partners', {
+          suppress401Log: true,
+        }).catch(() => []),
       ]);
       const nextInquiries = Array.isArray(inqData) ? (inqData as PickupInquiry[]) : [];
       const nextTasks = Array.isArray(taskData) ? (taskData as DeliveryTask[]) : [];
       setInquiries(nextInquiries);
       setTasks(nextTasks);
+      setPartners(Array.isArray(partnerData) ? (partnerData as DeliveryPartnerOption[]) : []);
       hasLoadedRef.current = true;
       onPendingCountChangeRef.current?.(
         nextInquiries.filter((item) => item.status === 'PENDING').length,
@@ -164,43 +193,6 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
     setTimeout(() => setCopiedTrackId((prev) => (prev === key ? null : prev)), 2000);
   };
 
-  const handleScheduleDrop = async (task: DeliveryTask) => {
-    setBusyId(task.id);
-    setError(null);
-    try {
-      await apiFetch('/api/v1/dispatch/tasks/drop', {
-        method: 'POST',
-        body: JSON.stringify({
-          orderId: task.order.id,
-          addressLine: task.addressLine,
-          pincode: task.pincode,
-          slotWindow: 'EVENING',
-        }),
-      });
-      const trackUrl = buildTrackUrl(task.order.publicToken);
-      const due = Math.max(
-        0,
-        Number(task.order.totalAmount || 0) - Number(task.order.paidAmount || 0),
-      );
-      const dueLine = due > 0 ? ` Balance due: ₹${due.toFixed(0)} (UPI / Cash on drop).` : '';
-      const waText = `Hi ${task.order.customer.name}, great news! Your laundry order ${task.order.orderNumber} is READY for doorstep drop.${dueLine}${
-        trackUrl ? ` Track live status & pay via UPI: ${trackUrl}` : ''
-      }`;
-      setActionAlert({
-        title: `Drop scheduled for ${task.order.orderNumber}`,
-        subtitle: `Notify ${task.order.customer.name} on WhatsApp that their clothes are ready for delivery.`,
-        waUrl: buildWaUrl(task.order.customer.phone, waText),
-        trackUrl,
-        waButtonLabel: 'Send Ready & Drop WhatsApp',
-      });
-      await loadData({ silent: true });
-    } catch (err: any) {
-      setError(err?.message || 'Could not schedule drop task.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const handleCopyBookingLink = async () => {
     if (!storeCode) return;
     const url = `${window.location.origin}/p/${encodeURIComponent(storeCode)}`;
@@ -229,15 +221,15 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
       });
       const waText = `Hi ${inq.customerName}, your doorstep pickup${
         orderNum ? ` (${orderNum})` : ''
-      } for ${dateLabel} (${inq.slotWindow}) is CONFIRMED! Our rider will collect your bag shortly.${
+      } for ${dateLabel} (${inq.slotWindow}) is APPROVED! Our delivery partner will arrive during your chosen slot.${
         trackUrl ? ` Track live order status anytime: ${trackUrl}` : ''
       }`;
       setActionAlert({
-        title: `Pickup approved${orderNum ? ` · ${orderNum}` : ''}`,
-        subtitle: `Send ${inq.customerName} their confirmation & live order tracking link on WhatsApp.`,
+        title: `Pickup approved${orderNum ? ` · ${orderNum}` : ''} & added to Rider Queue`,
+        subtitle: `WhatsApp approval alert triggered for ${inq.customerName} (+91 ${inq.customerPhone}). You can also share directly below.`,
         waUrl: buildWaUrl(inq.customerPhone, waText),
         trackUrl,
-        waButtonLabel: 'Send Confirmation + Track Link on WhatsApp',
+        waButtonLabel: 'Share on WhatsApp',
       });
       await loadData({ silent: true });
     } catch (err: any) {
@@ -258,6 +250,134 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
       await loadData({ silent: true });
     } catch (err: any) {
       setError(err?.message || 'Could not reject request.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveOrderItems = async (payload: {
+    items: Array<{
+      serviceId: string;
+      quantity: number;
+      weightKg?: number;
+      unitPrice: number;
+      pricingUnit: 'PIECE' | 'KG';
+    }>;
+    notes?: string;
+  }) => {
+    if (!editingItemsTask) return;
+    setBusyId(editingItemsTask.id);
+    setError(null);
+    try {
+      const updated = await apiFetch(
+        `/api/v1/dispatch/orders/${encodeURIComponent(editingItemsTask.order.id)}/items`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      );
+      const trackUrl = buildTrackUrl(updated?.publicToken || editingItemsTask.order.publicToken);
+      const total = Math.round(Number(updated?.totalAmount || 0));
+      const waText = `Hi ${editingItemsTask.order.customer.name}, your pickup order ${editingItemsTask.order.orderNumber} has been itemized. Estimated bill: ₹${total}.${
+        trackUrl ? ` View itemized bill & track status: ${trackUrl}` : ''
+      }`;
+      setActionAlert({
+        title: `Bill estimated (₹${total}) for ${editingItemsTask.order.orderNumber}`,
+        subtitle: `WhatsApp estimated bill alert sent to ${editingItemsTask.order.customer.name}.`,
+        waUrl: buildWaUrl(editingItemsTask.order.customer.phone, waText),
+        trackUrl,
+        waButtonLabel: 'Share Bill on WhatsApp',
+      });
+      setEditingItemsTask(null);
+      await loadData({ silent: true });
+    } catch (err: any) {
+      setError(err?.message || 'Could not update order items.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAssignPartner = async (taskId: string, riderId: string) => {
+    setBusyId(taskId);
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/dispatch/tasks/${encodeURIComponent(taskId)}/assign`, {
+        method: 'PATCH',
+        body: JSON.stringify({ riderId: riderId || null }),
+      });
+      await loadData({ silent: true });
+    } catch (err: any) {
+      setError(err?.message || 'Could not assign delivery partner.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleShareSingleStopLink = async (task: DeliveryTask) => {
+    setBusyId(task.id);
+    setError(null);
+    try {
+      const res = await apiFetch(
+        `/api/v1/dispatch/tasks/${encodeURIComponent(task.id)}/share-link`,
+        { method: 'POST' },
+      );
+      const stopUrl = res?.path
+        ? `${window.location.origin}${res.path}`
+        : String(res?.url || '');
+      const assignedPartner = partners.find((p) => p.id === task.riderId);
+      const partnerPhone = assignedPartner?.phone
+        ? `91${assignedPartner.phone.replace(/\D/g, '').slice(-10)}`
+        : '';
+      const stopMsg = `${task.type} STOP · ${task.order.orderNumber}\nCustomer: ${task.order.customer.name} (+91 ${task.order.customer.phone})\nAddress: ${task.addressLine}, ${task.pincode} (${task.slotWindow})\nOpen single-stop link (valid 24h, no login needed): ${stopUrl}`;
+      const waHref = partnerPhone
+        ? `https://wa.me/${partnerPhone}?text=${encodeURIComponent(stopMsg)}`
+        : `https://wa.me/?text=${encodeURIComponent(stopMsg)}`;
+      setActionAlert({
+        title: `24-hour single-stop link ready for ${task.order.orderNumber} (${task.type})`,
+        subtitle:
+          'No login required — scoped strictly to this single stop. Send to any delivery partner on WhatsApp or copy the link.',
+        waUrl: waHref,
+        trackUrl: stopUrl,
+        waButtonLabel: assignedPartner
+          ? `Send Stop to ${assignedPartner.name}`
+          : 'Send Stop via WhatsApp',
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Could not generate delivery stop link.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMarkReadyForDrop = async (task: DeliveryTask) => {
+    setBusyId(task.id);
+    setError(null);
+    try {
+      await apiFetch(
+        `/api/v1/dispatch/orders/${encodeURIComponent(task.order.id)}/ready`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ slotWindow: 'EVENING' }),
+        },
+      );
+      const trackUrl = buildTrackUrl(task.order.publicToken);
+      const due = Math.max(
+        0,
+        Number(task.order.totalAmount || 0) - Number(task.order.paidAmount || 0),
+      );
+      const waText = `Hi ${task.order.customer.name}, great news! Your laundry order ${task.order.orderNumber} is READY for doorstep drop.${
+        due > 0 ? ` Balance due: ₹${due.toFixed(0)} (UPI / Cash on drop).` : ''
+      }${trackUrl ? ` Track delivery & pay via UPI: ${trackUrl}` : ''}`;
+      setActionAlert({
+        title: `${task.order.orderNumber} marked Ready & added to Rider Drop Queue`,
+        subtitle: `WhatsApp Ready-for-Drop alert sent to ${task.order.customer.name}.`,
+        waUrl: buildWaUrl(task.order.customer.phone, waText),
+        trackUrl,
+        waButtonLabel: 'Share Ready Alert',
+      });
+      await loadData({ silent: true });
+    } catch (err: any) {
+      setError(err?.message || 'Could not mark order Ready for Drop.');
     } finally {
       setBusyId(null);
     }
@@ -301,14 +421,14 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
 
   return (
     <div className="max-w-[1440px] mx-auto px-3 sm:px-7 py-3.5 sm:py-6 space-y-3.5 sm:space-y-5">
-      {/* Header & Actions (matches Orders & Rack Tracking) */}
+      {/* Header & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
             Pickup &amp; Drop Dispatch
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Approve online doorstep pickup requests in 1 tap and manage rider stops.
+            Approve pickups, update collected items &amp; bills, and dispatch rider drops with automated WhatsApp alerts.
           </p>
         </div>
 
@@ -357,7 +477,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
         </div>
       </div>
 
-      {/* Filter & Tab Bar Card (matches OrdersPage) */}
+      {/* Filter & Tab Bar Card */}
       <div className="bg-white border border-slate-200/80 rounded-2xl p-3.5 shadow-2xs space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -393,7 +513,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                   : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
-              <span>Rider Tasks</span>
+              <span>Rider Queue &amp; Billing</span>
               <span
                 className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold leading-none ${
                   tab === 'TASKS' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
@@ -538,7 +658,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
                 {inquiries.length === 0
-                  ? `Share your booking link ${storeCode ? `/p/${storeCode}` : '/pickup'} with customers to receive zero-fee doorstep pickup bookings.`
+                  ? `Share your booking link ${storeCode ? `/p/${storeCode}` : '/pickup'} with customers to receive doorstep pickup bookings.`
                   : 'Try clearing your search or switching the status filter.'}
               </p>
             </div>
@@ -550,25 +670,31 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                 month: 'short',
               });
               const trackUrl = buildTrackUrl(inq.order?.publicToken);
-              const orderStatus = String(inq.order?.status || '').toUpperCase();
-              const isOrderReady = orderStatus === 'READY';
-              const dueAmount = inq.order
-                ? Math.max(
-                    0,
-                    Number(inq.order.totalAmount || 0) - Number(inq.order.paidAmount || 0),
-                  )
-                : 0;
+              const pickupTask = inq.order?.deliveryTasks?.find((t) => t.type === 'PICKUP');
+              const dropTask = inq.order?.deliveryTasks?.find((t) => t.type === 'DROP');
+              const stageBadge = !inq.order
+                ? null
+                : dropTask?.status === 'COMPLETED' || inq.order.status === 'DELIVERED'
+                  ? 'Completed'
+                  : dropTask?.status === 'EN_ROUTE'
+                    ? 'Rider Out for Drop'
+                    : dropTask
+                      ? 'Ready · In Drop Queue'
+                      : pickupTask?.status === 'COMPLETED'
+                        ? (inq.order.items?.length || 0) > 0
+                          ? `In Process · ₹${Math.round(Number(inq.order.totalAmount || 0))}`
+                          : 'Bag Picked Up · Needs Items'
+                        : pickupTask?.status === 'EN_ROUTE'
+                          ? 'Rider En Route'
+                          : 'In Rider Pickup Queue';
+
               const waConfirmUrl = buildWaUrl(
                 inq.customerPhone,
-                isOrderReady
-                  ? `Hi ${inq.customerName}, great news! Your order ${inq.order?.orderNumber || ''} is READY for pickup/delivery.${
-                      dueAmount > 0 ? ` Balance due: ₹${dueAmount.toFixed(0)}.` : ''
-                    }${trackUrl ? ` Track status & pay via UPI: ${trackUrl}` : ''}`
-                  : `Hi ${inq.customerName}, your pickup request${
-                      inq.order?.orderNumber ? ` (${inq.order.orderNumber})` : ''
-                    } for ${dateLabel} (${inq.slotWindow}) is confirmed! Our rider will reach you shortly.${
-                      trackUrl ? ` Track live order status anytime: ${trackUrl}` : ''
-                    }`,
+                `Hi ${inq.customerName}, your pickup request${
+                  inq.order?.orderNumber ? ` (${inq.order.orderNumber})` : ''
+                } for ${dateLabel} (${inq.slotWindow}) is approved!${
+                  trackUrl ? ` Track live status anytime: ${trackUrl}` : ''
+                }`,
               );
 
               return (
@@ -594,7 +720,8 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       </span>
                       {inq.order?.orderNumber && (
                         <span className="px-2 py-0.5 rounded-md bg-[#EEF2FF] text-[#4338CA] border border-[#C7D2FE] text-[10px] font-bold tabular-nums">
-                          {inq.order.orderNumber} · {inq.order.status}
+                          {inq.order.orderNumber}
+                          {stageBadge ? ` · ${stageBadge}` : ''}
                         </span>
                       )}
                     </div>
@@ -643,6 +770,16 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       </>
                     ) : (
                       <>
+                        {inq.status === 'APPROVED' && (
+                          <button
+                            type="button"
+                            onClick={() => setTab('TASKS')}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EEF2FF] text-[#4338CA] text-xs font-bold hover:bg-indigo-100 transition"
+                          >
+                            <Truck className="w-3.5 h-3.5" />
+                            <span>Manage in Queue</span>
+                          </button>
+                        )}
                         {trackUrl && (
                           <a
                             href={trackUrl}
@@ -651,7 +788,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
                           >
                             <ExternalLink className="w-3.5 h-3.5 text-[#4F46E5]" />
-                            <span>Live Track</span>
+                            <span>Track</span>
                           </a>
                         )}
                         <a
@@ -661,7 +798,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
-                          <span>{isOrderReady ? 'WhatsApp Ready' : 'WhatsApp Track Link'}</span>
+                          <span>WhatsApp</span>
                         </a>
                       </>
                     )}
@@ -679,10 +816,10 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                 <Navigation className="w-5 h-5" />
               </div>
               <p className="text-sm font-extrabold text-slate-900">
-                {tasks.length === 0 ? 'No rider tasks assigned yet' : 'No matching rider tasks'}
+                {tasks.length === 0 ? 'No rider tasks yet' : 'No matching rider tasks'}
               </p>
               <p className="text-xs text-slate-500">
-                Approve a pickup request to automatically create a doorstep pickup task.
+                Approve a pickup request to send it to the Rider Queue automatically.
               </p>
             </div>
           ) : (
@@ -696,12 +833,31 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                   t.type === 'DROP' &&
                   t.status !== 'FAILED',
               );
-              const canScheduleDrop =
+              const itemCount =
+                task.order.items?.reduce((s, it) => s + Number(it.quantity || 1), 0) || 0;
+              const orderTotal = Math.round(Number(task.order.totalAmount || 0));
+              const hasEstimatedBill = itemCount > 0 && orderTotal > 0;
+              const isOrderClosed =
+                task.order.status === 'DELIVERED' || task.order.status === 'CANCELLED';
+
+              // Step 6b-7: Store owner can add/update items once rider picks up (or before drop completes)
+              const canEditItems =
                 task.type === 'PICKUP' &&
                 task.status === 'COMPLETED' &&
+                !isOrderClosed &&
+                task.order.status !== 'READY';
+
+              // Step 8: Store owner can ONLY mark Ready for Drop AFTER bag is picked up AND bill is estimated
+              const canMarkReadyForDrop =
+                task.type === 'PICKUP' &&
+                task.status === 'COMPLETED' &&
+                hasEstimatedBill &&
                 !hasDropForOrder &&
-                task.order.status !== 'DELIVERED' &&
-                task.order.status !== 'CANCELLED';
+                !isOrderClosed;
+
+              const awaitingRiderPickup =
+                task.type === 'PICKUP' && task.status !== 'COMPLETED';
+
               const trackUrl = buildTrackUrl(task.order.publicToken);
               const due = Math.max(
                 0,
@@ -711,14 +867,14 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
               const taskWaUrl = buildWaUrl(
                 task.order.customer.phone,
                 isReadyOrDrop
-                  ? `Hi ${task.order.customer.name}, great news! Your order ${task.order.orderNumber} is READY for doorstep drop/pickup.${
+                  ? `Hi ${task.order.customer.name}, great news! Your order ${task.order.orderNumber} is READY for doorstep drop.${
                       due > 0 ? ` Balance due: ₹${due.toFixed(0)} (UPI / Cash).` : ''
                     }${trackUrl ? ` Track live status & pay via UPI: ${trackUrl}` : ''}`
                   : task.status === 'COMPLETED'
-                    ? `Hi ${task.order.customer.name}, we have picked up your laundry bag (${task.order.orderNumber}) and started processing it.${
-                        trackUrl ? ` Track live status anytime: ${trackUrl}` : ''
-                      }`
-                    : `Hi ${task.order.customer.name}, your doorstep pickup (${task.order.orderNumber}) for ${task.slotWindow} is confirmed!${
+                    ? `Hi ${task.order.customer.name}, we have picked up your laundry bag (${task.order.orderNumber})${
+                        orderTotal > 0 ? ` (Est. bill: ₹${orderTotal})` : ''
+                      }.${trackUrl ? ` Track live status anytime: ${trackUrl}` : ''}`
+                    : `Hi ${task.order.customer.name}, our delivery partner is scheduled for your doorstep pickup (${task.order.orderNumber}) for ${task.slotWindow}.${
                         trackUrl ? ` Track live status anytime: ${trackUrl}` : ''
                       }`,
               );
@@ -738,11 +894,26 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                         className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
                           task.status === 'COMPLETED'
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-indigo-50 text-[#4338CA] border border-indigo-200'
+                            : task.status === 'EN_ROUTE'
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : 'bg-indigo-50 text-[#4338CA] border border-indigo-200'
                         }`}
                       >
-                        {task.status}
+                        {task.status === 'EN_ROUTE' ? 'RIDER EN ROUTE' : task.status}
                       </span>
+                      {hasEstimatedBill ? (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 text-[10px] font-bold tabular-nums">
+                          {itemCount} pcs · ₹{orderTotal}
+                        </span>
+                      ) : (
+                        task.type === 'PICKUP' && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                            {awaitingRiderPickup
+                              ? 'Awaiting Rider Pickup'
+                              : 'Bill Pending · Add Items'}
+                          </span>
+                        )
+                      )}
                       {task.collectedMode && (
                         <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
                           Paid ({task.collectedMode})
@@ -755,27 +926,75 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                     <p className="text-xs text-slate-500">
                       {task.addressLine} ({task.pincode}) · {task.slotWindow}
                     </p>
+                    {task.status !== 'COMPLETED' && task.status !== 'FAILED' && partners.length > 0 && (
+                      <div className="pt-1 flex items-center gap-2">
+                        <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <select
+                          aria-label={`Assign delivery partner for ${task.order.orderNumber}`}
+                          disabled={busyId === task.id}
+                          value={task.riderId || ''}
+                          onChange={(e) => void handleAssignPartner(task.id, e.target.value)}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-700 focus:outline-none focus:border-[#4F46E5]"
+                        >
+                          <option value="">Any Delivery Partner</option>
+                          {partners.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.phone})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
+
                   <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    {canScheduleDrop && (
+                    {task.status !== 'COMPLETED' && task.status !== 'FAILED' && (
                       <button
                         type="button"
                         disabled={busyId === task.id}
-                        onClick={() => void handleScheduleDrop(task)}
+                        onClick={() => void handleShareSingleStopLink(task)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-60 text-[#4338CA] text-xs font-bold transition"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Send Stop Link</span>
+                      </button>
+                    )}
+                    {canEditItems && (
+                      <button
+                        type="button"
+                        disabled={busyId === task.id}
+                        onClick={() => setEditingItemsTask(task)}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                          hasEstimatedBill
+                            ? 'bg-white border border-slate-200 hover:bg-slate-50 text-slate-700'
+                            : 'bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-xs'
+                        }`}
+                      >
+                        <ClipboardEdit className="w-3.5 h-3.5" />
+                        <span>{hasEstimatedBill ? 'Edit Items' : 'Add Items & Bill'}</span>
+                      </button>
+                    )}
+
+                    {canMarkReadyForDrop && (
+                      <button
+                        type="button"
+                        disabled={busyId === task.id}
+                        onClick={() => void handleMarkReadyForDrop(task)}
                         className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
                       >
                         <PackageCheck className="w-3.5 h-3.5" />
-                        <span>Schedule Drop</span>
+                        <span>Mark Ready for Drop</span>
                       </button>
                     )}
+
                     <a
                       href={taskWaUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 text-xs font-bold transition"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-700 text-xs font-bold transition"
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
-                      <span>{isReadyOrDrop ? 'WhatsApp Ready' : 'WhatsApp'}</span>
+                      <span>WhatsApp</span>
                     </a>
                     {trackUrl && (
                       <a
@@ -792,7 +1011,7 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       href={mapsUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition"
                     >
                       <MapPin className="w-3.5 h-3.5 text-[#4F46E5]" />
                       <span>Maps</span>
@@ -804,6 +1023,18 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
           )}
         </div>
       )}
+
+      <PickupOrderItemsModal
+        open={Boolean(editingItemsTask)}
+        orderNumber={editingItemsTask?.order.orderNumber || ''}
+        customerName={editingItemsTask?.order.customer.name || ''}
+        initialItems={editingItemsTask?.order.items}
+        initialNotes={editingItemsTask?.order.notes}
+        submitLabel="Save Items & Send Bill Alert"
+        submitting={Boolean(editingItemsTask && busyId === editingItemsTask.id)}
+        onClose={() => setEditingItemsTask(null)}
+        onSubmit={handleSaveOrderItems}
+      />
     </div>
   );
 };

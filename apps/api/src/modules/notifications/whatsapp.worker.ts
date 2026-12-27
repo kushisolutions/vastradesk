@@ -7,12 +7,19 @@ import {
   consumeWhatsAppQuota,
   WhatsAppQuotaSnapshot,
 } from '../../common/billing/wa-quota.helper';
+import {
+  ALL_ORDER_WA_EVENTS,
+  buildWhatsAppTemplateParams,
+  composeWhatsAppAlertText,
+  OrderNotificationContext,
+  OrderWaEvent,
+  resolveWhatsAppParamCount,
+  resolveWhatsAppTemplateMeta,
+  WHATSAPP_ALERT_TEMPLATES,
+  WhatsAppTemplateHelpers,
+} from './whatsapp-templates.config';
 
-export type OrderWaEvent =
-  | 'ORDER_CREATED'
-  | 'ORDER_READY'
-  | 'ORDER_DELIVERED'
-  | 'PAYMENT_SUCCESSFUL';
+export { OrderWaEvent, OrderNotificationContext };
 
 export interface OrderWaEventPayload {
   tenantId: string;
@@ -29,55 +36,22 @@ export interface SendOrderNotificationResult {
   formattedMessage?: string;
 }
 
-interface OrderNotificationContext {
-  businessName: string;
-  storePhone: string;
-  storeAddress: string;
-  customerName: string;
-  orderNumber: string;
-  publicToken: string;
-  trackUrl: string;
-  feedbackToken: string;
-  feedbackUrl: string;
-  isProFeedbackActive: boolean;
-  totalPieces: number;
-  totalWeightKg: number;
-  itemLines: string[];
-  itemListCompact: string;
-  notesList: string[];
-  notesSummary: string;
-  hasNotes: boolean;
-  photoUrls: string[];
-  photoLinksCompact: string;
-  hasPhotos: boolean;
-  totalAmount: number;
-  advancePaid: number;
-  balanceDue: number;
-  totalFormatted: string;
-  advanceFormatted: string;
-  balanceFormatted: string;
-  paymentModeLabel: string;
-  isFullyPaid: boolean;
-  isPartiallyPaid: boolean;
-  paymentStatusLabel: string;
-  paymentParenSummary: string;
-  paymentSummaryLine: string;
-  isExpress: boolean;
-  priorityLabel: string;
-  expectedDeliveryStr: string;
-  deliveredDateStr: string;
-  rackLocation: string;
-}
-
 @Injectable()
 export class WhatsAppWorker implements OnModuleInit {
+  private static instance: WhatsAppWorker | null = null;
   private readonly logger = new Logger(WhatsAppWorker.name);
   private readonly inboundSessions = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
     @Optional() @Inject(EVENT_BUS) private readonly eventBus?: any,
-  ) {}
+  ) {
+    WhatsAppWorker.instance = this;
+  }
+
+  static getInstance(): WhatsAppWorker | null {
+    return WhatsAppWorker.instance;
+  }
 
   async onModuleInit() {
     const explicitSubscribe = process.env.WHATSAPP_EVENT_BUS_SUBSCRIBE?.trim().toLowerCase();
@@ -86,13 +60,7 @@ export class WhatsAppWorker implements OnModuleInit {
       (explicitSubscribe !== 'false' && !process.env.RABBITMQ_URL?.trim());
 
     if (shouldSubscribeEventBus && this.eventBus && typeof this.eventBus.subscribe === 'function') {
-      const events: OrderWaEvent[] = [
-        'ORDER_CREATED',
-        'ORDER_READY',
-        'ORDER_DELIVERED',
-        'PAYMENT_SUCCESSFUL',
-      ];
-      for (const evt of events) {
+      for (const evt of ALL_ORDER_WA_EVENTS) {
         await this.eventBus
           .subscribe(evt, async (payload: OrderWaEventPayload) => {
             if (payload?.tenantId && payload?.orderId) {
@@ -143,20 +111,14 @@ export class WhatsAppWorker implements OnModuleInit {
     return cleaned || fallback;
   }
 
-  private getConfiguredParamCount(event: OrderWaEvent, defaultCount: number): number {
-    const envKey =
-      event === 'ORDER_CREATED'
-        ? 'META_WA_PARAMS_ORDER_CREATED'
-        : event === 'ORDER_READY'
-          ? 'META_WA_PARAMS_ORDER_READY'
-          : event === 'PAYMENT_SUCCESSFUL'
-            ? 'META_WA_PARAMS_PAYMENT_SUCCESSFUL'
-            : 'META_WA_PARAMS_ORDER_DELIVERED';
-    const raw = process.env[envKey]?.trim();
-    if (raw === undefined || raw === '') return defaultCount;
-    const parsed = Number(raw);
-    if (Number.isNaN(parsed) || parsed < 0) return defaultCount;
-    return Math.floor(parsed);
+  private getTemplateHelpers(): WhatsAppTemplateHelpers {
+    return {
+      formatInr: (amount) => this.formatInr(amount),
+      formatPlainAmount: (amount) => this.formatPlainAmount(amount),
+      formatDate: (value) => this.formatDate(value),
+      buildOwnerPaymentSummary: (ctx) => this.buildOwnerPaymentSummary(ctx),
+      sanitizeParam: (raw, fallback) => this.sanitizeMetaParam(raw, fallback),
+    };
   }
 
   private formatDate(value: Date | string | null | undefined): string {
@@ -349,6 +311,19 @@ export class WhatsAppWorker implements OnModuleInit {
     const hasPhotos = photoUrls.length > 0;
     const photoLinksCompact = hasPhotos ? photoUrls.slice(0, 3).join(', ') : '';
 
+    const deliveryTasks = Array.isArray(order?.deliveryTasks) ? order.deliveryTasks : [];
+    const pickupTask = deliveryTasks.find((t: any) => t?.type === 'PICKUP');
+    const dropTask = deliveryTasks.find((t: any) => t?.type === 'DROP');
+    const inquiry = order?.pickupInquiry || null;
+    const slotDateRaw = pickupTask?.slotDate || inquiry?.preferredDate || order?.createdAt;
+    const slotWindowRaw = String(pickupTask?.slotWindow || inquiry?.slotWindow || 'Scheduled').trim();
+    const pickupSlotDisplay = `${this.formatDate(slotDateRaw)} (${slotWindowRaw})`;
+    const isDropInProgress =
+      dropTask && (dropTask.status === 'EN_ROUTE' || dropTask.status === 'ASSIGNED' || dropTask.status === 'PENDING');
+    const riderStageText = isDropInProgress
+      ? 'on the way to deliver your clothes'
+      : 'on the way to pick up your laundry bag';
+
     return {
       businessName,
       storePhone,
@@ -387,6 +362,8 @@ export class WhatsAppWorker implements OnModuleInit {
       expectedDeliveryStr,
       deliveredDateStr,
       rackLocation,
+      pickupSlotDisplay,
+      riderStageText,
     };
   }
 
@@ -420,67 +397,9 @@ export class WhatsAppWorker implements OnModuleInit {
     return true;
   }
 
-  composeOrderReceivedMessage(ctx: OrderNotificationContext): string {
-    const itemsDisplay = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
-    const lines = [
-      `Hello *${ctx.customerName}*,`,
-      ``,
-      `Your order *${ctx.orderNumber}* at *${ctx.businessName}* has been confirmed.`,
-      `• *Items:* ${itemsDisplay}`,
-      `• *Total Bill:* *${ctx.totalFormatted}*`,
-      `• *Expected Delivery:* ${ctx.expectedDeliveryStr}`,
-      ``,
-      `Tap *View Bill* below to track your order.`,
-    ];
-    return lines.join('\n');
-  }
-
-  composeReadyForPickupMessage(ctx: OrderNotificationContext): string {
-    const itemsDisplay = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
-    const lines = [
-      `Good news, *${ctx.customerName}*! ✨`,
-      ``,
-      `Your order *${ctx.orderNumber}* at *${ctx.businessName}* is ready for pickup.`,
-      `• *Items:* ${itemsDisplay}`,
-      `• *Balance Due:* *${ctx.balanceFormatted}*`,
-      ``,
-      `Tap *View Bill* below for full details.`,
-    ];
-    return lines.join('\n');
-  }
-
-  composeOrderDeliveredMessage(ctx: OrderNotificationContext): string {
-    const itemsDisplay = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
-    const paidAmount = ctx.isFullyPaid ? ctx.totalAmount : ctx.advancePaid;
-    const paidDisplay = this.formatInr(paidAmount);
-    const lines = [
-      `Thank you, *${ctx.customerName}*! ✨`,
-      ``,
-      `Order *${ctx.orderNumber}* from *${ctx.businessName}* has been delivered.`,
-      `• *Items:* ${itemsDisplay}`,
-      `• *Paid:* *${paidDisplay}*`,
-      ``,
-      `Tap *View Bill* below to view your receipt or share quick feedback 😊`,
-    ];
-    return lines.join('\n');
-  }
-
-  composePaymentSuccessfulMessage(ctx: OrderNotificationContext): string {
-    const summary = this.buildOwnerPaymentSummary(ctx);
-    const settledDate = this.formatDate(new Date());
-    return [
-      `Hi ${ctx.businessName}, Order #${ctx.orderNumber} is completed and payment is received.`,
-      `Summary: ${summary}`,
-      `Settled on: ${settledDate}`,
-    ].join('\n');
-  }
-
   renderMessageForEvent(tenant: any, order: any, event: OrderWaEvent): string {
     const ctx = this.buildOrderContext(tenant, order);
-    if (event === 'ORDER_CREATED') return this.composeOrderReceivedMessage(ctx);
-    if (event === 'ORDER_READY') return this.composeReadyForPickupMessage(ctx);
-    if (event === 'PAYMENT_SUCCESSFUL') return this.composePaymentSuccessfulMessage(ctx);
-    return this.composeOrderDeliveredMessage(ctx);
+    return composeWhatsAppAlertText(event, ctx, this.getTemplateHelpers());
   }
 
   private buildOwnerPaymentSummary(ctx: OrderNotificationContext): string {
@@ -518,9 +437,12 @@ export class WhatsAppWorker implements OnModuleInit {
         .trim()
         .toLowerCase() !== 'false';
     if (!enableDefaultHeader) return '';
-    const publicBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in')
+    const rawBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in')
       .trim()
       .replace(/\/$/, '');
+    const publicBase = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawBase)
+      ? 'https://vastradesk.co.in'
+      : rawBase;
     return `${publicBase}/VastraDesklogo.jpeg`;
   }
 
@@ -545,7 +467,8 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     includeFeedbackButton: boolean,
   ): Array<Record<string, any>> {
-    if (event === 'PAYMENT_SUCCESSFUL') return [];
+    const templateCfg = WHATSAPP_ALERT_TEMPLATES[event];
+    if (!templateCfg.includeTrackButton) return [];
     if (!this.areTemplateButtonsEnabled()) return [];
     const buttons: Array<Record<string, any>> = [];
     const tokenParam = this.sanitizeMetaParam(ctx.publicToken, 'order');
@@ -557,7 +480,7 @@ export class WhatsAppWorker implements OnModuleInit {
     });
 
     if (
-      event === 'ORDER_DELIVERED' &&
+      templateCfg.supportsProFeedbackButton &&
       includeFeedbackButton &&
       ctx.isProFeedbackActive &&
       ctx.feedbackToken
@@ -577,91 +500,13 @@ export class WhatsAppWorker implements OnModuleInit {
     event: OrderWaEvent,
     paramCount: number,
   ): string[] {
-    if (event === 'PAYMENT_SUCCESSFUL') {
-      const ordered4 = [
-        ctx.businessName,
-        ctx.orderNumber,
-        this.buildOwnerPaymentSummary(ctx),
-        this.formatDate(new Date()),
-      ];
-      return ordered4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
-    }
-
-    const itemsSummary = ctx.itemListCompact || `${ctx.totalPieces} item(s)`;
-    const plainTotal = this.formatPlainAmount(ctx.totalAmount);
-    const plainPaid = this.formatPlainAmount(ctx.isFullyPaid ? ctx.totalAmount : ctx.advancePaid);
-    const plainBalance = this.formatPlainAmount(ctx.balanceDue);
-
-    if (this.isAmazonTemplateStyle()) {
-      if (event === 'ORDER_CREATED') {
-        const orderedAmazon9 = [
-          ctx.businessName,
-          ctx.customerName,
-          ctx.orderNumber,
-          String(ctx.totalPieces),
-          plainTotal,
-          this.formatPlainAmount(ctx.advancePaid),
-          plainBalance,
-          ctx.expectedDeliveryStr,
-          ctx.isExpress ? 'Express Priority' : 'Standard',
-          ctx.businessName,
-        ];
-        return orderedAmazon9.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
-      }
-
-      if (event === 'ORDER_READY') {
-        const orderedAmazon4 = [
-          ctx.customerName,
-          ctx.orderNumber,
-          ctx.businessName,
-          plainBalance,
-        ];
-        return orderedAmazon4.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
-      }
-
-      const paymentDisplay = ctx.isFullyPaid
-        ? `PAID (${ctx.totalFormatted}${ctx.paymentModeLabel ? ` via ${ctx.paymentModeLabel}` : ''})`
-        : `${ctx.paymentStatusLabel} (Due: ${ctx.balanceFormatted})`;
-      const orderedAmazon5 = [
-        ctx.businessName,
-        ctx.customerName,
-        ctx.orderNumber,
-        ctx.deliveredDateStr,
-        paymentDisplay,
-      ];
-      return orderedAmazon5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
-    }
-
-    if (event === 'ORDER_CREATED') {
-      const ordered5 = [
-        ctx.customerName,
-        ctx.orderNumber,
-        ctx.businessName,
-        itemsSummary,
-        plainPaid,
-      ];
-      return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
-    }
-
-    if (event === 'ORDER_READY') {
-      const ordered5 = [
-        ctx.customerName,
-        ctx.orderNumber,
-        ctx.businessName,
-        itemsSummary,
-        plainBalance,
-      ];
-      return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
-    }
-
-    const ordered5 = [
-      ctx.customerName,
-      ctx.orderNumber,
-      ctx.businessName,
-      itemsSummary,
-      plainPaid,
-    ];
-    return ordered5.slice(0, paramCount).map((v) => this.sanitizeMetaParam(v));
+    return buildWhatsAppTemplateParams(
+      event,
+      ctx,
+      paramCount,
+      this.isAmazonTemplateStyle(),
+      this.getTemplateHelpers(),
+    );
   }
 
   private async postTemplateMessage(params: {
@@ -797,6 +642,8 @@ export class WhatsAppWorker implements OnModuleInit {
             include: {
               items: { include: { service: true } },
               customer: true,
+              pickupInquiry: true,
+              deliveryTasks: { orderBy: { createdAt: 'asc' } },
             },
           }),
     ]);
@@ -828,35 +675,12 @@ export class WhatsAppWorker implements OnModuleInit {
 
     const ctx = this.buildOrderContext(tenant, order);
     const formattedMessage = this.renderMessageForEvent(tenant, order, event);
-    const isOwnerOnlyEvent = event === 'PAYMENT_SUCCESSFUL';
+    const templateMeta = resolveWhatsAppTemplateMeta(event, ctx);
+    const isOwnerOnlyEvent = templateMeta.config.recipient === 'OWNER';
     const effectiveAllowDuplicate = allowDuplicate || isOwnerOnlyEvent;
+    const useDeliveredProTemplate = templateMeta.useDeliveredProTemplate;
 
-    const createdTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_CREATED?.trim() || 'vastradesk_order_confirmed';
-    const readyTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_READY?.trim() || 'vastradesk_order_ready';
-    const deliveredTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_DELIVERED?.trim() || 'vastradesk_order_delivered';
-    const deliveredProTemplate =
-      process.env.META_WA_TEMPLATE_ORDER_DELIVERED_PRO?.trim() || '';
-    const paymentSuccessTemplate =
-      process.env.META_WA_TEMPLATE_PAYMENT_SUCCESSFUL?.trim() || 'payment_successful';
-    const useDeliveredProTemplate =
-      event === 'ORDER_DELIVERED' &&
-      ctx.isProFeedbackActive &&
-      Boolean(ctx.feedbackToken) &&
-      Boolean(deliveredProTemplate);
-
-    let templateName =
-      event === 'ORDER_CREATED'
-        ? createdTemplate
-        : event === 'ORDER_READY'
-          ? readyTemplate
-          : event === 'PAYMENT_SUCCESSFUL'
-            ? paymentSuccessTemplate
-            : useDeliveredProTemplate
-              ? deliveredProTemplate
-              : deliveredTemplate;
+    let templateName = templateMeta.templateName;
     let languageCode = process.env.META_TEMPLATE_LANG?.trim() || 'en_US';
 
     const toPhone = isOwnerOnlyEvent
@@ -890,8 +714,8 @@ export class WhatsAppWorker implements OnModuleInit {
           orderId: order.id,
           customerPhone: toPhone,
           templateName:
-            event === 'ORDER_DELIVERED'
-              ? { in: [deliveredTemplate, deliveredProTemplate].filter(Boolean) }
+            templateMeta.duplicateMatchNames.length > 1
+              ? { in: templateMeta.duplicateMatchNames }
               : templateName,
           status: { in: ['SENT', 'DELIVERED', 'READ'] },
         },
@@ -949,20 +773,10 @@ export class WhatsAppWorker implements OnModuleInit {
       templateName = 'hello_world';
       languageCode = 'en_US';
     } else {
-      const isAmazon = this.isAmazonTemplateStyle();
-      const defaultParamCount =
-        event === 'ORDER_CREATED'
-          ? isAmazon
-            ? 9
-            : 5
-          : event === 'ORDER_READY'
-            ? isAmazon
-              ? 4
-              : 5
-            : event === 'PAYMENT_SUCCESSFUL'
-              ? 4
-              : 5;
-      const targetParamCount = this.getConfiguredParamCount(event, defaultParamCount);
+      const targetParamCount = resolveWhatsAppParamCount(
+        event,
+        this.isAmazonTemplateStyle(),
+      );
       bodyParams = this.buildTemplateParams(ctx, event, targetParamCount);
       headerComponents = this.buildHeaderComponents();
       buttonComponents = this.buildButtonComponents(ctx, event, useDeliveredProTemplate);

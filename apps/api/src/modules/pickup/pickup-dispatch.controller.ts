@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -19,16 +20,91 @@ import {
   PickupInquiryStatus,
   Prisma,
 } from '@prisma/client';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
+import {
+  DELIVERY_PARTNER_USERNAME_PREFIX,
+  signRiderStopToken,
+} from '../../common/auth/rider-stop-token.util';
 import { runtimeCache } from '../../common/cache/runtime-cache';
+import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
+import { OrderWaEvent, WhatsAppWorker } from '../notifications/whatsapp.worker';
+
+interface PickupLineItemInput {
+  serviceId: string;
+  quantity?: number;
+  weightKg?: number | null;
+  unitPrice?: number;
+  pricingUnit?: string;
+  itemNotes?: string;
+}
+
+function roundMoney(value: number): number {
+  return Number(value.toFixed(2));
+}
+
+function roundWeightKg(value: number): number {
+  return Number(value.toFixed(2));
+}
+
+function normalizePricingUnit(raw?: string): 'PIECE' | 'KG' {
+  return String(raw || '').trim().toUpperCase() === 'KG' ? 'KG' : 'PIECE';
+}
+
+const TASK_ORDER_INCLUDE = {
+  order: {
+    select: {
+      id: true,
+      orderNumber: true,
+      publicToken: true,
+      status: true,
+      rackLocation: true,
+      gstAmount: true,
+      totalAmount: true,
+      paidAmount: true,
+      paymentStatus: true,
+      paymentMode: true,
+      notes: true,
+      expectedDeliveryAt: true,
+      customer: {
+        select: { name: true, phone: true, address: true },
+      },
+      items: {
+        select: {
+          id: true,
+          serviceId: true,
+          pricingUnit: true,
+          quantity: true,
+          weightKg: true,
+          unitPrice: true,
+          tagCode: true,
+          itemNotes: true,
+          service: {
+            select: {
+              id: true,
+              itemName: true,
+              serviceType: true,
+              category: true,
+              pricingUnit: true,
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
 
 @Controller('api/v1/dispatch')
 export class PickupDispatchController {
   constructor(private readonly prisma: PrismaService) {}
 
-  private getSessionUser(req: any): { userId: string; tenantId: string; role: string } {
+  private getSessionUser(req: any): {
+    userId: string;
+    tenantId: string;
+    role: string;
+    isDeliveryPartner: boolean;
+  } {
     const authHeader = req?.headers?.authorization;
     const claims: any = verifyRequestSession(req, authHeader);
     if (!claims?.tenantId) {
@@ -38,6 +114,373 @@ export class PickupDispatchController {
       userId: String(claims.sub || claims.userId || ''),
       tenantId: String(claims.tenantId),
       role: String(claims.role || 'STAFF'),
+      isDeliveryPartner:
+        String(claims.staffType || '').toUpperCase() === 'DELIVERY_PARTNER',
+    };
+  }
+
+  private assertStoreDeskAccess(session: { isDeliveryPartner: boolean }): void {
+    if (session.isDeliveryPartner) {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
+  }
+
+  private fireWhatsApp(
+    tenantId: string,
+    orderId: string,
+    event: OrderWaEvent,
+    allowDuplicate = false,
+  ): void {
+    const worker = WhatsAppWorker.getInstance();
+    if (!worker) return;
+    void worker
+      .sendOrderNotification(tenantId, orderId, event, { allowDuplicate })
+      .catch(() => {});
+  }
+
+  private async upsertItemsAndEstimateBill(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    order: { id: string; orderNumber: string; paidAmount: any; status: OrderStatus },
+    rawItems: PickupLineItemInput[],
+    notes?: string,
+    expectedDeliveryAt?: string,
+  ) {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      throw new BadRequestException('Select at least one garment item to estimate the bill.');
+    }
+
+    const [tenant, legacyServices, storeRates] = await Promise.all([
+      tx.tenant.findUnique({ where: { id: tenantId } }),
+      tx.service.findMany({ where: { tenantId, isActive: true } }),
+      (tx as any).storeServiceRate
+        ?.findMany?.({
+          where: { tenantId, isVisibleInPos: true },
+          include: { category: true, garmentType: true, service: true },
+        })
+        .catch(() => []) ?? [],
+    ]);
+
+    if (!tenant) throw new NotFoundException('Store not found.');
+
+    const legacyMap = new Map(legacyServices.map((s) => [s.id, s]));
+    const rateMap = new Map((storeRates as any[]).map((r) => [r.id, r]));
+
+    const orderItemsData: Array<{
+      tenantId: string;
+      orderId: string;
+      serviceId: string;
+      pricingUnit: 'PIECE' | 'KG';
+      quantity: number;
+      weightKg: number | null;
+      unitPrice: number;
+      tagCode: string;
+      itemNotes?: string;
+    }> = [];
+
+    let itemsSubtotal = 0;
+    let totalWeightKg = 0;
+
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const item = rawItems[idx];
+      let svc = legacyMap.get(item.serviceId);
+      const rateRow = !svc ? rateMap.get(item.serviceId) : undefined;
+
+      if (!svc && rateRow) {
+        const garmentName = rateRow.garmentType?.name || 'Garment';
+        const serviceName = rateRow.service?.name || 'Dry Clean';
+        const categoryName = rateRow.category?.name || 'General';
+        const ratePrice = Number(rateRow.basePrice ?? 0);
+        const rateUnit = normalizePricingUnit(rateRow.pricingUnit);
+        const rateMinWeight =
+          rateRow.minWeightKg !== undefined && rateRow.minWeightKg !== null
+            ? Number(rateRow.minWeightKg)
+            : null;
+
+        svc =
+          (await tx.service.findFirst({
+            where: { tenantId, itemName: garmentName, serviceType: serviceName },
+          })) ||
+          (await tx.service.create({
+            data: {
+              tenantId,
+              itemName: garmentName,
+              serviceType: serviceName,
+              category: categoryName,
+              pricingUnit: rateUnit,
+              minWeightKg: rateMinWeight,
+              basePrice: ratePrice,
+              isActive: true,
+            } as any,
+          }));
+        legacyMap.set(rateRow.id, svc);
+      }
+
+      if (!svc) {
+        throw new BadRequestException('One or more selected services no longer exist.');
+      }
+
+      const resolvedUnit: 'PIECE' | 'KG' = item.pricingUnit
+        ? normalizePricingUnit(item.pricingUnit)
+        : rateRow?.pricingUnit
+          ? normalizePricingUnit(rateRow.pricingUnit)
+          : normalizePricingUnit((svc as any).pricingUnit);
+
+      const qty = Math.max(1, Math.round(Number(item.quantity || 1)));
+      const fallbackPrice = rateRow
+        ? Number(rateRow.basePrice ?? 0)
+        : Number(svc.basePrice ?? 0);
+      const unitPrice =
+        item.unitPrice !== undefined && !Number.isNaN(Number(item.unitPrice))
+          ? Math.max(0, Number(item.unitPrice))
+          : fallbackPrice;
+
+      let lineWeightKg: number | null = null;
+      let lineSubtotal = 0;
+
+      if (resolvedUnit === 'KG') {
+        const rawWeight = Number(item.weightKg);
+        if (!Number.isFinite(rawWeight) || rawWeight <= 0) {
+          throw new BadRequestException('Enter weight (> 0 kg) for weight-based items.');
+        }
+        const minW = Number(rateRow?.minWeightKg ?? (svc as any).minWeightKg ?? 0);
+        const billableWeight = minW > 0 ? Math.max(rawWeight, minW) : rawWeight;
+        lineWeightKg = roundWeightKg(rawWeight);
+        totalWeightKg = roundWeightKg(totalWeightKg + lineWeightKg);
+        lineSubtotal = unitPrice * billableWeight;
+      } else {
+        lineSubtotal = unitPrice * qty;
+      }
+
+      itemsSubtotal += lineSubtotal;
+      orderItemsData.push({
+        tenantId,
+        orderId: order.id,
+        serviceId: svc.id,
+        pricingUnit: resolvedUnit,
+        quantity: qty,
+        weightKg: lineWeightKg,
+        unitPrice,
+        tagCode: `${order.orderNumber}-${idx + 1}`,
+        ...(item.itemNotes?.trim() ? { itemNotes: item.itemNotes.trim() } : {}),
+      });
+    }
+
+    itemsSubtotal = roundMoney(itemsSubtotal);
+    const gstEnabled = Boolean((tenant as any).gstEnabled);
+    const gstRate = Math.min(28, Math.max(0, Number((tenant as any).gstRate ?? 18)));
+    const gstInclusive = Boolean((tenant as any).gstInclusive);
+
+    let gstAmount = 0;
+    let totalAmount = itemsSubtotal;
+    if (gstEnabled && gstRate > 0) {
+      if (gstInclusive) {
+        gstAmount = roundMoney((itemsSubtotal * gstRate) / (100 + gstRate));
+        totalAmount = itemsSubtotal;
+      } else {
+        gstAmount = roundMoney((itemsSubtotal * gstRate) / 100);
+        totalAmount = roundMoney(itemsSubtotal + gstAmount);
+      }
+    }
+
+    const paidAmount = Math.max(0, Number(order.paidAmount || 0));
+    const paymentStatus: PaymentStatus =
+      paidAmount >= totalAmount && totalAmount > 0
+        ? PaymentStatus.PAID
+        : paidAmount > 0
+          ? PaymentStatus.PARTIAL
+          : PaymentStatus.UNPAID;
+
+    const nextExpected =
+      expectedDeliveryAt && !Number.isNaN(new Date(expectedDeliveryAt).getTime())
+        ? new Date(expectedDeliveryAt)
+        : undefined;
+
+    await tx.orderItem.deleteMany({ where: { orderId: order.id } });
+    await tx.orderItem.createMany({ data: orderItemsData });
+
+    return tx.order.update({
+      where: { id: order.id },
+      data: {
+        status: order.status === OrderStatus.RECEIVED ? OrderStatus.IN_PROCESS : order.status,
+        gstAmount: new Prisma.Decimal(gstAmount),
+        totalAmount: new Prisma.Decimal(totalAmount),
+        totalWeightKg: totalWeightKg > 0 ? new Prisma.Decimal(totalWeightKg) : null,
+        paymentStatus,
+        ...(notes !== undefined ? { notes: notes.trim() || null } : {}),
+        ...(nextExpected ? { expectedDeliveryAt: nextExpected } : {}),
+      },
+      select: TASK_ORDER_INCLUDE.order.select,
+    });
+  }
+
+  @Get('catalog')
+  async getDispatchCatalog(@Req() req: any) {
+    const { tenantId } = this.getSessionUser(req);
+    return runtimeCache.getOrLoad(`dispatch:${tenantId}:catalog`, 60_000, async () => {
+      const [rates, legacy] = await Promise.all([
+        (this.prisma as any).storeServiceRate
+          ?.findMany?.({
+            where: { tenantId, isVisibleInPos: true },
+            include: { category: true, garmentType: true, service: true },
+            orderBy: [{ basePrice: 'asc' }],
+          })
+          .catch(() => []) ?? [],
+        this.prisma.service.findMany({
+          where: { tenantId, isActive: true },
+          orderBy: [{ category: 'asc' }, { itemName: 'asc' }],
+        }),
+      ]);
+
+      const items: Array<{
+        id: string;
+        itemName: string;
+        serviceType: string;
+        category: string;
+        pricingUnit: 'PIECE' | 'KG';
+        minWeightKg: number | null;
+        basePrice: number;
+      }> = [];
+      const seen = new Set<string>();
+
+      for (const r of rates as any[]) {
+        const price = Number(r.basePrice ?? 0);
+        if (price <= 0) continue;
+        const itemName = String(r.garmentType?.name || 'Garment').trim();
+        const serviceType = String(r.service?.name || 'Dry Clean').trim();
+        const key = `${itemName.toLowerCase()}::${serviceType.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          id: r.id,
+          itemName,
+          serviceType,
+          category: String(r.category?.name || 'General'),
+          pricingUnit: normalizePricingUnit(r.pricingUnit),
+          minWeightKg: r.minWeightKg ? Number(r.minWeightKg) : null,
+          basePrice: price,
+        });
+      }
+
+      for (const s of legacy) {
+        const price = Number(s.basePrice ?? 0);
+        const itemName = s.itemName.replace(/^\[ARCHIVED\]\s*/, '').trim();
+        const serviceType = (s.serviceType || 'Dry Clean').trim();
+        const key = `${itemName.toLowerCase()}::${serviceType.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        if (items.length > 0 && price <= 0) continue;
+        seen.add(key);
+        items.push({
+          id: s.id,
+          itemName,
+          serviceType,
+          category: s.category || 'General',
+          pricingUnit: normalizePricingUnit((s as any).pricingUnit),
+          minWeightKg: (s as any).minWeightKg ? Number((s as any).minWeightKg) : null,
+          basePrice: price,
+        });
+      }
+
+      return items;
+    });
+  }
+
+  @Get('partners')
+  async listDeliveryPartners(@Req() req: any) {
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    return this.prisma.user.findMany({
+      where: {
+        tenantId: session.tenantId,
+        role: 'STAFF',
+        isActive: true,
+        username: { startsWith: DELIVERY_PARTNER_USERNAME_PREFIX },
+      },
+      select: { id: true, name: true, phone: true },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  @Patch('tasks/:id/assign')
+  async assignTaskPartner(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() body: { riderId?: string | null },
+  ) {
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+
+    const task = await this.prisma.deliveryTask.findFirst({
+      where: { id, tenantId: session.tenantId },
+    });
+    if (!task) throw new NotFoundException('Delivery task not found.');
+
+    const nextRiderId = body?.riderId ? String(body.riderId).trim() : null;
+    if (nextRiderId) {
+      const partner = await this.prisma.user.findFirst({
+        where: {
+          id: nextRiderId,
+          tenantId: session.tenantId,
+          isActive: true,
+        },
+        select: { id: true },
+      });
+      if (!partner) {
+        throw new BadRequestException('Selected delivery partner was not found.');
+      }
+    }
+
+    const updated = await this.prisma.deliveryTask.update({
+      where: { id: task.id },
+      data: {
+        riderId: nextRiderId,
+        ...(nextRiderId && task.status === DeliveryTaskStatus.PENDING
+          ? { status: DeliveryTaskStatus.ASSIGNED }
+          : !nextRiderId && task.status === DeliveryTaskStatus.ASSIGNED
+            ? { status: DeliveryTaskStatus.PENDING }
+            : {}),
+      },
+      include: TASK_ORDER_INCLUDE,
+    });
+    runtimeCache.invalidatePrefix(`dispatch:${session.tenantId}:`);
+    return updated;
+  }
+
+  @Post('tasks/:id/share-link')
+  async createSingleStopShareLink(@Req() req: any, @Param('id') id: string) {
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+
+    const task = await this.prisma.deliveryTask.findFirst({
+      where: { id, tenantId: session.tenantId },
+      include: { order: { select: { id: true, orderNumber: true } } },
+    });
+    if (!task) throw new NotFoundException('Delivery task not found.');
+    if (
+      task.status === DeliveryTaskStatus.COMPLETED ||
+      task.status === DeliveryTaskStatus.FAILED
+    ) {
+      throw new BadRequestException(`Cannot share a stop that is already ${task.status}.`);
+    }
+
+    const { token, expiresAt } = signRiderStopToken({
+      taskId: task.id,
+      tenantId: session.tenantId,
+      orderId: task.orderId,
+    });
+
+    const publicBase = (process.env.APP_PUBLIC_URL || 'https://vastradesk.co.in')
+      .trim()
+      .replace(/\/$/, '');
+
+    return {
+      token,
+      url: `${publicBase}/rider/stop/${encodeURIComponent(token)}`,
+      path: `/rider/stop/${encodeURIComponent(token)}`,
+      expiresAt,
+      orderNumber: task.order.orderNumber,
     };
   }
 
@@ -46,7 +489,9 @@ export class PickupDispatchController {
     @Req() req: any,
     @Query('status') status?: PickupInquiryStatus,
   ) {
-    const { tenantId } = this.getSessionUser(req);
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    const { tenantId } = session;
     const cacheKey = `dispatch:${tenantId}:inquiries:${status || 'ALL'}`;
     return runtimeCache.getOrLoad(cacheKey, 15_000, () =>
       this.prisma.pickupInquiry.findMany({
@@ -64,6 +509,11 @@ export class PickupDispatchController {
               totalAmount: true,
               paidAmount: true,
               paymentStatus: true,
+              deliveryTasks: {
+                orderBy: { createdAt: 'asc' },
+                select: { id: true, type: true, status: true, slotWindow: true },
+              },
+              items: { select: { id: true, quantity: true } },
             },
           },
         },
@@ -78,13 +528,15 @@ export class PickupDispatchController {
     @Param('id') id: string,
     @Body() body: { riderId?: string; turnaroundDays?: number },
   ) {
-    const { tenantId } = this.getSessionUser(req);
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    const { tenantId } = session;
     const turnaroundDays =
       typeof body?.turnaroundDays === 'number' && body.turnaroundDays > 0
         ? Math.min(body.turnaroundDays, 30)
         : 2;
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const inquiry = await tx.pickupInquiry.findFirst({
         where: { id, tenantId },
       });
@@ -93,9 +545,7 @@ export class PickupDispatchController {
         throw new NotFoundException('Pickup request not found.');
       }
       if (inquiry.status !== PickupInquiryStatus.PENDING) {
-        throw new BadRequestException(
-          `Request is already ${inquiry.status}.`,
-        );
+        throw new BadRequestException(`Request is already ${inquiry.status}.`);
       }
 
       let customer = await tx.customer.findFirst({
@@ -170,11 +620,15 @@ export class PickupDispatchController {
       });
 
       return { inquiry: updatedInquiry, order, task };
-    }).then((result) => {
-      runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
-      runtimeCache.invalidateOrders(tenantId);
-      return result;
     });
+
+    runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    runtimeCache.invalidateOrders(tenantId);
+
+    // Step 3: Automatically alert customer on WhatsApp with live tracking link
+    this.fireWhatsApp(tenantId, result.order.id, 'PICKUP_REQUEST_ACCEPTED');
+
+    return result;
   }
 
   @Patch('inquiries/:id/reject')
@@ -183,7 +637,9 @@ export class PickupDispatchController {
     @Param('id') id: string,
     @Body() body: { reason?: string },
   ) {
-    const { tenantId } = this.getSessionUser(req);
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    const { tenantId } = session;
     const inquiry = await this.prisma.pickupInquiry.findFirst({
       where: { id, tenantId },
     });
@@ -192,9 +648,7 @@ export class PickupDispatchController {
       throw new NotFoundException('Pickup request not found.');
     }
     if (inquiry.status !== PickupInquiryStatus.PENDING) {
-      throw new BadRequestException(
-        `Request is already ${inquiry.status}.`,
-      );
+      throw new BadRequestException(`Request is already ${inquiry.status}.`);
     }
 
     const updated = await this.prisma.pickupInquiry.update({
@@ -214,34 +668,203 @@ export class PickupDispatchController {
     @Query('status') status?: DeliveryTaskStatus,
     @Query('riderId') riderId?: string,
   ) {
-    const { tenantId } = this.getSessionUser(req);
-    const cacheKey = `dispatch:${tenantId}:tasks:${status || 'ALL'}:${riderId || 'ALL'}`;
+    const session = this.getSessionUser(req);
+    const { tenantId } = session;
+    const scopeKey = session.isDeliveryPartner
+      ? `dp:${session.userId}`
+      : riderId || 'ALL';
+    const cacheKey = `dispatch:${tenantId}:tasks:${status || 'ALL'}:${scopeKey}`;
     return runtimeCache.getOrLoad(cacheKey, 15_000, () =>
       this.prisma.deliveryTask.findMany({
         where: {
           tenantId,
           ...(status ? { status } : {}),
-          ...(riderId ? { riderId } : {}),
+          ...(session.isDeliveryPartner
+            ? { OR: [{ riderId: session.userId }, { riderId: null }] }
+            : riderId
+              ? { riderId }
+              : {}),
         },
-        include: {
-          order: {
-            select: {
-              id: true,
-              orderNumber: true,
-              publicToken: true,
-              status: true,
-              totalAmount: true,
-              paidAmount: true,
-              paymentStatus: true,
-              customer: {
-                select: { name: true, phone: true, address: true },
-              },
-            },
-          },
-        },
+        include: TASK_ORDER_INCLUDE,
         orderBy: [{ slotDate: 'asc' }, { createdAt: 'desc' }],
       }),
     );
+  }
+
+  // Step 5 & 9: Rider marks heading out (EN_ROUTE) for either PICKUP or DROP
+  @Patch('tasks/:id/en-route')
+  async markTaskEnRoute(@Req() req: any, @Param('id') id: string) {
+    const session = this.getSessionUser(req);
+    const { tenantId } = session;
+    const task = await this.prisma.deliveryTask.findFirst({
+      where: { id, tenantId },
+    });
+    if (!task) {
+      throw new NotFoundException('Delivery task not found.');
+    }
+    if (session.isDeliveryPartner && task.riderId && task.riderId !== session.userId) {
+      throw new ForbiddenException('This stop is assigned to another delivery partner.');
+    }
+    if (task.status === DeliveryTaskStatus.COMPLETED || task.status === DeliveryTaskStatus.FAILED) {
+      throw new BadRequestException(`Task is already ${task.status}.`);
+    }
+
+    const updated = await this.prisma.deliveryTask.update({
+      where: { id: task.id },
+      data: { status: DeliveryTaskStatus.EN_ROUTE },
+      include: TASK_ORDER_INCLUDE,
+    });
+
+    runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    runtimeCache.invalidateOrders(tenantId);
+
+    this.fireWhatsApp(tenantId, task.orderId, 'PICKUP_RIDER_IN_PROGRESS', true);
+    return updated;
+  }
+
+  // Step 6 & 7: Rider or Store Owner updates collected garments & estimates bill
+  @Patch('orders/:orderId/items')
+  async updatePickupOrderItems(
+    @Req() req: any,
+    @Param('orderId') orderId: string,
+    @Body()
+    body: {
+      items?: PickupLineItemInput[];
+      notes?: string;
+      expectedDeliveryAt?: string;
+    },
+  ) {
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    const { tenantId } = session;
+    const existing = await this.prisma.order.findFirst({
+      where: { id: orderId, tenantId },
+      include: { deliveryTasks: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Order not found.');
+    }
+    if (
+      existing.status === OrderStatus.DELIVERED ||
+      existing.status === OrderStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        `Cannot modify items for an order that is already ${existing.status}.`,
+      );
+    }
+
+    const updatedOrder = await this.prisma.$transaction(async (tx) =>
+      this.upsertItemsAndEstimateBill(
+        tx,
+        tenantId,
+        existing,
+        body?.items || [],
+        body?.notes,
+        body?.expectedDeliveryAt,
+      ),
+    );
+
+    runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    runtimeCache.invalidateOrders(tenantId);
+
+    // Step 7: Automatically send estimated bill alert on WhatsApp
+    this.fireWhatsApp(tenantId, updatedOrder.id, 'PICKUP_BILL_ESTIMATED', true);
+
+    return updatedOrder;
+  }
+
+  // Step 8: Store Owner marks pickup order Ready for Drop (strictly gated) & auto-queues Rider DROP task
+  @Patch('orders/:orderId/ready')
+  async markPickupOrderReadyForDrop(
+    @Req() req: any,
+    @Param('orderId') orderId: string,
+    @Body() body: { rackLocation?: string; slotWindow?: string; notes?: string },
+  ) {
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    const { tenantId } = session;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findFirst({
+        where: { id: orderId, tenantId },
+        include: {
+          customer: { select: { name: true, phone: true, address: true } },
+          items: { select: { id: true } },
+          pickupInquiry: { select: { addressLine: true, pincode: true } },
+          deliveryTasks: { orderBy: { createdAt: 'asc' } },
+        },
+      });
+
+      if (!order) {
+        throw new NotFoundException('Order not found.');
+      }
+      if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
+        throw new BadRequestException(`Order is already ${order.status}.`);
+      }
+
+      const pickupTask = order.deliveryTasks.find((t) => t.type === DeliveryTaskType.PICKUP);
+      if (pickupTask && pickupTask.status !== DeliveryTaskStatus.COMPLETED) {
+        throw new BadRequestException(
+          'Rider must mark the laundry bag as picked up before marking this order Ready for Drop.',
+        );
+      }
+
+      if (order.items.length === 0 || Number(order.totalAmount || 0) <= 0) {
+        throw new BadRequestException(
+          'Add collected garments and estimate the bill before marking Ready for Drop.',
+        );
+      }
+
+      const updatedOrder = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          status: OrderStatus.READY,
+          ...(body?.rackLocation !== undefined
+            ? { rackLocation: body.rackLocation.trim() || null }
+            : {}),
+        },
+        select: TASK_ORDER_INCLUDE.order.select,
+      });
+
+      let dropTask = order.deliveryTasks.find(
+        (t) =>
+          t.type === DeliveryTaskType.DROP && t.status !== DeliveryTaskStatus.FAILED,
+      );
+
+      if (!dropTask) {
+        const rawSlot = String(body?.slotWindow || 'EVENING').trim().toUpperCase();
+        const slotWindow = ['MORNING', 'AFTERNOON', 'EVENING'].includes(rawSlot)
+          ? rawSlot
+          : 'EVENING';
+        dropTask = await tx.deliveryTask.create({
+          data: {
+            tenantId,
+            orderId: order.id,
+            type: DeliveryTaskType.DROP,
+            status: DeliveryTaskStatus.PENDING,
+            addressLine:
+              pickupTask?.addressLine ||
+              order.pickupInquiry?.addressLine ||
+              order.customer.address ||
+              'Customer doorstep',
+            pincode: pickupTask?.pincode || order.pickupInquiry?.pincode || '000000',
+            slotDate: new Date(),
+            slotWindow,
+            notes: body?.notes?.trim() || null,
+          },
+        });
+      }
+
+      return { order: updatedOrder, dropTask };
+    });
+
+    runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    runtimeCache.invalidateOrders(tenantId);
+
+    // Step 8: Automatically notify customer Ready for Drop on WhatsApp
+    this.fireWhatsApp(tenantId, result.order.id, 'PICKUP_READY_FOR_DROP');
+
+    return result;
   }
 
   @Post('tasks/drop')
@@ -258,7 +881,9 @@ export class PickupDispatchController {
       notes?: string;
     },
   ) {
-    const { tenantId } = this.getSessionUser(req);
+    const session = this.getSessionUser(req);
+    this.assertStoreDeskAccess(session);
+    const { tenantId } = session;
     const orderId = String(body?.orderId || '').trim();
     if (!orderId) {
       throw new BadRequestException('orderId is required to schedule a drop.');
@@ -268,6 +893,7 @@ export class PickupDispatchController {
       where: { id: orderId, tenantId },
       include: {
         customer: { select: { name: true, phone: true, address: true } },
+        items: { select: { id: true } },
         deliveryTasks: { orderBy: { createdAt: 'desc' } },
       },
     });
@@ -283,6 +909,20 @@ export class PickupDispatchController {
       );
     }
 
+    const pickupTask = order.deliveryTasks.find(
+      (t) => t.type === DeliveryTaskType.PICKUP,
+    );
+    if (pickupTask && pickupTask.status !== DeliveryTaskStatus.COMPLETED) {
+      throw new BadRequestException(
+        'Complete bag pickup before scheduling doorstep drop.',
+      );
+    }
+    if (order.items.length === 0 || Number(order.totalAmount || 0) <= 0) {
+      throw new BadRequestException(
+        'Add collected garments and estimate the bill before scheduling doorstep drop.',
+      );
+    }
+
     const existingDrop = order.deliveryTasks.find(
       (t) =>
         t.type === DeliveryTaskType.DROP &&
@@ -295,12 +935,9 @@ export class PickupDispatchController {
       );
     }
 
-    const latestPickup = order.deliveryTasks.find(
-      (t) => t.type === DeliveryTaskType.PICKUP,
-    );
     const addressLine =
       String(body?.addressLine || '').trim() ||
-      latestPickup?.addressLine ||
+      pickupTask?.addressLine ||
       order.customer.address ||
       '';
     if (!addressLine) {
@@ -311,7 +948,7 @@ export class PickupDispatchController {
 
     const rawPin =
       String(body?.pincode || '').replace(/\D/g, '').slice(0, 6) ||
-      latestPickup?.pincode ||
+      pickupTask?.pincode ||
       '';
     const pincode = /^\d{6}$/.test(rawPin) ? rawPin : '000000';
 
@@ -322,95 +959,155 @@ export class PickupDispatchController {
       ? rawSlot
       : 'EVENING';
 
-    const created = await this.prisma.deliveryTask.create({
-      data: {
-        tenantId,
-        orderId: order.id,
-        type: DeliveryTaskType.DROP,
-        status: body?.riderId
-          ? DeliveryTaskStatus.ASSIGNED
-          : DeliveryTaskStatus.PENDING,
-        riderId: body?.riderId || null,
-        addressLine,
-        pincode,
-        slotDate,
-        slotWindow,
-        notes: body?.notes?.trim() || null,
-      },
-      include: {
-        order: {
-          select: {
-            id: true,
-            orderNumber: true,
-            publicToken: true,
-            status: true,
-            totalAmount: true,
-            paidAmount: true,
-            paymentStatus: true,
-            customer: {
-              select: { name: true, phone: true, address: true },
-            },
-          },
+    const created = await this.prisma.$transaction(async (tx) => {
+      if (order.status !== OrderStatus.READY) {
+        await tx.order.update({
+          where: { id: order.id },
+          data: { status: OrderStatus.READY },
+        });
+      }
+      return tx.deliveryTask.create({
+        data: {
+          tenantId,
+          orderId: order.id,
+          type: DeliveryTaskType.DROP,
+          status: body?.riderId
+            ? DeliveryTaskStatus.ASSIGNED
+            : DeliveryTaskStatus.PENDING,
+          riderId: body?.riderId || null,
+          addressLine,
+          pincode,
+          slotDate,
+          slotWindow,
+          notes: body?.notes?.trim() || null,
         },
-      },
+        include: TASK_ORDER_INCLUDE,
+      });
     });
+
     runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    runtimeCache.invalidateOrders(tenantId);
+    this.fireWhatsApp(tenantId, order.id, 'PICKUP_READY_FOR_DROP');
     return created;
   }
 
+  // Step 6 (PICKUP complete + optional inline items) & Step 9-10 (DROP complete + UPI/Cash)
   @Patch('tasks/:id/deliver')
   async completeDelivery(
     @Req() req: any,
     @Param('id') id: string,
-    @Body() body: { mode?: 'UPI' | 'CASH'; proofPhotoKey?: string },
+    @Body()
+    body: {
+      mode?: 'UPI' | 'CASH';
+      proofPhotoKey?: string;
+      items?: PickupLineItemInput[];
+      notes?: string;
+    },
   ) {
-    const { tenantId } = this.getSessionUser(req);
+    const session = this.getSessionUser(req);
+    const { tenantId } = session;
 
-    return this.prisma.$transaction(async (tx) => {
-      const task = await tx.deliveryTask.findFirst({
-        where: { id, tenantId },
-        include: { order: true },
-      });
-
-      if (!task) {
-        throw new NotFoundException('Delivery task not found.');
-      }
-
-      const isDrop = task.type === DeliveryTaskType.DROP;
-      if (isDrop && !body?.mode) {
-        throw new BadRequestException(
-          'Payment mode (UPI or CASH) is required to complete a drop task.',
-        );
-      }
-
-      const updatedTask = await tx.deliveryTask.update({
-        where: { id: task.id },
-        data: {
-          status: DeliveryTaskStatus.COMPLETED,
-          proofPhotoKey: body?.proofPhotoKey || task.proofPhotoKey,
-          collectedMode: isDrop ? body.mode : null,
-          collectedAt: isDrop ? new Date() : null,
-        },
-      });
-
-      if (isDrop) {
-        await tx.order.update({
-          where: { id: task.orderId },
-          data: {
-            status: OrderStatus.DELIVERED,
-            deliveredAt: new Date(),
-            paymentStatus: PaymentStatus.PAID,
-            paidAmount: task.order.totalAmount,
-            paymentMode: body.mode,
-          },
+    const { updatedTask, isDrop, billedInline } = await this.prisma.$transaction(
+      async (tx) => {
+        const task = await tx.deliveryTask.findFirst({
+          where: { id, tenantId },
+          include: { order: true, tenant: true },
         });
-      }
 
-      return updatedTask;
-    }).then((result) => {
-      runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
-      runtimeCache.invalidateOrders(tenantId);
-      return result;
-    });
+        if (!task) {
+          throw new NotFoundException('Delivery task not found.');
+        }
+        if (session.isDeliveryPartner && task.riderId && task.riderId !== session.userId) {
+          throw new ForbiddenException('This stop is assigned to another delivery partner.');
+        }
+        if (
+          task.status === DeliveryTaskStatus.COMPLETED ||
+          task.status === DeliveryTaskStatus.FAILED
+        ) {
+          throw new BadRequestException('This stop has already been completed.');
+        }
+        if (task.status !== DeliveryTaskStatus.EN_ROUTE) {
+          throw new BadRequestException(
+            'Start the trip first before marking this stop completed.',
+          );
+        }
+
+        const drop = task.type === DeliveryTaskType.DROP;
+        if (drop && !body?.mode) {
+          throw new BadRequestException(
+            'Payment mode (UPI or CASH) is required to complete a drop task.',
+          );
+        }
+
+        const nextTask = await tx.deliveryTask.update({
+          where: { id: task.id },
+          data: {
+            status: DeliveryTaskStatus.COMPLETED,
+            proofPhotoKey: body?.proofPhotoKey || task.proofPhotoKey,
+            collectedMode: drop ? body.mode : null,
+            collectedAt: drop ? new Date() : null,
+          },
+          include: TASK_ORDER_INCLUDE,
+        });
+
+        let hasInlineItems = false;
+
+        if (drop) {
+          const feedbackToken =
+            task.order.feedbackToken ||
+            (hasActiveProSubscription(task.tenant)
+              ? randomBytes(12).toString('hex')
+              : null);
+          await tx.order.update({
+            where: { id: task.orderId },
+            data: {
+              status: OrderStatus.DELIVERED,
+              deliveredAt: new Date(),
+              paymentStatus: PaymentStatus.PAID,
+              paidAmount: task.order.totalAmount,
+              paymentMode: body.mode,
+              ...(feedbackToken ? { feedbackToken } : {}),
+            },
+          });
+        } else {
+          // PICKUP completed: move order to IN_PROCESS, and if rider entered items, estimate bill too
+          if (Array.isArray(body?.items) && body.items.length > 0) {
+            await this.upsertItemsAndEstimateBill(
+              tx,
+              tenantId,
+              task.order,
+              body.items,
+              body.notes,
+            );
+            hasInlineItems = true;
+          } else if (task.order.status === OrderStatus.RECEIVED) {
+            await tx.order.update({
+              where: { id: task.orderId },
+              data: {
+                status: OrderStatus.IN_PROCESS,
+                ...(body?.notes?.trim() ? { notes: body.notes.trim() } : {}),
+              },
+            });
+          }
+        }
+
+        return { updatedTask: nextTask, isDrop: drop, billedInline: hasInlineItems };
+      },
+    );
+
+    runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    runtimeCache.invalidateOrders(tenantId);
+
+    if (isDrop) {
+      this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_COMPLETED');
+      this.fireWhatsApp(tenantId, updatedTask.orderId, 'PAYMENT_SUCCESSFUL', true);
+    } else {
+      this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_CONFIRMED');
+      if (billedInline) {
+        this.fireWhatsApp(tenantId, updatedTask.orderId, 'PICKUP_BILL_ESTIMATED', true);
+      }
+    }
+
+    return updatedTask;
   }
 }

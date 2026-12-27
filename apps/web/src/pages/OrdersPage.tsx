@@ -559,6 +559,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [customRacks, setCustomRacks] = useState<string[]>(() => loadSavedRacks(tenant?.id));
 
   const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>(initialStatusFilter);
+  const [orderTypeFilter, setOrderTypeFilter] = useState<'ALL' | 'PICKUP' | 'WALKIN'>('ALL');
   const [datePeriod, setDatePeriod] = useState<OrderDatePeriod>('ALL');
   const [customFrom, setCustomFrom] = useState<string>(() => {
     const d = new Date();
@@ -654,10 +655,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         if (customFrom) params.set('from', customFrom);
         if (customTo) params.set('to', customTo);
       }
+      if (orderTypeFilter !== 'ALL') params.set('orderType', orderTypeFilter);
       if (debouncedSearch) params.set('q', debouncedSearch);
       return `/api/v1/orders?${params.toString()}`;
     },
-    [datePeriod, customFrom, customTo, debouncedSearch],
+    [datePeriod, customFrom, customTo, orderTypeFilter, debouncedSearch],
   );
 
   const fetchOrdersPage = useCallback(
@@ -1099,6 +1101,36 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </div>
         </div>
 
+        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100/90 p-1 text-xs">
+            {(
+              [
+                { key: 'ALL', label: 'All Orders' },
+                { key: 'PICKUP', label: 'Doorstep Pickup' },
+                { key: 'WALKIN', label: 'Walk-in' },
+              ] as const
+            ).map((opt) => {
+              const active = orderTypeFilter === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setOrderTypeFilter(opt.key)}
+                  className={`px-3 py-1 rounded-lg font-bold transition ${
+                    active
+                      ? opt.key === 'PICKUP'
+                        ? 'bg-[#4F46E5] text-white shadow-2xs'
+                        : 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {datePeriod === 'CUSTOM' && (
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-start sm:justify-end gap-3 text-xs">
             <label className="flex items-center gap-2 font-semibold text-slate-700">
@@ -1163,6 +1195,35 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             const paidAmount = toWholeRupees(order.paidAmount || 0);
             const balanceDue = Math.max(0, totalAmount - paidAmount);
             const isBusy = busyOrderId === order.id;
+
+            const orderTasks: Array<{ type: string; status: string }> = Array.isArray(
+              (order as any).deliveryTasks,
+            )
+              ? (order as any).deliveryTasks
+              : [];
+            const pickupTask = orderTasks.find((t) => t.type === 'PICKUP');
+            const dropTask = orderTasks.find(
+              (t) => t.type === 'DROP' && t.status !== 'FAILED',
+            );
+            const isDoorstepPickup = Boolean(
+              pickupTask ||
+                dropTask ||
+                String(order.orderNumber || '').toUpperCase().startsWith('PK-'),
+            );
+            const awaitingRiderPickup = Boolean(
+              isDoorstepPickup && pickupTask && pickupTask.status !== 'COMPLETED',
+            );
+            const awaitingBillEstimate = Boolean(
+              isDoorstepPickup &&
+                !awaitingRiderPickup &&
+                ((order.items || []).length === 0 || totalAmount <= 0),
+            );
+            const inRiderDropQueue = Boolean(
+              isDoorstepPickup &&
+                isReady &&
+                dropTask &&
+                dropTask.status !== 'COMPLETED',
+            );
 
             return (
               <div
@@ -1477,14 +1538,57 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         </button>
 
                         {!isReady ? (
+                          awaitingRiderPickup ? (
+                            <button
+                              type="button"
+                              disabled
+                              title="Rider must mark bag picked up before this order can be marked Ready for Drop."
+                              className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-not-allowed"
+                            >
+                              <PackageCheck className="w-3.5 h-3.5" />
+                              <span>
+                                {pickupTask?.status === 'EN_ROUTE'
+                                  ? 'Partner En Route'
+                                  : 'Awaiting Pickup'}
+                              </span>
+                            </button>
+                          ) : awaitingBillEstimate ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate?.('/dispatch')}
+                              className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#EEF2FF] border border-[#C7D2FE] hover:bg-indigo-100 text-[#4338CA] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                            >
+                              <PackageCheck className="w-3.5 h-3.5" />
+                              <span>Add Items &amp; Bill</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleMarkReady(order)}
+                              className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition disabled:opacity-50"
+                            >
+                              <PackageCheck className="w-3.5 h-3.5" />
+                              <span>
+                                {isDoorstepPickup
+                                  ? 'Ready for Drop'
+                                  : tr('Ready to Pickup', lang)}
+                              </span>
+                            </button>
+                          )
+                        ) : inRiderDropQueue ? (
                           <button
                             type="button"
-                            disabled={isBusy}
-                            onClick={() => handleMarkReady(order)}
-                            className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition disabled:opacity-50"
+                            onClick={() => onNavigate?.('/rider')}
+                            title="Order is in the Rider Drop Queue. Rider will mark delivered upon UPI/Cash collection."
+                            className="col-span-2 sm:col-span-1 sm:order-2 min-h-[42px] sm:min-h-0 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
                           >
-                            <PackageCheck className="w-3.5 h-3.5" />
-                            <span>{tr('Ready to Pickup', lang)}</span>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {dropTask?.status === 'EN_ROUTE'
+                                ? 'Rider Out for Drop'
+                                : 'In Rider Drop Queue'}
+                            </span>
                           </button>
                         ) : (
                           <button

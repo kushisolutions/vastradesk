@@ -31,6 +31,10 @@ import {
   buildSessionCookie,
   buildClearSessionCookie,
 } from '../../common/auth/session.util';
+import {
+  DELIVERY_PARTNER_USERNAME_PREFIX,
+  isDeliveryPartnerUser,
+} from '../../common/auth/rider-stop-token.util';
 
 const ACTIVATION_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ACTIVATION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -377,12 +381,20 @@ export class AuthController {
   }
 
   private serializeUser(user: any) {
+    const isDeliveryPartner = isDeliveryPartnerUser(user);
     return {
       id: user.id,
       name: user.name,
       phone: user.phone,
       username: user.username || null,
       role: user.role,
+      staffType:
+        user.role === 'STAFF'
+          ? isDeliveryPartner
+            ? 'DELIVERY_PARTNER'
+            : 'COUNTER_STAFF'
+          : user.role,
+      isDeliveryPartner,
       tenantId: user.tenantId,
       isActive: user.isActive,
       mustChangePassword: Boolean(user.mustChangePassword),
@@ -447,12 +459,14 @@ export class AuthController {
     const effectiveTenantId =
       overrides?.tenantId !== undefined ? overrides.tenantId : user.tenantId;
     const effectiveRole = overrides?.role || user.role;
+    const isDeliveryPartner = isDeliveryPartnerUser(user);
     return signHs256Token(
       {
         sub: user.id,
         jti: randomUUID(),
         role: effectiveRole,
         baseRole: user.role,
+        ...(isDeliveryPartner ? { staffType: 'DELIVERY_PARTNER' } : {}),
         tenantId: effectiveTenantId,
         ...(overrides?.scope ? { scope: overrides.scope } : {}),
       },
@@ -1147,17 +1161,32 @@ export class AuthController {
     const claims = this.assertActiveClaims(req, authHeader);
     if (!claims.tenantId) return [];
 
-    return this.prisma.user.findMany({
+    const members = await this.prisma.user.findMany({
       where: { tenantId: claims.tenantId },
       select: {
         id: true,
         name: true,
         phone: true,
+        username: true,
         role: true,
         isActive: true,
         createdAt: true,
       },
       orderBy: { createdAt: 'asc' },
+    });
+
+    return members.map((m) => {
+      const isDeliveryPartner = isDeliveryPartnerUser(m);
+      return {
+        ...m,
+        staffType:
+          m.role === 'STAFF'
+            ? isDeliveryPartner
+              ? 'DELIVERY_PARTNER'
+              : 'COUNTER_STAFF'
+            : m.role,
+        isDeliveryPartner,
+      };
     });
   }
 
@@ -1165,11 +1194,18 @@ export class AuthController {
   async createStaff(
     @Req() req: any,
     @Headers('authorization') authHeader: string | undefined,
-    @Body() body: { name?: string; phone?: string; password?: string; role?: string },
+    @Body()
+    body: {
+      name?: string;
+      phone?: string;
+      password?: string;
+      role?: string;
+      staffType?: 'COUNTER_STAFF' | 'DELIVERY_PARTNER';
+    },
   ) {
     const claims = this.assertActiveClaims(req, authHeader);
     if (claims.role !== 'OWNER' && claims.role !== 'SUPER_ADMIN') {
-      throw new ForbiddenException('Only Store Owners can add counter staff.');
+      throw new ForbiddenException('Only Store Owners can add team accounts.');
     }
     if (!claims.tenantId) {
       throw new BadRequestException('No store associated with this session.');
@@ -1178,26 +1214,53 @@ export class AuthController {
     const name = (body.name || '').trim();
     const phone = normalizePhone(body.phone || '');
     const password = (body.password || '').trim();
+    const requestedType = String(body.staffType || body.role || 'COUNTER_STAFF')
+      .trim()
+      .toUpperCase();
+    const isDeliveryPartner =
+      requestedType === 'DELIVERY_PARTNER' || requestedType === 'RIDER';
 
     if (!name || phone.length < 10 || password.length < 6) {
       throw new BadRequestException(
-        'Staff name, 10-digit mobile number, and password (min 6 chars) are required.',
+        'Name, 10-digit mobile number, and password (min 6 chars) are required.',
       );
     }
 
     const tenant: any = await this.prisma.tenant.findUnique({ where: { id: claims.tenantId } });
-    if (tenant && claims.role !== 'SUPER_ADMIN') {
+    if (isDeliveryPartner) {
+      const activePartners = await this.prisma.user.count({
+        where: {
+          tenantId: claims.tenantId,
+          role: 'STAFF',
+          isActive: true,
+          username: { startsWith: DELIVERY_PARTNER_USERNAME_PREFIX },
+        },
+      });
+      if (activePartners >= 10) {
+        throw new ForbiddenException(
+          'Maximum 10 active Delivery Partner accounts per store.',
+        );
+      }
+    } else if (tenant && claims.role !== 'SUPER_ADMIN') {
       const tier = String(tenant.planTier || 'TRIAL').toUpperCase();
       const maxStaff = Number(
         tenant.maxStaffCount ?? (tier === 'PRO' ? 999 : tier === 'GROWTH' ? 5 : 1),
       );
       if (tier !== 'PRO' && maxStaff < 999) {
         const activeStaffCount = await this.prisma.user.count({
-          where: { tenantId: claims.tenantId, role: 'STAFF', isActive: true },
+          where: {
+            tenantId: claims.tenantId,
+            role: 'STAFF',
+            isActive: true,
+            OR: [
+              { username: null },
+              { NOT: { username: { startsWith: DELIVERY_PARTNER_USERNAME_PREFIX } } },
+            ],
+          },
         });
         if (activeStaffCount >= maxStaff) {
           throw new ForbiddenException(
-            `Your ${tier} plan allows up to ${maxStaff} active counter staff login(s). Upgrade plan to add more staff.`,
+            `Your ${tier} plan allows up to ${maxStaff} active counter staff login(s). Upgrade plan to add more counter staff.`,
           );
         }
       }
@@ -1213,6 +1276,9 @@ export class AuthController {
         tenantId: claims.tenantId,
         name,
         phone,
+        ...(isDeliveryPartner
+          ? { username: `${DELIVERY_PARTNER_USERNAME_PREFIX}${phone}` }
+          : {}),
         role: 'STAFF',
         passwordHash: hashPassword(password),
         isActive: true,
@@ -1221,13 +1287,18 @@ export class AuthController {
         id: true,
         name: true,
         phone: true,
+        username: true,
         role: true,
         isActive: true,
         createdAt: true,
       },
     });
 
-    return created;
+    return {
+      ...created,
+      staffType: isDeliveryPartner ? 'DELIVERY_PARTNER' : 'COUNTER_STAFF',
+      isDeliveryPartner,
+    };
   }
 
   @Patch('team/:targetUserId')

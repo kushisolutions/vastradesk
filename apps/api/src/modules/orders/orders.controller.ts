@@ -11,6 +11,7 @@ import {
   Inject,
   Optional,
   BadRequestException,
+  ForbiddenException,
   NotFoundException,
   HttpException,
   HttpStatus,
@@ -100,6 +101,18 @@ const ORDER_LIST_SELECT = {
       id: true,
       name: true,
       phone: true,
+    },
+  },
+  deliveryTasks: {
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      type: true,
+      status: true,
+      slotWindow: true,
+      addressLine: true,
+      pincode: true,
+      collectedMode: true,
     },
   },
   items: {
@@ -220,6 +233,7 @@ export class OrdersController {
     @Headers('authorization') authHeader?: string,
     @Query('q') q?: string,
     @Query('status') status?: string,
+    @Query('orderType') orderType?: string,
     @Query('period') period?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
@@ -227,6 +241,11 @@ export class OrdersController {
     @Query('offset') offset?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -253,23 +272,40 @@ export class OrdersController {
       };
     }
 
+    const normalizedOrderType = String(orderType || 'ALL').trim().toUpperCase();
+    const andConditions: any[] = [];
+    if (search) {
+      andConditions.push({
+        OR: [
+          { orderNumber: { contains: search, mode: 'insensitive' } },
+          { rackLocation: { contains: search, mode: 'insensitive' } },
+          { customer: { name: { contains: search, mode: 'insensitive' } } },
+          { customer: { phone: { contains: search } } },
+        ],
+      });
+    }
+    if (normalizedOrderType === 'PICKUP') {
+      andConditions.push({
+        OR: [
+          { orderNumber: { startsWith: 'PK-', mode: 'insensitive' } },
+          { deliveryTasks: { some: {} } },
+        ],
+      });
+    } else if (normalizedOrderType === 'WALKIN') {
+      andConditions.push({
+        NOT: { orderNumber: { startsWith: 'PK-', mode: 'insensitive' } },
+        deliveryTasks: { none: {} },
+      });
+    }
+
     const baseWhere: any = {
       tenantId,
       ...(createdAtFilter ? { createdAt: createdAtFilter } : {}),
-      ...(search
-        ? {
-            OR: [
-              { orderNumber: { contains: search, mode: 'insensitive' } },
-              { rackLocation: { contains: search, mode: 'insensitive' } },
-              { customer: { name: { contains: search, mode: 'insensitive' } } },
-              { customer: { phone: { contains: search } } },
-            ],
-          }
-        : {}),
+      ...(andConditions.length > 0 ? { AND: andConditions } : {}),
     };
 
     const prismaStatus = mapStatusQueryToPrisma(status);
-    const cacheKey = `orders:list:${tenantId}:${normalizedPeriod}|${from || ''}|${to || ''}|${status || ''}|${search}|${take}|${skip}`;
+    const cacheKey = `orders:list:${tenantId}:${normalizedPeriod}|${from || ''}|${to || ''}|${status || ''}|${normalizedOrderType}|${search}|${take}|${skip}`;
 
     return runtimeCache.getOrLoad(cacheKey, 15_000, async () => {
       const [rows, grouped] = await Promise.all([
@@ -341,6 +377,11 @@ export class OrdersController {
     @Query('q') q?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -377,6 +418,11 @@ export class OrdersController {
     @Query('phone') phone?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -397,6 +443,11 @@ export class OrdersController {
     @Query('cursor') cursor?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -419,6 +470,11 @@ export class OrdersController {
     @Query('days') daysParam?: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -515,6 +571,11 @@ export class OrdersController {
     @Body() body: { dataUrl?: string; fileName?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -585,6 +646,11 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -624,6 +690,11 @@ export class OrdersController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -965,6 +1036,11 @@ export class OrdersController {
     @Body() body: { rackLocation?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -995,6 +1071,11 @@ export class OrdersController {
     @Body() body: { rackLocation?: string },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -1005,27 +1086,103 @@ export class OrdersController {
 
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId },
-      select: { id: true, rackLocation: true },
+      select: {
+        id: true,
+        rackLocation: true,
+        orderNumber: true,
+        totalAmount: true,
+        customer: { select: { address: true } },
+        items: { select: { id: true } },
+        pickupInquiry: { select: { id: true, addressLine: true, pincode: true } },
+        deliveryTasks: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            type: true,
+            status: true,
+            addressLine: true,
+            pincode: true,
+            slotWindow: true,
+          },
+        },
+      },
     });
     if (!existing) throw new NotFoundException('Order not found.');
+
+    const pickupTask = existing.deliveryTasks.find((t) => t.type === 'PICKUP');
+    const isDoorstepPickupOrder = Boolean(
+      existing.pickupInquiry ||
+        pickupTask ||
+        String(existing.orderNumber || '').toUpperCase().startsWith('PK-'),
+    );
+
+    if (isDoorstepPickupOrder) {
+      if (pickupTask && pickupTask.status !== 'COMPLETED') {
+        throw new BadRequestException(
+          'Rider must complete doorstep bag pickup before marking this order Ready for Drop.',
+        );
+      }
+      if (!existing.items.length || Number(existing.totalAmount || 0) <= 0) {
+        throw new BadRequestException(
+          'Please add collected garments and estimate the bill before marking this order Ready for Drop.',
+        );
+      }
+    }
 
     const rackLocation =
       body.rackLocation !== undefined
         ? body.rackLocation.trim() || null
         : (existing as any).rackLocation || null;
 
-    const updated = await this.prisma.order.update({
-      where: { id: existing.id },
-      data: {
-        status: 'READY',
-        rackLocation,
-      } as any,
-      select: ORDER_LIST_SELECT,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const nextOrder = await tx.order.update({
+        where: { id: existing.id },
+        data: {
+          status: 'READY',
+          rackLocation,
+        } as any,
+        select: ORDER_LIST_SELECT,
+      });
+
+      if (isDoorstepPickupOrder) {
+        const activeDrop = existing.deliveryTasks.find(
+          (t) => t.type === 'DROP' && t.status !== 'FAILED',
+        );
+        if (!activeDrop) {
+          const dropAddress =
+            pickupTask?.addressLine ||
+            existing.pickupInquiry?.addressLine ||
+            existing.customer?.address ||
+            'Customer doorstep';
+          const dropPin =
+            pickupTask?.pincode || existing.pickupInquiry?.pincode || '000000';
+          await tx.deliveryTask.create({
+            data: {
+              tenantId,
+              orderId: existing.id,
+              type: 'DROP',
+              status: 'PENDING',
+              addressLine: dropAddress,
+              pincode: dropPin,
+              slotDate: new Date(),
+              slotWindow: 'EVENING',
+            },
+          });
+        }
+      }
+
+      return nextOrder;
     });
 
     const result = attachTotalWeightKg(updated);
     runtimeCache.invalidateOrders(tenantId);
-    this.dispatchOrderWhatsApp(tenantId, updated.id, 'ORDER_READY', { tenant, order: result }).catch(
+    if (isDoorstepPickupOrder) {
+      runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    }
+    const waEvent: OrderWaEvent = isDoorstepPickupOrder
+      ? 'PICKUP_READY_FOR_DROP'
+      : 'ORDER_READY';
+    this.dispatchOrderWhatsApp(tenantId, updated.id, waEvent, { tenant, order: result }).catch(
       () => {},
     );
 
@@ -1045,6 +1202,11 @@ export class OrdersController {
     },
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -1055,9 +1217,23 @@ export class OrdersController {
 
     const existing = await this.prisma.order.findFirst({
       where: { id, tenantId },
-      select: { id: true, totalAmount: true, paidAmount: true, feedbackToken: true },
+      select: {
+        id: true,
+        orderNumber: true,
+        totalAmount: true,
+        paidAmount: true,
+        feedbackToken: true,
+        deliveryTasks: { select: { id: true, type: true, status: true } },
+      },
     });
     if (!existing) throw new NotFoundException('Order not found.');
+
+    const isDoorstepOrder =
+      existing.deliveryTasks.length > 0 ||
+      String(existing.orderNumber || '').toUpperCase().startsWith('PK-');
+    const openDropTask = existing.deliveryTasks.find(
+      (t) => t.type === 'DROP' && t.status !== 'COMPLETED' && t.status !== 'FAILED',
+    );
 
     const total = Number(existing.totalAmount || 0);
     const alreadyPaid = Number(existing.paidAmount || 0);
@@ -1072,27 +1248,45 @@ export class OrdersController {
         ? randomBytes(24).toString('hex')
         : undefined;
 
-    const updated = await this.prisma.order.update({
-      where: { id: existing.id },
-      data: {
-        paidAmount: nextPaid,
-        paymentStatus: nextPaymentStatus,
-        ...(body.paymentMode ? { paymentMode: body.paymentMode.toUpperCase() } : {}),
-        ...(shouldDeliver
-          ? {
-              status: 'DELIVERED',
-              deliveredAt: new Date(),
-              ...(nextFeedbackToken ? { feedbackToken: nextFeedbackToken } : {}),
-            }
-          : {}),
-      } as any,
-      select: ORDER_LIST_SELECT,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (shouldDeliver && openDropTask) {
+        await tx.deliveryTask.update({
+          where: { id: openDropTask.id },
+          data: {
+            status: 'COMPLETED',
+            collectedMode: body.paymentMode ? body.paymentMode.toUpperCase() : 'CASH',
+            collectedAt: new Date(),
+          },
+        });
+      }
+      return tx.order.update({
+        where: { id: existing.id },
+        data: {
+          paidAmount: nextPaid,
+          paymentStatus: nextPaymentStatus,
+          ...(body.paymentMode ? { paymentMode: body.paymentMode.toUpperCase() } : {}),
+          ...(shouldDeliver
+            ? {
+                status: 'DELIVERED',
+                deliveredAt: new Date(),
+                ...(nextFeedbackToken ? { feedbackToken: nextFeedbackToken } : {}),
+              }
+            : {}),
+        } as any,
+        select: ORDER_LIST_SELECT,
+      });
     });
 
     const result = attachTotalWeightKg(updated);
     runtimeCache.invalidateOrders(tenantId);
+    if (isDoorstepOrder) {
+      runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    }
     if (shouldDeliver) {
-      this.dispatchOrderWhatsApp(tenantId, updated.id, 'ORDER_DELIVERED', {
+      const deliveredEvent: OrderWaEvent = isDoorstepOrder
+        ? 'PICKUP_COMPLETED'
+        : 'ORDER_DELIVERED';
+      this.dispatchOrderWhatsApp(tenantId, updated.id, deliveredEvent, {
         tenant,
         order: result,
       }).catch(() => {});
@@ -1114,6 +1308,11 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');
@@ -1144,6 +1343,11 @@ export class OrdersController {
     @Param('id') id: string,
   ) {
     const claims = verifyRequestSession(req, authHeader);
+    if (String(claims?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER') {
+      throw new ForbiddenException(
+        'Delivery partner accounts can only access the Delivery Run Sheet.',
+      );
+    }
     const tenantId = claims?.tenantId;
     if (!tenantId) {
       throw new BadRequestException('Missing tenant context in session.');

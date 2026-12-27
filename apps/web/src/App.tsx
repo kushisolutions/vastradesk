@@ -63,6 +63,11 @@ const RiderRunSheetPage = lazy(() =>
     default: m.RiderRunSheetPage,
   })),
 );
+const RiderSingleStopPage = lazy(() =>
+  import('./pages/Pickup/RiderSingleStopPage').then((m) => ({
+    default: m.RiderSingleStopPage,
+  })),
+);
 import { ToastContainer } from './components/Toast';
 import { apiFetch } from './lib/apiClient';
 import { useTheme } from './lib/useTheme';
@@ -315,7 +320,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     pathname === '/pickup' ||
     pathname.startsWith('/p/') ||
     pathname === '/dispatch' ||
-    pathname === '/rider';
+    pathname === '/rider' ||
+    pathname.startsWith('/rider/stop/');
   const analyticsTrackedPath =
     String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN' && !currentUser?.tenantId
       ? '/super-admin'
@@ -427,6 +433,10 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
   const isSuperAdminStandalone =
     String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN' && !currentUser?.tenantId;
+  const isDeliveryPartnerOnly = Boolean(
+    currentUser?.isDeliveryPartner ||
+      String(currentUser?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER',
+  );
 
   const handleOpenRider = useCallback(() => {
     navigatePath('/rider');
@@ -440,7 +450,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
   }, []);
 
   useEffect(() => {
-    if (!currentUser || isSuperAdminStandalone || subscriptionLocked) {
+    if (!currentUser || isSuperAdminStandalone || isDeliveryPartnerOnly || subscriptionLocked) {
       setPendingPickups((prev) => (prev.length === 0 ? prev : []));
       setPendingPickupCount((prev) => (prev === 0 ? prev : 0));
       return;
@@ -481,7 +491,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, [currentUser, isSuperAdminStandalone, subscriptionLocked, activeRoute]);
+  }, [currentUser, isSuperAdminStandalone, isDeliveryPartnerOnly, subscriptionLocked, activeRoute]);
 
   const pickupAlertSignature = useMemo(
     () => pendingPickups.map((p) => p.id).join(','),
@@ -583,6 +593,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     pathname.startsWith('/track/') ||
     pathname === '/pickup' ||
     pathname.startsWith('/p/') ||
+    pathname.startsWith('/rider/stop/') ||
     (pathname.startsWith('/feedback/') && pathname.length > '/feedback/'.length);
 
   useEffect(() => {
@@ -753,6 +764,17 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       </>
     );
   }
+  if (pathname.startsWith('/rider/stop/') && pathname.length > '/rider/stop/'.length) {
+    const stopToken = pathname.slice('/rider/stop/'.length).split('/')[0];
+    return (
+      <>
+        <ToastContainer />
+        <Suspense fallback={<RouteFallback />}>
+          <RiderSingleStopPage token={decodeURIComponent(stopToken)} />
+        </Suspense>
+      </>
+    );
+  }
   if (pathname.startsWith('/track/')) {
     return (
       <>
@@ -774,7 +796,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     );
   }
 
-  if (pathname === '/login' && !effectiveUser) {
+  if ((pathname === '/login' || pathname === '/rider') && !effectiveUser) {
+    const returnToRider = pathname === '/rider';
     return (
       <>
         <ToastContainer />
@@ -790,7 +813,14 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
             if (nextTenant) {
               setTenant((prev) => ({ ...prev, ...nextTenant }));
             }
-            navigatePath('/', isOwnerOrAdminRole(user?.role));
+            const isDp = Boolean(
+              user?.isDeliveryPartner ||
+                String(user?.staffType || '').toUpperCase() === 'DELIVERY_PARTNER',
+            );
+            navigatePath(
+              isDp || returnToRider ? '/rider' : '/',
+              isOwnerOrAdminRole(user?.role),
+            );
           }}
         />
       </>
@@ -850,6 +880,22 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
               navigatePortalRoute('pos');
             }}
             onLogout={() => handleProfileMenuAction('logout')}
+          />
+        </Suspense>
+      </>
+    );
+  }
+
+  if (isDeliveryPartnerOnly) {
+    return (
+      <>
+        <ToastContainer />
+        <Suspense fallback={<RouteFallback />}>
+          <RiderRunSheetPage
+            isDeliveryPartnerOnly
+            userName={currentUser?.name}
+            storeName={tenant.name}
+            onLogout={() => void handleProfileMenuAction('logout')}
           />
         </Suspense>
       </>
