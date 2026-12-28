@@ -11,6 +11,7 @@ import {
   Headers,
   BadRequestException,
   ForbiddenException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { createHash, randomBytes, scryptSync } from 'crypto';
@@ -132,6 +133,8 @@ function isMissingColumnError(err: any): boolean {
 
 @Controller(['admin', 'api/v1/admin'])
 export class AdminController {
+  private readonly logger = new Logger(AdminController.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storeService: StoreService,
@@ -155,23 +158,62 @@ export class AdminController {
     storeName: string;
     code: string;
     tenantId?: string | null;
-  }): Promise<'SENT' | 'PENDING_SHARE'> {
+  }): Promise<'SENT' | 'FAILED'> {
     const digits = normalizePhone(params.phone);
     const e164 = digits.length === 10 ? `91${digits}` : digits;
-    const token = process.env.WHATSAPP_ACCESS_TOKEN || process.env.WA_ACCESS_TOKEN;
+    const token =
+      process.env.META_ACCESS_TOKEN ||
+      process.env.WHATSAPP_ACCESS_TOKEN ||
+      process.env.WA_ACCESS_TOKEN;
     const phoneNumberId =
-      process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.WA_PHONE_NUMBER_ID;
+      process.env.META_PHONE_NUMBER_ID ||
+      process.env.WHATSAPP_PHONE_NUMBER_ID ||
+      process.env.WA_PHONE_NUMBER_ID;
+    const graphVersion = (process.env.META_GRAPH_VERSION || 'v26.0').trim();
+    const templateLang = (process.env.META_TEMPLATE_LANG || 'en_US').trim();
     const templateName =
-      process.env.WHATSAPP_ACTIVATION_TEMPLATE || 'vastradesk_owner_activation';
+      process.env.META_WA_TEMPLATE_OWNER_ACTIVATION ||
+      process.env.WHATSAPP_ACTIVATION_TEMPLATE ||
+      'vastradesk_owner_code';
+    const activationCategory = String(
+      process.env.META_WA_ACTIVATION_CATEGORY || 'AUTHENTICATION',
+    )
+      .trim()
+      .toUpperCase();
+    const templateComponents =
+      activationCategory === 'UTILITY'
+        ? [
+            {
+              type: 'body',
+              parameters: [
+                { type: 'text', text: params.ownerName },
+                { type: 'text', text: params.storeName },
+                { type: 'text', text: params.code },
+              ],
+            },
+          ]
+        : [
+            {
+              type: 'body',
+              parameters: [{ type: 'text', text: params.code }],
+            },
+            {
+              type: 'button',
+              sub_type: 'url',
+              index: '0',
+              parameters: [{ type: 'text', text: params.code }],
+            },
+          ];
 
-    let status: 'SENT' | 'PENDING_SHARE' = 'PENDING_SHARE';
+    let status: 'SENT' | 'FAILED' = 'FAILED';
     let providerMessageId: string | null = null;
-    let errorMessage: string | null = 'WhatsApp dispatch paused; share code with owner from Admin.';
+    let errorMessage: string | null =
+      'WhatsApp credentials missing; share activation code manually from Super Admin.';
 
     if (token && phoneNumberId && typeof fetch === 'function') {
       try {
         const resp = await fetch(
-          `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
+          `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`,
           {
             method: 'POST',
             headers: {
@@ -184,17 +226,8 @@ export class AdminController {
               type: 'template',
               template: {
                 name: templateName,
-                language: { code: 'en' },
-                components: [
-                  {
-                    type: 'body',
-                    parameters: [
-                      { type: 'text', text: params.ownerName },
-                      { type: 'text', text: params.storeName },
-                      { type: 'text', text: params.code },
-                    ],
-                  },
-                ],
+                language: { code: templateLang },
+                components: templateComponents,
               },
             }),
           },
@@ -205,12 +238,21 @@ export class AdminController {
           providerMessageId = json?.messages?.[0]?.id || null;
           errorMessage = null;
         } else {
-          status = 'PENDING_SHARE';
-          errorMessage = json?.error?.message || `HTTP ${resp.status}`;
+          status = 'FAILED';
+          errorMessage =
+            json?.error?.error_data?.details ||
+            json?.error?.message ||
+            `HTTP ${resp.status}`;
+          this.logger.warn(
+            `Activation WhatsApp [${templateName}] failed for ${e164}: ${errorMessage}`,
+          );
         }
       } catch (err: any) {
-        status = 'PENDING_SHARE';
+        status = 'FAILED';
         errorMessage = err?.message || 'WhatsApp dispatch failed';
+        this.logger.warn(
+          `Activation WhatsApp [${templateName}] error for ${e164}: ${errorMessage}`,
+        );
       }
     }
 
@@ -221,7 +263,7 @@ export class AdminController {
             tenantId: params.tenantId,
             customerPhone: digits,
             templateName,
-            status: status === 'SENT' ? 'SENT' : 'FAILED',
+            status,
             providerMessageId,
             errorMessage,
           },
@@ -580,7 +622,7 @@ export class AdminController {
       servicePincodes: parsedPincodes,
       pickupEnabled: resolvedPickupEnabled,
       planTier,
-      subscriptionStatus: body.subscriptionStatus || 'ACTIVE',
+      subscriptionStatus: isTrial ? 'TRIALING' : body.subscriptionStatus || 'ACTIVE',
       billingCycle,
       trialEndsAt,
       currentPeriodStart,
@@ -681,7 +723,7 @@ export class AdminController {
       });
     }
 
-    let deliveryStatus: 'SENT' | 'PENDING_SHARE' | 'NOT_REQUIRED' = 'NOT_REQUIRED';
+    let deliveryStatus: 'SENT' | 'FAILED' | 'NOT_REQUIRED' = 'NOT_REQUIRED';
     const createdOwner = tenant?.users?.[0] || null;
 
     if (forceChange && plainActivationCode && createdOwner) {
@@ -706,6 +748,7 @@ export class AdminController {
     await this.storeService.seedDefaultRatesForTenant(tenant.id).catch(() => {});
     runtimeCache.invalidateTenant(tenant.id);
     runtimeCache.invalidatePrefix('public:stores');
+    runtimeCache.invalidatePrefix('public:pickup');
 
     return {
       tenant,
@@ -880,20 +923,34 @@ export class AdminController {
         ? Number(body.maxStaffCount)
         : preset.maxStaffCount;
 
+    const nextSubStatus = body.subscriptionStatus
+      ? String(body.subscriptionStatus).trim().toUpperCase()
+      : isTrial
+        ? 'TRIALING'
+        : 'ACTIVE';
+    const nextTenantStatus =
+      nextSubStatus === 'SUSPENDED'
+        ? 'SUSPENDED'
+        : nextSubStatus === 'EXPIRED'
+          ? 'EXPIRED'
+          : isTrial
+            ? 'TRIAL'
+            : 'ACTIVE';
+
     let updated: any;
     try {
       updated = await this.prisma.tenant.update({
         where: { id },
         data: {
           planTier: nextTier,
-          subscriptionStatus: body.subscriptionStatus || 'ACTIVE',
+          subscriptionStatus: nextSubStatus,
           billingCycle: nextCycle,
           trialEndsAt: nextTrialEndsAt,
           currentPeriodStart: nextPeriodStart,
           currentPeriodEnd: nextPeriodEnd,
           waQuotaMonthly: nextWaQuota,
           maxStaffCount: nextMaxStaff,
-          status: isTrial ? 'TRIAL' : 'ACTIVE',
+          status: nextTenantStatus,
         } as any,
       });
     } catch (err: any) {
@@ -903,7 +960,7 @@ export class AdminController {
         data: {
           planTier: nextTier,
           waQuotaMonthly: nextWaQuota,
-          status: isTrial ? 'TRIAL' : 'ACTIVE',
+          status: nextTenantStatus,
         } as any,
         select: {
           id: true,
@@ -943,6 +1000,7 @@ export class AdminController {
 
     runtimeCache.invalidateTenant(id);
     runtimeCache.invalidatePrefix('public:stores');
+    runtimeCache.invalidatePrefix('public:pickup');
     const quota = computeTenantQuotaSummary(updated);
     return {
       ...updated,
@@ -1048,6 +1106,7 @@ export class AdminController {
 
     runtimeCache.invalidateTenant(id);
     runtimeCache.invalidatePrefix('public:stores');
+    runtimeCache.invalidatePrefix('public:pickup');
     const quota = computeTenantQuotaSummary(updatedTenant);
     return {
       ...updatedTenant,
@@ -1108,8 +1167,9 @@ export class AdminController {
       patch.isActive = Boolean(body.isActive);
     }
 
+    let updatedUser: any;
     try {
-      return await this.prisma.user.update({
+      updatedUser = await this.prisma.user.update({
         where: { id: userId },
         data: patch,
         select: {
@@ -1125,7 +1185,7 @@ export class AdminController {
     } catch (err: any) {
       if (!isMissingColumnError(err)) throw err;
       const { username: _ignored, ...fallbackPatch } = patch;
-      return this.prisma.user.update({
+      updatedUser = await this.prisma.user.update({
         where: { id: userId },
         data: fallbackPatch,
         select: {
@@ -1138,6 +1198,44 @@ export class AdminController {
         },
       });
     }
+
+    // Keep store tenant contact phone and suspension state in sync when modifying a Store Owner
+    if (user.role === 'OWNER' && user.tenantId) {
+      const tenantSync: any = {};
+      if (patch.phone) {
+        tenantSync.phone = patch.phone;
+      }
+      if (body.isActive !== undefined) {
+        const tenantRow = await this.prisma.tenant
+          .findUnique({
+            where: { id: user.tenantId },
+            select: { planTier: true },
+          })
+          .catch(() => null);
+        const isTrial =
+          String(tenantRow?.planTier || 'TRIAL').toUpperCase() === 'TRIAL';
+        if (patch.isActive === false) {
+          tenantSync.status = 'SUSPENDED';
+          tenantSync.subscriptionStatus = 'SUSPENDED';
+        } else {
+          tenantSync.status = isTrial ? 'TRIAL' : 'ACTIVE';
+          tenantSync.subscriptionStatus = isTrial ? 'TRIALING' : 'ACTIVE';
+        }
+      }
+      if (Object.keys(tenantSync).length > 0) {
+        await this.prisma.tenant
+          .update({
+            where: { id: user.tenantId },
+            data: tenantSync,
+          })
+          .catch(() => null);
+        runtimeCache.invalidateTenant(user.tenantId);
+        runtimeCache.invalidatePrefix('public:stores');
+        runtimeCache.invalidatePrefix('public:pickup');
+      }
+    }
+
+    return updatedUser;
   }
 
   @Post('users/:userId/reset-password')
@@ -1188,21 +1286,56 @@ export class AdminController {
 
     await this.prisma.$transaction(async (tx: any) => {
       if (tenantId) {
-        await tx.webhookEvent?.deleteMany?.({ where: { tenantId } }).catch(() => null);
-        await tx.deliveryTask?.deleteMany?.({ where: { tenantId } }).catch(() => null);
-        await tx.pickupInquiry?.deleteMany?.({ where: { tenantId } }).catch(() => null);
-        await tx.orderItem
-          ?.deleteMany?.({
+        // Delete child records bottom-up cleanly (never swallow errors inside a Postgres transaction)
+        if (tx.customerFeedback?.deleteMany) {
+          await tx.customerFeedback.deleteMany({ where: { tenantId } });
+        }
+        if (tx.webhookEvent?.deleteMany) {
+          await tx.webhookEvent.deleteMany({ where: { tenantId } });
+        }
+        if (tx.deliveryTask?.deleteMany) {
+          await tx.deliveryTask.deleteMany({ where: { tenantId } });
+        }
+        if (tx.pickupInquiry?.deleteMany) {
+          await tx.pickupInquiry.deleteMany({ where: { tenantId } });
+        }
+        if (tx.orderItem?.deleteMany) {
+          await tx.orderItem.deleteMany({
             where: {
               OR: [{ order: { tenantId } }, { service: { tenantId } }],
             },
-          })
-          .catch(() => null);
-        await tx.order?.deleteMany?.({ where: { tenantId } }).catch(() => null);
-        await tx.service?.deleteMany?.({ where: { tenantId } }).catch(() => null);
-        await tx.customer?.deleteMany?.({ where: { tenantId } }).catch(() => null);
-        await tx.whatsAppLog?.deleteMany?.({ where: { tenantId } }).catch(() => null);
-        await tx.subscriptionPayment?.deleteMany?.({ where: { tenantId } }).catch(() => null);
+          });
+        }
+        if (tx.order?.deleteMany) {
+          await tx.order.deleteMany({ where: { tenantId } });
+        }
+        if (tx.storeServiceRate?.deleteMany) {
+          await tx.storeServiceRate.deleteMany({ where: { tenantId } });
+        }
+        if (tx.storeServiceSetting?.deleteMany) {
+          await tx.storeServiceSetting.deleteMany({ where: { tenantId } });
+        }
+        if (tx.storeGarmentSetting?.deleteMany) {
+          await tx.storeGarmentSetting.deleteMany({ where: { tenantId } });
+        }
+        if (tx.service?.deleteMany) {
+          await tx.service.deleteMany({ where: { tenantId } });
+        }
+        if (tx.customer?.deleteMany) {
+          await tx.customer.deleteMany({ where: { tenantId } });
+        }
+        if (tx.whatsAppLog?.deleteMany) {
+          await tx.whatsAppLog.deleteMany({ where: { tenantId } });
+        }
+        if (tx.waTopupOrder?.deleteMany) {
+          await tx.waTopupOrder.deleteMany({ where: { tenantId } });
+        }
+        if (tx.mediaAsset?.deleteMany) {
+          await tx.mediaAsset.deleteMany({ where: { tenantId } });
+        }
+        if (tx.subscriptionPayment?.deleteMany) {
+          await tx.subscriptionPayment.deleteMany({ where: { tenantId } });
+        }
         await tx.tenant.delete({ where: { id: tenantId } });
       } else {
         await tx.user.delete({ where: { id: user.id } });
@@ -1212,6 +1345,7 @@ export class AdminController {
     if (tenantId) {
       runtimeCache.invalidateTenant(tenantId);
       runtimeCache.invalidatePrefix('public:stores');
+      runtimeCache.invalidatePrefix('public:pickup');
     }
 
     return {

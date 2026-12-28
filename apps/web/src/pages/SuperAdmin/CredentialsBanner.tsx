@@ -34,9 +34,24 @@ export const CredentialsBanner: React.FC<CredentialsBannerProps> = ({
   return (
     <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div className="space-y-1">
-        <p className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-          Store Credentials Ready · {sharedCred.title}
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+            Store Credentials Ready · {sharedCred.title}
+          </p>
+          {sharedCred.activationCode && (
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                sharedCred.deliveryMode === 'SENT'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-amber-100 text-amber-800 border border-amber-200'
+              }`}
+            >
+              {sharedCred.deliveryMode === 'SENT'
+                ? 'Code sent on WhatsApp'
+                : 'Share code manually'}
+            </span>
+          )}
+        </div>
         <p className="text-xs text-emerald-800 dark:text-emerald-300 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1">
           {sharedCred.username && (
             <span>

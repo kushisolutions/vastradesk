@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -29,7 +30,15 @@ import {
 } from '../../common/auth/rider-stop-token.util';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
+import { R2StorageService } from '../../common/storage/r2.service';
 import { OrderWaEvent, WhatsAppWorker } from '../notifications/whatsapp.worker';
+import {
+  appendOrderProofPhoto,
+  mergeOrderNotes,
+  mergeTaskNotes,
+  sanitizeProofPhotoUrl,
+  savePickupProofPhoto,
+} from './proof-photo.util';
 
 interface PickupLineItemInput {
   serviceId: string;
@@ -119,7 +128,10 @@ const TASK_ORDER_INCLUDE = {
 
 @Controller('api/v1/dispatch')
 export class PickupDispatchController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly r2Storage?: R2StorageService,
+  ) {}
 
   private getSessionUser(req: any): {
     userId: string;
@@ -163,7 +175,6 @@ export class PickupDispatchController {
   }
 
   private async upsertItemsAndEstimateBill(
-    tx: Prisma.TransactionClient,
     tenantId: string,
     order: {
       id: string;
@@ -180,9 +191,9 @@ export class PickupDispatchController {
     }
 
     const [tenant, legacyServices, storeRates] = await Promise.all([
-      tx.tenant.findUnique({ where: { id: tenantId } }),
-      tx.service.findMany({ where: { tenantId, isActive: true } }),
-      (tx as any).storeServiceRate
+      this.prisma.tenant.findUnique({ where: { id: tenantId } }),
+      this.prisma.service.findMany({ where: { tenantId } }),
+      (this.prisma as any).storeServiceRate
         ?.findMany?.({
           where: { tenantId, isVisibleInPos: true },
           include: { category: true, garmentType: true, service: true },
@@ -196,11 +207,16 @@ export class PickupDispatchController {
     const allowConditionPhotos = planTier !== 'STARTER';
 
     const legacyMap = new Map(legacyServices.map((s) => [s.id, s]));
+    const legacyByNameKey = new Map(
+      legacyServices.map((s) => [
+        `${String(s.itemName || '').trim().toLowerCase()}::${String(s.serviceType || '').trim().toLowerCase()}`,
+        s,
+      ]),
+    );
     const rateMap = new Map((storeRates as any[]).map((r) => [r.id, r]));
 
     const orderItemsData: Array<{
       tenantId: string;
-      orderId: string;
       serviceId: string;
       pricingUnit: 'PIECE' | 'KG';
       quantity: number;
@@ -230,12 +246,11 @@ export class PickupDispatchController {
           rateRow.minWeightKg !== undefined && rateRow.minWeightKg !== null
             ? Number(rateRow.minWeightKg)
             : null;
+        const nameKey = `${garmentName.trim().toLowerCase()}::${serviceName.trim().toLowerCase()}`;
 
         svc =
-          (await tx.service.findFirst({
-            where: { tenantId, itemName: garmentName, serviceType: serviceName },
-          })) ||
-          (await tx.service.create({
+          legacyByNameKey.get(nameKey) ||
+          (await this.prisma.service.create({
             data: {
               tenantId,
               itemName: garmentName,
@@ -248,6 +263,7 @@ export class PickupDispatchController {
             } as any,
           }));
         legacyMap.set(rateRow.id, svc);
+        legacyByNameKey.set(nameKey, svc);
       }
 
       if (!svc) {
@@ -293,7 +309,6 @@ export class PickupDispatchController {
       itemsSubtotal += lineSubtotal;
       orderItemsData.push({
         tenantId,
-        orderId: order.id,
         serviceId: svc.id,
         pricingUnit: resolvedUnit,
         quantity: qty,
@@ -368,10 +383,8 @@ export class PickupDispatchController {
         ? new Date(opts.expectedDeliveryAt)
         : undefined;
 
-    await tx.orderItem.deleteMany({ where: { orderId: order.id } });
-    await tx.orderItem.createMany({ data: orderItemsData });
-
-    return tx.order.update({
+    // Single atomic nested write — avoids long-lived interactive transactions over PgBouncer pooler
+    return this.prisma.order.update({
       where: { id: order.id },
       data: {
         status: order.status === OrderStatus.RECEIVED ? OrderStatus.IN_PROCESS : order.status,
@@ -386,6 +399,10 @@ export class PickupDispatchController {
         ...(sanitizedPhotos !== undefined ? { garmentPhotos: sanitizedPhotos as any } : {}),
         ...(opts.notes !== undefined ? { notes: opts.notes.trim() || null } : {}),
         ...(nextExpected ? { expectedDeliveryAt: nextExpected } : {}),
+        items: {
+          deleteMany: {},
+          create: orderItemsData,
+        },
       } as any,
       select: TASK_ORDER_INCLUDE.order.select,
     });
@@ -820,6 +837,8 @@ export class PickupDispatchController {
             pincode: true,
             slotWindow: true,
             slotDate: true,
+            notes: true,
+            proofPhotoKey: true,
           },
         },
         pickupInquiry: {
@@ -876,8 +895,11 @@ export class PickupDispatchController {
       );
     }
 
-    const updatedOrder = await this.prisma.$transaction(async (tx) =>
-      this.upsertItemsAndEstimateBill(tx, tenantId, existing, body?.items || [], {
+    const updatedOrder = await this.upsertItemsAndEstimateBill(
+      tenantId,
+      existing,
+      body?.items || [],
+      {
         notes: body?.notes,
         expectedDeliveryAt: body?.expectedDeliveryAt,
         expressDelivery: body?.expressDelivery,
@@ -885,7 +907,7 @@ export class PickupDispatchController {
         advancePaid: body?.advancePaid,
         advanceMode: body?.advanceMode,
         garmentPhotos: body?.garmentPhotos,
-      }),
+      },
     );
 
     runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
@@ -1115,6 +1137,50 @@ export class PickupDispatchController {
     return created;
   }
 
+  // Upload proof photo (laundry bag / items collected at doorstep) for a delivery task
+  @Post('tasks/:id/proof-photo')
+  async uploadTaskProofPhoto(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() body: { dataUrl?: string; fileName?: string },
+  ) {
+    const session = this.getSessionUser(req);
+    const { tenantId } = session;
+
+    const task = await this.prisma.deliveryTask.findFirst({
+      where: { id, tenantId },
+    });
+    if (!task) {
+      throw new NotFoundException('Delivery task not found.');
+    }
+    if (session.isDeliveryPartner && task.riderId && task.riderId !== session.userId) {
+      throw new ForbiddenException('This stop is assigned to another delivery partner.');
+    }
+    if (
+      task.status === DeliveryTaskStatus.COMPLETED ||
+      task.status === DeliveryTaskStatus.FAILED
+    ) {
+      throw new BadRequestException('Cannot upload proof for a completed stop.');
+    }
+
+    const uploaded = await savePickupProofPhoto({
+      prisma: this.prisma,
+      r2Storage: this.r2Storage,
+      req,
+      tenantId,
+      dataUrl: body?.dataUrl,
+      fileName: body?.fileName || `pickup-${task.id.slice(0, 8)}.jpg`,
+    });
+
+    await this.prisma.deliveryTask.update({
+      where: { id: task.id },
+      data: { proofPhotoKey: uploaded.url },
+    });
+
+    runtimeCache.invalidatePrefix(`dispatch:${tenantId}:`);
+    return uploaded;
+  }
+
   // Step 6 (PICKUP collected by delivery partner; store bills at counter) & Step 9-10 (DROP complete + UPI/Cash)
   @Patch('tasks/:id/deliver')
   async completeDelivery(
@@ -1124,6 +1190,7 @@ export class PickupDispatchController {
     body: {
       mode?: 'UPI' | 'CASH';
       proofPhotoKey?: string;
+      proofPhotoUrl?: string;
       notes?: string;
     },
   ) {
@@ -1162,11 +1229,17 @@ export class PickupDispatchController {
           );
         }
 
+        const cleanNote = String(body?.notes || '').trim();
+        const proofUrl =
+          sanitizeProofPhotoUrl(body?.proofPhotoUrl || body?.proofPhotoKey) ||
+          sanitizeProofPhotoUrl(task.proofPhotoKey);
+
         const nextTask = await tx.deliveryTask.update({
           where: { id: task.id },
           data: {
             status: DeliveryTaskStatus.COMPLETED,
-            proofPhotoKey: body?.proofPhotoKey || task.proofPhotoKey,
+            proofPhotoKey: proofUrl || task.proofPhotoKey,
+            ...(cleanNote ? { notes: mergeTaskNotes(task.notes, cleanNote) } : {}),
             collectedMode: drop ? body.mode : null,
             collectedAt: drop ? new Date() : null,
           },
@@ -1190,14 +1263,24 @@ export class PickupDispatchController {
               ...(feedbackToken ? { feedbackToken } : {}),
             },
           });
-        } else if (task.order.status === OrderStatus.RECEIVED) {
-          // PICKUP completed: move order to IN_PROCESS; store owner will add items & bill in Counter Billing (POS)
+        } else {
+          // PICKUP completed: move order to IN_PROCESS & attach collection proof/notes for store desk
+          const nextGarmentPhotos = appendOrderProofPhoto(
+            (task.order as any).garmentPhotos,
+            proofUrl,
+            cleanNote,
+          );
           await tx.order.update({
             where: { id: task.orderId },
             data: {
-              status: OrderStatus.IN_PROCESS,
-              ...(body?.notes?.trim() ? { notes: body.notes.trim() } : {}),
-            },
+              ...(task.order.status === OrderStatus.RECEIVED
+                ? { status: OrderStatus.IN_PROCESS }
+                : {}),
+              ...(cleanNote
+                ? { notes: mergeOrderNotes(task.order.notes, cleanNote) }
+                : {}),
+              ...(nextGarmentPhotos ? { garmentPhotos: nextGarmentPhotos as any } : {}),
+            } as any,
           });
         }
 

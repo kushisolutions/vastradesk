@@ -13,6 +13,7 @@ import {
 import { apiFetch } from '../../lib/apiClient';
 import { UpiQrCode } from '../../components/UpiQrCode';
 import { StopProgressBar } from './StopProgressBar';
+import { CollectionProofInput } from './CollectionProofInput';
 
 interface RiderTask {
   id: string;
@@ -22,6 +23,8 @@ interface RiderTask {
   pincode: string;
   slotDate: string;
   slotWindow: string;
+  notes?: string | null;
+  proofPhotoKey?: string | null;
   tenant?: {
     name?: string | null;
     upiVpa?: string | null;
@@ -72,6 +75,8 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
     kind: 'PICKUP_ONLY' | 'DROP_UPI' | 'DROP_CASH';
   } | null>(null);
   const [openQrTaskId, setOpenQrTaskId] = useState<string | null>(null);
+  const [collectionNotes, setCollectionNotes] = useState<Record<string, string>>({});
+  const [collectionPhotos, setCollectionPhotos] = useState<Record<string, string | null>>({});
   const hasLoadedRef = useRef(false);
   const inFlightRef = useRef(false);
 
@@ -90,15 +95,23 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
         bypassCache: true,
       });
       const list: RiderTask[] = Array.isArray(data) ? data : [];
-      setTasks(
-        list.filter(
-          (t) =>
-            t.status !== 'COMPLETED' &&
-            t.status !== 'FAILED' &&
-            t.order?.status !== 'DELIVERED' &&
-            t.order?.status !== 'CANCELLED',
-        ),
+      const activeList = list.filter(
+        (t) =>
+          t.status !== 'COMPLETED' &&
+          t.status !== 'FAILED' &&
+          t.order?.status !== 'DELIVERED' &&
+          t.order?.status !== 'CANCELLED',
       );
+      setTasks(activeList);
+      setCollectionPhotos((prev) => {
+        const next = { ...prev };
+        for (const t of activeList) {
+          if (t.proofPhotoKey && next[t.id] === undefined) {
+            next[t.id] = t.proofPhotoKey;
+          }
+        }
+        return next;
+      });
       hasLoadedRef.current = true;
     } catch (err: any) {
       setError(err?.message || 'Failed to load tasks.');
@@ -132,11 +145,28 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
     setBusyId(task.id);
     setError(null);
     try {
+      const note = (collectionNotes[task.id] || '').trim();
+      const photoUrl = collectionPhotos[task.id] ?? task.proofPhotoKey ?? null;
+      const payload: Record<string, any> = {};
+      if (mode) payload.mode = mode;
+      if (note) payload.notes = note;
+      if (photoUrl) payload.proofPhotoUrl = photoUrl;
+
       await apiFetch(`/api/v1/dispatch/tasks/${encodeURIComponent(task.id)}/deliver`, {
         method: 'PATCH',
-        body: JSON.stringify(mode ? { mode } : {}),
+        body: JSON.stringify(payload),
       });
       setConfirmAction(null);
+      setCollectionNotes((prev) => {
+        const next = { ...prev };
+        delete next[task.id];
+        return next;
+      });
+      setCollectionPhotos((prev) => {
+        const next = { ...prev };
+        delete next[task.id];
+        return next;
+      });
       await loadTasks({ silent: true });
     } catch (err: any) {
       setError(err?.message || 'Update failed.');
@@ -254,13 +284,16 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
                     >
                       {task.type} · {task.order.orderNumber}
                     </span>
-                    <span
-                      className={`text-[11px] font-bold ${
-                        isEnRoute ? 'text-amber-600' : 'text-slate-500'
-                      }`}
-                    >
-                      {isEnRoute ? '● On the Way' : task.slotWindow}
-                    </span>
+                    {isEnRoute ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#EEF2FF] text-[#4338CA] border border-[#C7D2FE] text-[10px] font-bold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5] animate-pulse" />
+                        <span>On the Way</span>
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-bold text-slate-500">
+                        {task.slotWindow}
+                      </span>
+                    )}
                   </div>
 
                   {/* Horizontal Progress Bar */}
@@ -464,13 +497,43 @@ export const RiderRunSheetPage: React.FC<RiderRunSheetPageProps> = ({
                       )}
                     </div>
                   ) : (
-                    <div className="space-y-2 pt-0.5">
+                    <div className="space-y-2.5 pt-0.5">
+                      <CollectionProofInput
+                        uploadEndpoint={`/api/v1/dispatch/tasks/${encodeURIComponent(task.id)}/proof-photo`}
+                        note={collectionNotes[task.id] || ''}
+                        onNoteChange={(val) =>
+                          setCollectionNotes((prev) => ({ ...prev, [task.id]: val }))
+                        }
+                        photoUrl={collectionPhotos[task.id] ?? task.proofPhotoKey ?? null}
+                        onPhotoUrlChange={(url) =>
+                          setCollectionPhotos((prev) => ({ ...prev, [task.id]: url }))
+                        }
+                        disabled={busyId === task.id}
+                      />
+
                       {confirmAction?.taskId === task.id &&
                       confirmAction.kind === 'PICKUP_ONLY' ? (
                         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
                           <p className="text-xs font-bold text-emerald-950 text-center">
                             Confirm laundry bag collected from customer?
                           </p>
+                          {(collectionNotes[task.id] || '').trim() ||
+                          (collectionPhotos[task.id] ?? task.proofPhotoKey) ? (
+                            <p className="text-[11px] text-emerald-800 text-center">
+                              {(collectionNotes[task.id] || '').trim() ? 'Note attached' : ''}
+                              {(collectionNotes[task.id] || '').trim() &&
+                              (collectionPhotos[task.id] ?? task.proofPhotoKey)
+                                ? ' · '
+                                : ''}
+                              {collectionPhotos[task.id] ?? task.proofPhotoKey
+                                ? 'Photo proof attached'
+                                : ''}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-amber-800 text-center">
+                              Tip: Adding a quick piece count or bag photo helps avoid missed items.
+                            </p>
+                          )}
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, Truck } from 'lucide-react';
 import { STORE_IMAGES, type SectionId } from './types';
 
 interface CapabilityChapter {
@@ -88,7 +88,8 @@ const CAPABILITY_CHAPTERS: CapabilityChapter[] = [
 
 export const HeroSection: React.FC<{
   onScrollTo: (e: React.MouseEvent, id: SectionId) => void;
-}> = ({ onScrollTo }) => {
+  onGoRoute: (e: React.MouseEvent, target: string) => void;
+}> = ({ onScrollTo, onGoRoute }) => {
   return (
     <section id="home" className="scroll-mt-16 bg-white border-b border-neutral-200">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-12 sm:pt-20 pb-12 sm:pb-20 space-y-10 sm:space-y-14">
@@ -123,6 +124,29 @@ export const HeroSection: React.FC<{
               Explore Pricing
             </a>
           </div>
+
+          <p className="pt-1 text-xs sm:text-[13px] text-neutral-500 flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+            <span className="inline-flex items-center gap-1.5">
+              <Truck className="w-3.5 h-3.5 text-[var(--vd-accent)]" />
+              <span>Customer looking for laundry care?</span>
+            </span>
+            <a
+              href="/pickup"
+              onClick={(e) => onGoRoute(e, '/pickup')}
+              className="font-semibold text-[var(--vd-accent)] hover:underline underline-offset-4 inline-flex items-center gap-0.5"
+            >
+              <span>Book doorstep pickup</span>
+              <ArrowRight className="w-3 h-3" />
+            </a>
+            <span aria-hidden="true" className="text-neutral-300">·</span>
+            <a
+              href="/pickup?mode=track"
+              onClick={(e) => onGoRoute(e, '/pickup?mode=track')}
+              className="font-medium text-neutral-600 hover:text-neutral-950 hover:underline underline-offset-4"
+            >
+              Track pickup
+            </a>
+          </p>
         </div>
 
         <div className="w-full max-w-5xl mx-auto -mt-2 sm:-mt-4 bg-white overflow-hidden vd-hero-dissolve">

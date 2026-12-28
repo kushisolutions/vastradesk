@@ -14,6 +14,7 @@ import {
 import { apiFetch } from '../../lib/apiClient';
 import { UpiQrCode } from '../../components/UpiQrCode';
 import { StopProgressBar } from './StopProgressBar';
+import { CollectionProofInput } from './CollectionProofInput';
 
 interface StopPayload {
   task: {
@@ -26,6 +27,7 @@ interface StopPayload {
     slotWindow: string;
     collectedMode: string | null;
     notes: string | null;
+    proofPhotoKey?: string | null;
   };
   store: {
     name: string;
@@ -70,6 +72,8 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
     'PICKUP_ONLY' | 'DROP_UPI' | 'DROP_CASH' | null
   >(null);
   const [showQr, setShowQr] = useState(false);
+  const [collectionNote, setCollectionNote] = useState('');
+  const [collectionPhotoUrl, setCollectionPhotoUrl] = useState<string | null>(null);
 
   const loadStop = useCallback(async () => {
     setLoading(true);
@@ -79,7 +83,11 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
         `/api/v1/public/rider-stop/${encodeURIComponent(token)}`,
         { suppress401Log: true, bypassCache: true },
       );
-      setData(res as StopPayload);
+      const payload = res as StopPayload;
+      setData(payload);
+      if (payload?.task?.proofPhotoKey) {
+        setCollectionPhotoUrl((prev) => prev ?? payload.task.proofPhotoKey ?? null);
+      }
     } catch (err: any) {
       setError(
         err?.message || 'This delivery stop link is invalid or has expired.',
@@ -113,12 +121,17 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
     setBusy(true);
     setError(null);
     try {
+      const payload: Record<string, any> = {};
+      if (mode) payload.mode = mode;
+      if (collectionNote.trim()) payload.notes = collectionNote.trim();
+      if (collectionPhotoUrl) payload.proofPhotoUrl = collectionPhotoUrl;
+
       await apiFetch(
         `/api/v1/public/rider-stop/${encodeURIComponent(token)}/deliver`,
         {
           method: 'PATCH',
           suppress401Log: true,
-          body: JSON.stringify(mode ? { mode } : {}),
+          body: JSON.stringify(payload),
         },
       );
       setConfirmKind(null);
@@ -207,17 +220,20 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
             >
               {task.type} · {order.orderNumber}
             </span>
-            <span
-              className={`text-[11px] font-bold ${
-                isCompleted
-                  ? 'text-emerald-600'
-                  : isEnRoute
-                    ? 'text-amber-600'
-                    : 'text-slate-500'
-              }`}
-            >
-              {isCompleted ? '✓ Completed' : isEnRoute ? '● On the Way' : task.slotWindow}
-            </span>
+            {isCompleted ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                <span>✓ Completed</span>
+              </span>
+            ) : isEnRoute ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#EEF2FF] text-[#4338CA] border border-[#C7D2FE] text-[10px] font-bold">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5] animate-pulse" />
+                <span>On the Way</span>
+              </span>
+            ) : (
+              <span className="text-[11px] font-bold text-slate-500">
+                {task.slotWindow}
+              </span>
+            )}
           </div>
 
           <StopProgressBar type={task.type} status={task.status} />
@@ -283,7 +299,7 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
           )}
 
           {isCompleted ? (
-            <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-1.5">
+            <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-2.5">
               <CheckCircle2 className="w-9 h-9 text-emerald-600 mx-auto" />
               <p className="text-sm font-extrabold text-emerald-950">
                 {isDrop ? 'Delivery Completed!' : 'Laundry Collected!'}
@@ -293,6 +309,21 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
                   ? `Payment recorded via ${task.collectedMode}. Customer receipt has been sent.`
                   : 'Store and customer have been updated automatically.'}
               </p>
+              {task.proofPhotoKey && (
+                <a
+                  href={task.proofPhotoKey}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-emerald-200 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50/70 transition"
+                >
+                  <img
+                    src={task.proofPhotoKey}
+                    alt="Pickup proof"
+                    className="w-7 h-7 rounded-md object-cover border border-emerald-200"
+                  />
+                  <span>View Attached Proof Photo</span>
+                </a>
+              )}
             </div>
           ) : (
             <>
@@ -427,12 +458,32 @@ export const RiderSingleStopPage: React.FC<RiderSingleStopPageProps> = ({ token 
                   )}
                 </div>
               ) : (
-                <div className="space-y-2 pt-1">
+                <div className="space-y-2.5 pt-1">
+                  <CollectionProofInput
+                    uploadEndpoint={`/api/v1/public/rider-stop/${encodeURIComponent(token)}/proof-photo`}
+                    note={collectionNote}
+                    onNoteChange={setCollectionNote}
+                    photoUrl={collectionPhotoUrl}
+                    onPhotoUrlChange={setCollectionPhotoUrl}
+                    disabled={busy}
+                  />
+
                   {confirmKind === 'PICKUP_ONLY' ? (
                     <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
                       <p className="text-xs font-bold text-emerald-950 text-center">
                         Confirm laundry bag collected from customer?
                       </p>
+                      {collectionNote.trim() || collectionPhotoUrl ? (
+                        <p className="text-[11px] text-emerald-800 text-center">
+                          {collectionNote.trim() ? 'Note attached' : ''}
+                          {collectionNote.trim() && collectionPhotoUrl ? ' · ' : ''}
+                          {collectionPhotoUrl ? 'Photo proof attached' : ''}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-amber-800 text-center">
+                          Tip: Adding a quick piece count or bag photo helps avoid missed items.
+                        </p>
+                      )}
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"

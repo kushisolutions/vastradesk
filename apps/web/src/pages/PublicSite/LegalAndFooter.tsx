@@ -286,6 +286,15 @@ export const PublicFooter: React.FC<{
               </a>
             </li>
           ))}
+          <li>
+            <a
+              href="/pickup"
+              onClick={(e) => onGoRoute(e, '/pickup')}
+              className="text-[var(--vd-accent-on-dark)] hover:text-white font-semibold transition"
+            >
+              Book Doorstep Pickup
+            </a>
+          </li>
         </ul>
       </div>
 

@@ -8,18 +8,31 @@ import {
   Power,
   Trash2,
   Loader2,
+  ExternalLink,
+  CalendarClock,
 } from 'lucide-react';
 import { getStorePlanSummary } from '../../lib/planTierTheme';
-import { formatShortDate } from './types';
+import {
+  type AdminBillingCycle,
+  type AdminPlanTier,
+  PLAN_PRESETS,
+  formatPlanPriceBadge,
+  formatShortDate,
+} from './types';
 
 interface StoreInspectorDrawerProps {
   owner: any | null;
   startInEditMode: boolean;
+  startInRenewMode?: boolean;
   savingOwnerEdit: boolean;
+  savingSubscription?: boolean;
+  switchingStore?: boolean;
   onClose: () => void;
   onSaveEdit: (
     ownerId: string,
     payload: {
+      storeName?: string;
+      upiId?: string;
       name: string;
       phone: string;
       username: string;
@@ -29,6 +42,16 @@ interface StoreInspectorDrawerProps {
       pickupEnabled?: boolean;
     },
   ) => Promise<boolean>;
+  onUpdateSubscription?: (
+    owner: any,
+    payload: {
+      planTier: AdminPlanTier;
+      billingCycle: AdminBillingCycle;
+      extendDays?: number;
+      notes?: string;
+    },
+  ) => Promise<boolean>;
+  onOpenStorePortal?: (owner: any) => void;
   onOpenQuota: (owner: any) => void;
   onNewCode: (owner: any) => void;
   onResetPassword: (owner: any) => void;
@@ -39,9 +62,14 @@ interface StoreInspectorDrawerProps {
 export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
   owner,
   startInEditMode,
+  startInRenewMode = false,
   savingOwnerEdit,
+  savingSubscription = false,
+  switchingStore = false,
   onClose,
   onSaveEdit,
+  onUpdateSubscription,
+  onOpenStorePortal,
   onOpenQuota,
   onNewCode,
   onResetPassword,
@@ -49,6 +77,8 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
   onOpenDelete,
 }) => {
   const [editing, setEditing] = useState(startInEditMode);
+  const [editStoreName, setEditStoreName] = useState('');
+  const [editUpiId, setEditUpiId] = useState('');
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editUsername, setEditUsername] = useState('');
@@ -56,9 +86,18 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
   const [editServicePincodes, setEditServicePincodes] = useState('');
   const [editPickupEnabled, setEditPickupEnabled] = useState(false);
 
+  const [subOpen, setSubOpen] = useState(false);
+  const [subTier, setSubTier] = useState<AdminPlanTier>('TRIAL');
+  const [subCycle, setSubCycle] = useState<AdminBillingCycle>('MONTHLY');
+  const [subExtendDays, setSubExtendDays] = useState<number>(30);
+  const [subNotes, setSubNotes] = useState('');
+
   useEffect(() => {
     if (!owner) return;
     setEditing(startInEditMode);
+    setSubOpen(!startInEditMode && startInRenewMode);
+    setEditStoreName(owner.storeName || '');
+    setEditUpiId(owner.upiVpa || owner.upiId || '');
     setEditName(owner.name || '');
     setEditPhone(owner.phone || '');
     setEditUsername(owner.username || '');
@@ -67,7 +106,17 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
       Array.isArray(owner.servicePincodes) ? owner.servicePincodes.join(', ') : '',
     );
     setEditPickupEnabled(Boolean(owner.pickupEnabled));
-  }, [owner, startInEditMode]);
+    const currentTier = String(owner.planTier || 'TRIAL').toUpperCase();
+    setSubTier(
+      currentTier === 'STARTER' || currentTier === 'GROWTH' || currentTier === 'PRO'
+        ? currentTier
+        : 'TRIAL',
+    );
+    const currentCycle = String(owner.billingCycle || 'MONTHLY').toUpperCase();
+    setSubCycle(currentCycle === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY');
+    setSubExtendDays(currentCycle === 'ANNUAL' ? 365 : 30);
+    setSubNotes('');
+  }, [owner, startInEditMode, startInRenewMode]);
 
   if (!owner) return null;
 
@@ -75,6 +124,8 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
 
   const handleSave = async () => {
     const ok = await onSaveEdit(owner.id, {
+      storeName: editStoreName,
+      upiId: editUpiId,
       name: editName,
       phone: editPhone,
       username: editUsername,
@@ -84,6 +135,17 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
       pickupEnabled: editPickupEnabled,
     });
     if (ok) setEditing(false);
+  };
+
+  const handleSaveSubscription = async () => {
+    if (!onUpdateSubscription) return;
+    const ok = await onUpdateSubscription(owner, {
+      planTier: subTier,
+      billingCycle: subCycle,
+      extendDays: subExtendDays > 0 ? subExtendDays : undefined,
+      notes: subNotes,
+    });
+    if (ok) setSubOpen(false);
   };
 
   return (
@@ -160,6 +222,12 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Store UPI ID</span>
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {owner.upiVpa || owner.upiId || '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500">Doorstep Pickup</span>
                 <span
                   className={`px-2 py-0.5 rounded-md font-bold ${
@@ -179,6 +247,20 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
               <p className="font-extrabold text-[#4338CA]">Edit Store &amp; Owner Details</p>
               <input
                 type="text"
+                value={editStoreName}
+                onChange={(e) => setEditStoreName(e.target.value)}
+                placeholder="Store Name"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+              />
+              <input
+                type="text"
+                value={editUpiId}
+                onChange={(e) => setEditUpiId(e.target.value)}
+                placeholder="Store UPI ID (e.g. store@upi)"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+              />
+              <input
+                type="text"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
                 placeholder="Owner Name"
@@ -193,11 +275,14 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
               />
               <input
                 type="tel"
+                inputMode="numeric"
                 maxLength={10}
                 value={editPhone}
-                onChange={(e) => setEditPhone(e.target.value)}
-                placeholder="Mobile"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+                onChange={(e) =>
+                  setEditPhone(e.target.value.replace(/\D/g, '').slice(-10))
+                }
+                placeholder="10-digit Mobile"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900 tabular-nums"
               />
               <input
                 type="text"
@@ -241,8 +326,118 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
                 </button>
               </div>
             </div>
+          ) : subOpen && onUpdateSubscription ? (
+            <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
+              <div className="flex items-center justify-between">
+                <p className="font-extrabold text-[#4338CA]">Plan &amp; Renewal</p>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[10px]">
+                  {(['MONTHLY', 'ANNUAL'] as AdminBillingCycle[]).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => {
+                        setSubCycle(c);
+                        setSubExtendDays(c === 'ANNUAL' ? 365 : 30);
+                      }}
+                      className={`px-2 py-1 rounded font-bold ${
+                        subCycle === c ? 'bg-[#4F46E5] text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      {c === 'ANNUAL' ? 'Annual' : 'Monthly'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {(['TRIAL', 'STARTER', 'GROWTH', 'PRO'] as AdminPlanTier[]).map((t) => {
+                  const p = PLAN_PRESETS[t];
+                  const active = subTier === t;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setSubTier(t)}
+                      className={`p-2.5 rounded-xl border text-left transition ${
+                        active
+                          ? 'border-[#4F46E5] bg-white ring-1 ring-[#4F46E5]'
+                          : 'border-slate-200 bg-white/80 hover:bg-white'
+                      }`}
+                    >
+                      <p className="font-extrabold text-slate-900">{p.name}</p>
+                      <p className="text-[10px] font-bold text-[#4F46E5]">
+                        {formatPlanPriceBadge(t, subCycle)}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1">
+                <span className="font-semibold text-slate-700">Extend Validity (days)</span>
+                <div className="flex items-center gap-1.5">
+                  {[0, 30, 90, 365].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setSubExtendDays(d)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${
+                        subExtendDays === d
+                          ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+                          : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {d === 0 ? 'Keep Date' : `+${d}d`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={subNotes}
+                onChange={(e) => setSubNotes(e.target.value)}
+                placeholder="Payment / renewal note (optional)"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+              />
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={savingSubscription}
+                  onClick={() => void handleSaveSubscription()}
+                  className="px-3.5 py-2 rounded-xl bg-[#4F46E5] text-white font-bold inline-flex items-center gap-1 disabled:opacity-60"
+                >
+                  {savingSubscription && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Apply Plan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubOpen(false)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="space-y-2">
+              {onOpenStorePortal && owner.tenantId && (
+                <button
+                  type="button"
+                  disabled={switchingStore}
+                  onClick={() => onOpenStorePortal(owner)}
+                  className="w-full mb-2 px-3.5 py-2.5 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 text-white font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 transition"
+                >
+                  {switchingStore ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  )}
+                  <span>Open Store Portal</span>
+                </button>
+              )}
+
               <p className="font-extrabold text-slate-900 dark:text-white">Account Controls</p>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -251,8 +446,18 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
                   className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold inline-flex items-center justify-center gap-1.5 hover:bg-slate-50"
                 >
                   <Pencil className="w-3.5 h-3.5" />
-                  <span>Edit Owner</span>
+                  <span>Edit Store</span>
                 </button>
+                {onUpdateSubscription && (
+                  <button
+                    type="button"
+                    onClick={() => setSubOpen(true)}
+                    className="px-3 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 text-[#4338CA] font-bold inline-flex items-center justify-center gap-1.5 hover:bg-indigo-100/70"
+                  >
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    <span>Plan &amp; Renew</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onOpenQuota(owner)}
@@ -272,7 +477,7 @@ export const StoreInspectorDrawer: React.FC<StoreInspectorDrawerProps> = ({
                 <button
                   type="button"
                   onClick={() => onResetPassword(owner)}
-                  className="px-3 py-2.5 rounded-xl bg-[#4F46E5] text-white font-bold inline-flex items-center justify-center gap-1.5"
+                  className="col-span-2 px-3 py-2.5 rounded-xl bg-[#4F46E5] text-white font-bold inline-flex items-center justify-center gap-1.5"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                   <span>Reset Password</span>

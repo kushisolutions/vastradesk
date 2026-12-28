@@ -69,6 +69,8 @@ interface EditingPickupOrder {
   pincode?: string;
   slotWindow?: string;
   notes?: string | null;
+  pickupTaskNotes?: string | null;
+  pickupProofPhotoUrl?: string | null;
   expectedDeliveryAt?: string | null;
   expressDelivery?: boolean;
   paidAmount?: number;
@@ -678,6 +680,8 @@ export const PosPage: React.FC<PosPageProps> = ({
           pincode,
           slotWindow,
           notes: order.notes ?? null,
+          pickupTaskNotes: pickupTask?.notes ?? null,
+          pickupProofPhotoUrl: pickupTask?.proofPhotoKey ?? null,
           expectedDeliveryAt: order.expectedDeliveryAt ?? null,
           expressDelivery: Boolean(order.expressDelivery),
           paidAmount: Number(order.paidAmount || 0),
@@ -2346,6 +2350,32 @@ export const PosPage: React.FC<PosPageProps> = ({
                   : ''}
                 Select collected garments below — saving updates {editingPickupOrder.orderNumber} and sends the bill on WhatsApp.
               </p>
+              {(editingPickupOrder.pickupProofPhotoUrl ||
+                editingPickupOrder.pickupTaskNotes ||
+                editingPickupOrder.notes) && (
+                <div className="mt-1.5 flex items-center gap-2 flex-wrap">
+                  {editingPickupOrder.pickupProofPhotoUrl && (
+                    <a
+                      href={editingPickupOrder.pickupProofPhotoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white border border-[#C7D2FE] hover:bg-indigo-50 text-[11px] font-bold text-[#4338CA] transition"
+                    >
+                      <img
+                        src={editingPickupOrder.pickupProofPhotoUrl}
+                        alt="Pickup collection proof"
+                        className="w-5 h-5 rounded object-cover border border-slate-200"
+                      />
+                      <span>View Pickup Photo</span>
+                    </a>
+                  )}
+                  {(editingPickupOrder.pickupTaskNotes || editingPickupOrder.notes) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 border border-[#C7D2FE] text-[11px] font-semibold text-slate-700">
+                      <span>{editingPickupOrder.pickupTaskNotes || editingPickupOrder.notes}</span>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <button

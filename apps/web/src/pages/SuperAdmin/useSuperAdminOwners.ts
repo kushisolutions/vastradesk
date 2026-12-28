@@ -28,6 +28,8 @@ export function useSuperAdminOwners() {
   const [creating, setCreating] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [savingQuota, setSavingQuota] = useState(false);
+  const [savingSubscription, setSavingSubscription] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
   const [deletingOwner, setDeletingOwner] = useState(false);
   const [savingOwnerEdit, setSavingOwnerEdit] = useState(false);
 
@@ -37,7 +39,7 @@ export function useSuperAdminOwners() {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch('/api/v1/admin/owners');
+      const data = await apiFetch('/api/v1/admin/owners', { bypassCache: true });
       setOwners(Array.isArray(data) ? data : []);
     } catch (err: any) {
       const msg = err?.message || 'Could not load registered store owners.';
@@ -45,6 +47,16 @@ export function useSuperAdminOwners() {
       toast.error('Load Failed', msg);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleTabChange = (nextTab: AdminViewTab) => {
+    setAdminTab(nextTab);
+    setDirectoryFilter('ALL');
+    if (nextTab === 'renewals') {
+      setSortBy('RENEWAL');
+    } else if (nextTab === 'stores') {
+      setSortBy('RECENT');
     }
   };
 
@@ -82,10 +94,18 @@ export function useSuperAdminOwners() {
         Number(o.waAddonRemaining ?? o.tenant?.waAddonRemaining ?? 0),
       );
       const waUsed = Math.max(0, Number(o.waUsedCurrent ?? o.whatsappSentCount ?? 0));
-      const totalQuota = monthlyQuota + addonRemaining;
-      const waRemaining = Math.max(0, totalQuota - waUsed);
+      const totalQuota =
+        o.totalQuota !== undefined
+          ? Math.max(0, Number(o.totalQuota))
+          : monthlyQuota + addonRemaining;
+      const waRemaining =
+        o.remainingQuota !== undefined
+          ? Math.max(0, Number(o.remainingQuota))
+          : Math.max(0, monthlyQuota - waUsed) + addonRemaining;
       const waUsagePct =
-        totalQuota > 0 ? Math.min(100, Math.round((waUsed / totalQuota) * 100)) : 0;
+        totalQuota > 0
+          ? Math.min(100, Math.round(((totalQuota - waRemaining) / totalQuota) * 100))
+          : 0;
       const daysLeft = getDaysLeft(plan.endsAt);
       const isExpiring7d =
         plan.accessState !== 'EXPIRED' &&
@@ -176,12 +196,6 @@ export function useSuperAdminOwners() {
     const q = searchQuery.trim().toLowerCase();
 
     const list = enrichedOwners.filter(({ raw: o, plan, isExpiring7d }) => {
-      if (adminTab === 'renewals') {
-        const needsRenewal =
-          plan.accessState === 'EXPIRED' || isExpiring7d || !o.isActive;
-        if (!needsRenewal) return false;
-      }
-
       if (directoryFilter === 'TRIAL' && (!plan.isTrial || plan.accessState === 'EXPIRED')) {
         return false;
       }
@@ -214,7 +228,7 @@ export function useSuperAdminOwners() {
       sorted.sort((a, b) => b.waUsagePct - a.waUsagePct);
     }
     return sorted;
-  }, [enrichedOwners, adminTab, directoryFilter, searchQuery, sortBy]);
+  }, [enrichedOwners, directoryFilter, searchQuery, sortBy]);
 
   const createTenant = async (payload: {
     storeName: string;
@@ -263,7 +277,7 @@ export function useSuperAdminOwners() {
           upiId: payload.upiId,
           planTier: payload.planTier,
           billingCycle: payload.billingCycle,
-          subscriptionStatus: 'ACTIVE',
+          subscriptionStatus: payload.planTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE',
           trialEndsAt: payload.planTier === 'TRIAL' ? periodEndIso : null,
           currentPeriodStart: payload.planTier === 'TRIAL' ? null : now.toISOString(),
           currentPeriodEnd: payload.planTier === 'TRIAL' ? null : periodEndIso,
@@ -288,7 +302,9 @@ export function useSuperAdminOwners() {
       toast.success(
         'Store Owner Registered',
         generatedCode
-          ? `Credentials & 8-char code (${generatedCode}) ready to share with ${payload.ownerName}.`
+          ? res?.activationDeliveryStatus === 'SENT'
+            ? `Activation code (${generatedCode}) sent on WhatsApp to +91 ${payload.ownerPhone}.`
+            : `Credentials & 8-char code (${generatedCode}) ready to share with ${payload.ownerName}.`
           : `${payload.ownerName} onboarded. Credentials ready to share.`,
       );
       await loadOwners();
@@ -321,7 +337,9 @@ export function useSuperAdminOwners() {
       toast.success(
         'Activation Code Generated',
         nextCode
-          ? `8-char code ${nextCode} ready to share with ${owner.name}.`
+          ? res?.activationDeliveryStatus === 'SENT'
+            ? `8-char code ${nextCode} sent on WhatsApp to +91 ${owner.phone}.`
+            : `8-char code ${nextCode} ready to share with ${owner.name}.`
           : `New 8-character code ready for ${owner.phone}.`,
       );
       await loadOwners();
@@ -335,6 +353,8 @@ export function useSuperAdminOwners() {
   const saveOwnerEdit = async (
     ownerId: string,
     payload: {
+      storeName?: string;
+      upiId?: string;
       name: string;
       phone: string;
       username: string;
@@ -356,13 +376,17 @@ export function useSuperAdminOwners() {
       });
       if (
         payload.tenantId &&
-        (payload.address !== undefined ||
+        (payload.storeName !== undefined ||
+          payload.upiId !== undefined ||
+          payload.address !== undefined ||
           payload.servicePincodes !== undefined ||
           payload.pickupEnabled !== undefined)
       ) {
         await apiFetch(`/api/v1/admin/tenants/${payload.tenantId}`, {
           method: 'PATCH',
           body: JSON.stringify({
+            ...(payload.storeName?.trim() ? { name: payload.storeName.trim() } : {}),
+            ...(payload.upiId !== undefined ? { upiId: payload.upiId.trim() } : {}),
             ...(payload.address !== undefined ? { address: payload.address.trim() } : {}),
             ...(payload.servicePincodes !== undefined
               ? { servicePincodes: payload.servicePincodes }
@@ -381,6 +405,47 @@ export function useSuperAdminOwners() {
       return false;
     } finally {
       setSavingOwnerEdit(false);
+    }
+  };
+
+  const updateSubscription = async (
+    owner: any,
+    payload: {
+      planTier: AdminPlanTier;
+      billingCycle: AdminBillingCycle;
+      extendDays?: number;
+      notes?: string;
+    },
+  ) => {
+    if (!owner?.tenantId) return false;
+    setSavingSubscription(true);
+    setBusyId(owner.id);
+    try {
+      const preset = PLAN_PRESETS[payload.planTier];
+      await apiFetch(`/api/v1/admin/tenants/${owner.tenantId}/subscription`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          planTier: payload.planTier,
+          billingCycle: payload.billingCycle,
+          subscriptionStatus: payload.planTier === 'TRIAL' ? 'TRIALING' : 'ACTIVE',
+          waQuotaMonthly: preset.waQuotaMonthly,
+          maxStaffCount: preset.maxStaffCount,
+          ...(payload.extendDays ? { extendDays: payload.extendDays } : {}),
+          ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+        }),
+      });
+      toast.success(
+        'Subscription Updated',
+        `${owner.storeName} moved to ${preset.name}${payload.extendDays ? ` (+${payload.extendDays}d)` : ''}.`,
+      );
+      await loadOwners();
+      return true;
+    } catch (err: any) {
+      toast.error('Subscription Update Failed', err?.message || 'Could not update subscription.');
+      return false;
+    } finally {
+      setSavingSubscription(false);
+      setBusyId(null);
     }
   };
 
@@ -450,22 +515,18 @@ export function useSuperAdminOwners() {
     }
   };
 
-  const resetOwnerPassword = async (owner: any) => {
-    const newPwd = window.prompt(
-      `Enter new password for ${owner.name} (${owner.phone} · ${owner.storeName}):`,
-      'Owner@123',
-    );
-    if (!newPwd || newPwd.trim().length < 6) {
-      if (newPwd !== null) {
-        toast.error('Invalid Password', 'Password must be at least 6 characters.');
-      }
-      return;
+  const resetOwnerPassword = async (owner: any, rawNewPassword: string) => {
+    const newPwd = String(rawNewPassword || '').trim();
+    if (newPwd.length < 6) {
+      toast.error('Invalid Password', 'Password must be at least 6 characters.');
+      return false;
     }
+    setResettingPassword(true);
     setBusyId(owner.id);
     try {
       const res = await apiFetch(`/api/v1/admin/users/${owner.id}/reset-password`, {
         method: 'POST',
-        body: JSON.stringify({ newPassword: newPwd.trim() }),
+        body: JSON.stringify({ newPassword: newPwd }),
       });
       setSharedCred({
         title: `${owner.storeName} (${owner.storeCode}) · ${res.name}`,
@@ -476,9 +537,12 @@ export function useSuperAdminOwners() {
         deliveryMode: res?.activationDeliveryStatus,
       });
       toast.success('Owner Password Reset', `Password updated for ${res.name} (${res.phone}).`);
+      return true;
     } catch (err: any) {
       toast.error('Password Reset Failed', err?.message || 'Could not reset password.');
+      return false;
     } finally {
+      setResettingPassword(false);
       setBusyId(null);
     }
   };
@@ -490,6 +554,7 @@ export function useSuperAdminOwners() {
     error,
     adminTab,
     setAdminTab,
+    handleTabChange,
     directoryFilter,
     setDirectoryFilter,
     sortBy,
@@ -502,6 +567,8 @@ export function useSuperAdminOwners() {
     creating,
     busyId,
     savingQuota,
+    savingSubscription,
+    resettingPassword,
     deletingOwner,
     savingOwnerEdit,
     sharedCred,
@@ -510,6 +577,7 @@ export function useSuperAdminOwners() {
     createTenant,
     resendActivationCode,
     saveOwnerEdit,
+    updateSubscription,
     toggleOwnerActive,
     deleteOwner,
     updateQuota,

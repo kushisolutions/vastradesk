@@ -235,11 +235,14 @@ export const RegisterStoreDrawer: React.FC<RegisterStoreDrawerProps> = ({
                 <span className="font-semibold text-slate-700 dark:text-slate-300">10-digit Mobile</span>
                 <input
                   type="tel"
+                  inputMode="numeric"
                   required
                   maxLength={10}
                   placeholder="9876543210"
                   value={ownerPhone}
-                  onChange={(e) => setOwnerPhone(e.target.value)}
+                  onChange={(e) =>
+                    setOwnerPhone(e.target.value.replace(/\D/g, '').slice(-10))
+                  }
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 tabular-nums"
                 />
               </label>

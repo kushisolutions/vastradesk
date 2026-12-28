@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { Menu, Truck, X } from 'lucide-react';
 import { VastraDeskWordmark } from '../../components/VastraDeskWordmark';
 import { SECTION_NAV, type SectionId } from './types';
 
@@ -107,7 +107,15 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
           })}
         </nav>
 
-        <div className="hidden md:flex items-center gap-2.5 shrink-0">
+        <div className="hidden md:flex items-center gap-2 shrink-0">
+          <a
+            href="/pickup"
+            onClick={(e) => onGoRoute(e, '/pickup')}
+            className="px-4 py-2 rounded-full border border-[var(--vd-accent)]/30 bg-[var(--vd-accent-soft)] hover:bg-indigo-100 text-[var(--vd-accent)] text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition"
+          >
+            <Truck className="w-3.5 h-3.5" />
+            <span>Book Pickup</span>
+          </a>
           <a
             href="/login"
             onClick={(e) => onGoRoute(e, '/login')}
@@ -147,7 +155,18 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
               </a>
             );
           })}
-          <div className="pt-2">
+          <div className="pt-2 space-y-2">
+            <a
+              href="/pickup"
+              onClick={(e) => {
+                setMobileOpen(false);
+                onGoRoute(e, '/pickup');
+              }}
+              className="flex w-full items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-[var(--vd-accent)]/30 bg-[var(--vd-accent-soft)] text-[var(--vd-accent)] text-sm font-bold"
+            >
+              <Truck className="w-4 h-4" />
+              <span>Book Doorstep Pickup</span>
+            </a>
             <a
               href="/login"
               onClick={(e) => {

@@ -722,10 +722,7 @@ export class OrdersController {
       await Promise.all([
         this.prisma.tenant.findUnique({ where: { id: tenantId } }),
         this.prisma.service.findMany({
-          where: {
-            tenantId,
-            id: { in: requestedIds },
-          },
+          where: { tenantId },
         }),
         this.prisma.storeServiceRate.findMany({
           where: {
@@ -755,6 +752,12 @@ export class OrdersController {
 
     const orderNumber = `${tenant!.storeCode}-${String(existingOrderCount + 1).padStart(4, '0')}`;
     const legacyServiceMap = new Map(legacyServices.map((s) => [s.id, s]));
+    const legacyByNameKey = new Map(
+      legacyServices.map((s) => [
+        `${String(s.itemName || '').trim().toLowerCase()}::${String(s.serviceType || '').trim().toLowerCase()}`,
+        s,
+      ]),
+    );
     const storeRateMap = new Map((storeRates as any[]).map((r) => [r.id, r]));
 
     const orderItemsData: Array<{
@@ -788,14 +791,10 @@ export class OrdersController {
             ? Number(rateRow.minWeightKg)
             : null;
 
+        const nameKey = `${garmentName.trim().toLowerCase()}::${serviceName.trim().toLowerCase()}`;
+
         svc =
-          (await this.prisma.service.findFirst({
-            where: {
-              tenantId,
-              itemName: garmentName,
-              serviceType: serviceName,
-            },
-          })) ||
+          legacyByNameKey.get(nameKey) ||
           (await this.prisma.service.create({
             data: {
               tenantId,
@@ -809,6 +808,7 @@ export class OrdersController {
             } as any,
           }));
         legacyServiceMap.set(rateRow.id, svc);
+        legacyByNameKey.set(nameKey, svc);
       }
 
       if (!svc) {

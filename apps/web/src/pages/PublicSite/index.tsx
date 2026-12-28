@@ -84,7 +84,7 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({ pathname, onNavi
           </div>
         ) : (
           <div>
-            <HeroSection onScrollTo={scrollToSection} />
+            <HeroSection onScrollTo={scrollToSection} onGoRoute={goRoute} />
             <CapabilitiesRevealSection />
             <PickupDropSection
               onOpenPickup={(e) => goRoute(e, '/pickup')}

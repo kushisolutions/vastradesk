@@ -77,19 +77,29 @@ export const PublicPickupDirectoryPage: React.FC<PublicPickupDirectoryPageProps>
   const trackPhoneInputRef = useRef<HTMLInputElement>(null);
   const requestSeqRef = useRef(0);
 
-  const initialTrackPhone = (() => {
+  const initialParams = (() => {
     try {
-      const p = new URLSearchParams(window.location.search).get('track') || '';
-      return p.replace(/\D/g, '').slice(-10);
+      const qs = new URLSearchParams(window.location.search);
+      const track = (qs.get('track') || '').replace(/\D/g, '').slice(-10);
+      const pin = (qs.get('pincode') || '').replace(/\D/g, '').slice(0, 6);
+      const modeParam = (qs.get('mode') || '').trim().toUpperCase();
+      return { track, pin, modeParam };
     } catch {
-      return '';
+      return { track: '', pin: '', modeParam: '' };
     }
   })();
 
+  const initialTrackPhone = initialParams.track;
+  const initialPincode = initialParams.pin.length === 6 ? initialParams.pin : '500090';
+
   const [mode, setMode] = useState<'PINCODE' | 'CODE' | 'TRACK'>(
-    initialTrackPhone.length === 10 ? 'TRACK' : 'PINCODE',
+    initialTrackPhone.length === 10 || initialParams.modeParam === 'TRACK'
+      ? 'TRACK'
+      : initialParams.modeParam === 'CODE'
+        ? 'CODE'
+        : 'PINCODE',
   );
-  const [pincode, setPincode] = useState('500090');
+  const [pincode, setPincode] = useState(initialPincode);
   const [directCode, setDirectCode] = useState('');
   const [stores, setStores] = useState<PublicStore[]>([]);
   const [loading, setLoading] = useState(true);
@@ -172,10 +182,12 @@ export const PublicPickupDirectoryPage: React.FC<PublicPickupDirectoryPageProps>
   useEffect(() => {
     if (initialTrackPhone.length === 10) {
       void runTrackLookup(initialTrackPhone);
+    } else if (initialParams.modeParam !== 'TRACK') {
+      void runSearch(initialPincode);
     } else {
-      void runSearch('500090');
+      setLoading(false);
     }
-  }, [runSearch, runTrackLookup, initialTrackPhone]);
+  }, [runSearch, runTrackLookup, initialTrackPhone, initialPincode, initialParams.modeParam]);
 
   useEffect(() => {
     if (mode === 'CODE') {

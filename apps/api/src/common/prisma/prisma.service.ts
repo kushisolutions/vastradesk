@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { PrismaClient } from '@prisma/client';
 
 const CONNECTION_ERROR_CODES = new Set(['P1001', 'P1002', 'P1017', 'P2024']);
+const RETRYABLE_TX_ERROR_CODES = new Set(['P1001', 'P1002', 'P1017', 'P2024', 'P2028']);
 
 function isTransientConnectionError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -21,6 +22,22 @@ function isTransientConnectionError(err: unknown): boolean {
   );
 }
 
+function isRetryableTransactionError(err: unknown): boolean {
+  if (isTransientConnectionError(err)) return true;
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { code?: unknown; message?: unknown };
+  if (typeof record.code === 'string' && RETRYABLE_TX_ERROR_CODES.has(record.code)) {
+    return true;
+  }
+  const msg = typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    msg.includes('transaction not found') ||
+    msg.includes('expired transaction') ||
+    msg.includes('closed transaction') ||
+    msg.includes('transaction already closed')
+  );
+}
+
 let sharedProxy: PrismaService | null = null;
 let sharedBaseClient: PrismaClient | null = null;
 let keepAliveTimer: NodeJS.Timeout | null = null;
@@ -34,7 +51,12 @@ export class PrismaService
   private static readonly logger = new Logger(PrismaService.name);
 
   constructor() {
-    super();
+    super({
+      transactionOptions: {
+        maxWait: 15_000,
+        timeout: 30_000,
+      },
+    });
 
     if (sharedProxy) {
       return sharedProxy;
@@ -109,10 +131,45 @@ export class PrismaService
       }
     };
 
+    const runTransactionWithRetry = async (...txArgs: any[]): Promise<any> => {
+      const rawTx = (extended as any).$transaction.bind(extended);
+      // Merge generous defaults for interactive transactions when caller omits timeout options
+      const argsWithDefaults =
+        typeof txArgs[0] === 'function'
+          ? [
+              txArgs[0],
+              {
+                maxWait: 15_000,
+                timeout: 30_000,
+                ...(txArgs[1] && typeof txArgs[1] === 'object' ? txArgs[1] : {}),
+              },
+            ]
+          : txArgs;
+
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          return await rawTx(...argsWithDefaults);
+        } catch (err) {
+          lastError = err;
+          if (attempt < 2 && isRetryableTransactionError(err)) {
+            PrismaService.logger.warn(
+              'Transient DB transaction drop (P2028/pooler); retrying transaction cleanly...',
+            );
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastError;
+    };
+
     sharedProxy = new Proxy(extended as unknown as PrismaService, {
       get(target, prop, receiver) {
         if (prop === 'onModuleInit') return onModuleInit;
         if (prop === 'onModuleDestroy') return onModuleDestroy;
+        if (prop === '$transaction') return runTransactionWithRetry;
         const value = Reflect.get(target, prop, receiver);
         return typeof value === 'function' ? value.bind(target) : value;
       },

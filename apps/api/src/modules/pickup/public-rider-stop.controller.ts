@@ -4,8 +4,11 @@ import {
   Controller,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Patch,
+  Post,
+  Req,
 } from '@nestjs/common';
 import {
   DeliveryTaskStatus,
@@ -18,7 +21,15 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRiderStopToken } from '../../common/auth/rider-stop-token.util';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
+import { R2StorageService } from '../../common/storage/r2.service';
 import { OrderWaEvent, WhatsAppWorker } from '../notifications/whatsapp.worker';
+import {
+  appendOrderProofPhoto,
+  mergeOrderNotes,
+  mergeTaskNotes,
+  sanitizeProofPhotoUrl,
+  savePickupProofPhoto,
+} from './proof-photo.util';
 
 const STOP_TASK_INCLUDE = {
   tenant: {
@@ -50,6 +61,7 @@ const STOP_TASK_INCLUDE = {
       paymentStatus: true,
       paymentMode: true,
       notes: true,
+      garmentPhotos: true,
       expectedDeliveryAt: true,
       customer: {
         select: { name: true, phone: true, address: true },
@@ -85,7 +97,10 @@ const STOP_TASK_INCLUDE = {
  */
 @Controller('api/v1/public/rider-stop')
 export class PublicRiderStopController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly r2Storage?: R2StorageService,
+  ) {}
 
   private fireWhatsApp(
     tenantId: string,
@@ -128,6 +143,7 @@ export class PublicRiderStopController {
         collectedMode: task.collectedMode,
         collectedAt: task.collectedAt,
         notes: task.notes,
+        proofPhotoKey: task.proofPhotoKey,
       },
       store: {
         name: task.tenant.name,
@@ -193,6 +209,48 @@ export class PublicRiderStopController {
     return { ok: true, status: updated.status };
   }
 
+  @Post(':token/proof-photo')
+  async uploadStopProofPhoto(
+    @Req() req: any,
+    @Param('token') token: string,
+    @Body() body: { dataUrl?: string; fileName?: string },
+  ) {
+    const claims = verifyRiderStopToken(token);
+    const task = await this.prisma.deliveryTask.findFirst({
+      where: {
+        id: claims.taskId,
+        tenantId: claims.tenantId,
+        orderId: claims.orderId,
+      },
+    });
+    if (!task) {
+      throw new NotFoundException('Delivery stop not found.');
+    }
+    if (
+      task.status === DeliveryTaskStatus.COMPLETED ||
+      task.status === DeliveryTaskStatus.FAILED
+    ) {
+      throw new BadRequestException('Cannot upload proof for a completed stop.');
+    }
+
+    const uploaded = await savePickupProofPhoto({
+      prisma: this.prisma,
+      r2Storage: this.r2Storage,
+      req,
+      tenantId: claims.tenantId,
+      dataUrl: body?.dataUrl,
+      fileName: body?.fileName || `pickup-${task.id.slice(0, 8)}.jpg`,
+    });
+
+    await this.prisma.deliveryTask.update({
+      where: { id: task.id },
+      data: { proofPhotoKey: uploaded.url },
+    });
+
+    runtimeCache.invalidatePrefix(`dispatch:${claims.tenantId}:`);
+    return uploaded;
+  }
+
   @Patch(':token/deliver')
   async completeStop(
     @Param('token') token: string,
@@ -200,6 +258,8 @@ export class PublicRiderStopController {
     body: {
       mode?: 'UPI' | 'CASH';
       notes?: string;
+      proofPhotoKey?: string;
+      proofPhotoUrl?: string;
     },
   ) {
     const claims = verifyRiderStopToken(token);
@@ -236,10 +296,17 @@ export class PublicRiderStopController {
         );
       }
 
+      const cleanNote = String(body?.notes || '').trim();
+      const proofUrl =
+        sanitizeProofPhotoUrl(body?.proofPhotoUrl || body?.proofPhotoKey) ||
+        sanitizeProofPhotoUrl(task.proofPhotoKey);
+
       await tx.deliveryTask.update({
         where: { id: task.id },
         data: {
           status: DeliveryTaskStatus.COMPLETED,
+          proofPhotoKey: proofUrl || task.proofPhotoKey,
+          ...(cleanNote ? { notes: mergeTaskNotes(task.notes, cleanNote) } : {}),
           collectedMode: drop ? body.mode : null,
           collectedAt: drop ? new Date() : null,
         },
@@ -262,13 +329,23 @@ export class PublicRiderStopController {
             ...(feedbackToken ? { feedbackToken } : {}),
           },
         });
-      } else if (task.order.status === OrderStatus.RECEIVED) {
+      } else {
+        const nextGarmentPhotos = appendOrderProofPhoto(
+          (task.order as any).garmentPhotos,
+          proofUrl,
+          cleanNote,
+        );
         await tx.order.update({
           where: { id: task.orderId },
           data: {
-            status: OrderStatus.IN_PROCESS,
-            ...(body?.notes?.trim() ? { notes: body.notes.trim() } : {}),
-          },
+            ...(task.order.status === OrderStatus.RECEIVED
+              ? { status: OrderStatus.IN_PROCESS }
+              : {}),
+            ...(cleanNote
+              ? { notes: mergeOrderNotes(task.order.notes, cleanNote) }
+              : {}),
+            ...(nextGarmentPhotos ? { garmentPhotos: nextGarmentPhotos as any } : {}),
+          } as any,
         });
       }
 

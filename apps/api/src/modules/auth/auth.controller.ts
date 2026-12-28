@@ -263,11 +263,49 @@ export class AuthController {
   }): Promise<'SENT' | 'FAILED'> {
     const digits = normalizePhone(params.phone);
     const e164 = digits.length === 10 ? `91${digits}` : digits;
-    const token = process.env.WHATSAPP_ACCESS_TOKEN || process.env.WA_ACCESS_TOKEN;
+    const token =
+      process.env.META_ACCESS_TOKEN ||
+      process.env.WHATSAPP_ACCESS_TOKEN ||
+      process.env.WA_ACCESS_TOKEN;
     const phoneNumberId =
-      process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.WA_PHONE_NUMBER_ID;
+      process.env.META_PHONE_NUMBER_ID ||
+      process.env.WHATSAPP_PHONE_NUMBER_ID ||
+      process.env.WA_PHONE_NUMBER_ID;
+    const graphVersion = (process.env.META_GRAPH_VERSION || 'v26.0').trim();
+    const templateLang = (process.env.META_TEMPLATE_LANG || 'en_US').trim();
     const templateName =
-      process.env.WHATSAPP_ACTIVATION_TEMPLATE || 'vastradesk_owner_activation';
+      process.env.META_WA_TEMPLATE_OWNER_ACTIVATION ||
+      process.env.WHATSAPP_ACTIVATION_TEMPLATE ||
+      'vastradesk_owner_code';
+    const activationCategory = String(
+      process.env.META_WA_ACTIVATION_CATEGORY || 'AUTHENTICATION',
+    )
+      .trim()
+      .toUpperCase();
+    const templateComponents =
+      activationCategory === 'UTILITY'
+        ? [
+            {
+              type: 'body',
+              parameters: [
+                { type: 'text', text: params.ownerName },
+                { type: 'text', text: params.storeName },
+                { type: 'text', text: params.code },
+              ],
+            },
+          ]
+        : [
+            {
+              type: 'body',
+              parameters: [{ type: 'text', text: params.code }],
+            },
+            {
+              type: 'button',
+              sub_type: 'url',
+              index: '0',
+              parameters: [{ type: 'text', text: params.code }],
+            },
+          ];
 
     let status: 'SENT' | 'FAILED' = 'FAILED';
     let providerMessageId: string | null = null;
@@ -276,7 +314,7 @@ export class AuthController {
     if (token && phoneNumberId && typeof fetch === 'function') {
       try {
         const resp = await fetch(
-          `https://graph.facebook.com/v21.0/${phoneNumberId}/messages`,
+          `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`,
           {
             method: 'POST',
             headers: {
@@ -289,17 +327,8 @@ export class AuthController {
               type: 'template',
               template: {
                 name: templateName,
-                language: { code: 'en' },
-                components: [
-                  {
-                    type: 'body',
-                    parameters: [
-                      { type: 'text', text: params.ownerName },
-                      { type: 'text', text: params.storeName },
-                      { type: 'text', text: params.code },
-                    ],
-                  },
-                ],
+                language: { code: templateLang },
+                components: templateComponents,
               },
             }),
           },
@@ -309,7 +338,10 @@ export class AuthController {
           status = 'SENT';
           providerMessageId = json?.messages?.[0]?.id || null;
         } else {
-          errorMessage = json?.error?.message || `HTTP ${resp.status}`;
+          errorMessage =
+            json?.error?.error_data?.details ||
+            json?.error?.message ||
+            `HTTP ${resp.status}`;
         }
       } catch (err: any) {
         errorMessage = err?.message || 'WhatsApp dispatch failed';

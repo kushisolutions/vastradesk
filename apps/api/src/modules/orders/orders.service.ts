@@ -189,6 +189,38 @@ export class OrdersService {
       }
     }
 
+    // Resolve/create any legacy Service mappings BEFORE opening the interactive transaction
+    const resolvedServiceIds = new Map<string, { id: string; price: number }>();
+    for (const reqId of serviceIds) {
+      const leg = legacyMap.get(reqId);
+      if (leg) {
+        resolvedServiceIds.set(reqId, { id: leg.id, price: Number(leg.basePrice) });
+        continue;
+      }
+      const rateRow = rateMap.get(reqId)!;
+      const garmentName = rateRow.garmentType?.name || 'Garment';
+      const serviceName = rateRow.service?.name || 'Dry Clean';
+      const categoryName = rateRow.category?.name || 'General';
+      const ratePrice = Number(rateRow.basePrice ?? 0);
+
+      let svc = await this.prisma.service.findFirst({
+        where: { tenantId, itemName: garmentName, serviceType: serviceName },
+      });
+      if (!svc) {
+        svc = await this.prisma.service.create({
+          data: {
+            tenantId,
+            itemName: garmentName,
+            serviceType: serviceName,
+            category: categoryName,
+            basePrice: ratePrice,
+            isActive: true,
+          },
+        });
+      }
+      resolvedServiceIds.set(reqId, { id: svc.id, price: ratePrice });
+    }
+
     const { order, storeName } = await this.prisma.$transaction(async (tx) => {
       const customer = await tx.customer.upsert({
         where: { tenantId_phone: { tenantId, phone: dto.customerPhone } },
@@ -204,37 +236,6 @@ export class OrdersService {
 
       const orderNumber = `${tenant.storeCode}-${String(tenant.lastOrderSeq).padStart(4, '0')}`;
       const publicToken = randomBytes(12).toString('hex');
-
-      const resolvedServiceIds = new Map<string, { id: string; price: number }>();
-      for (const reqId of serviceIds) {
-        const leg = legacyMap.get(reqId);
-        if (leg) {
-          resolvedServiceIds.set(reqId, { id: leg.id, price: Number(leg.basePrice) });
-          continue;
-        }
-        const rateRow = rateMap.get(reqId)!;
-        const garmentName = rateRow.garmentType?.name || 'Garment';
-        const serviceName = rateRow.service?.name || 'Dry Clean';
-        const categoryName = rateRow.category?.name || 'General';
-        const ratePrice = Number(rateRow.basePrice ?? 0);
-
-        let svc = await tx.service.findFirst({
-          where: { tenantId, itemName: garmentName, serviceType: serviceName },
-        });
-        if (!svc) {
-          svc = await tx.service.create({
-            data: {
-              tenantId,
-              itemName: garmentName,
-              serviceType: serviceName,
-              category: categoryName,
-              basePrice: ratePrice,
-              isActive: true,
-            },
-          });
-        }
-        resolvedServiceIds.set(reqId, { id: svc.id, price: ratePrice });
-      }
 
       const totalPieces = dto.items.reduce((sum, i) => sum + i.quantity, 0);
       let pieceIndex = 0;

@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   CheckCircle2,
   ClipboardList,
   Clock,
   Copy,
   ExternalLink,
+  FileText,
   Link2,
   MapPin,
   Navigation,
@@ -63,6 +65,7 @@ interface DeliveryTask {
   slotWindow: string;
   collectedMode: string | null;
   notes: string | null;
+  proofPhotoKey?: string | null;
   order: {
     id: string;
     orderNumber: string;
@@ -830,6 +833,32 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
                       {task.addressLine} ({task.pincode})
                     </span>
                   </p>
+                  {(task.proofPhotoKey || task.notes || task.order.notes) && (
+                    <div className="mt-1.5 flex items-center gap-2.5 flex-wrap">
+                      {task.proofPhotoKey && (
+                        <a
+                          href={task.proofPhotoKey}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 hover:border-[#C7D2FE] hover:bg-[#EEF2FF]/50 text-[11px] font-bold text-[#4338CA] transition"
+                        >
+                          <img
+                            src={task.proofPhotoKey}
+                            alt="Pickup bag proof"
+                            className="w-6 h-6 rounded object-cover border border-slate-200"
+                          />
+                          <Camera className="w-3 h-3" />
+                          <span>Bag Proof</span>
+                        </a>
+                      )}
+                      {(task.notes || task.order.notes) && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] font-medium text-slate-700">
+                          <FileText className="w-3 h-3 text-[#4F46E5] shrink-0" />
+                          <span className="line-clamp-1">{task.notes || task.order.notes}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">

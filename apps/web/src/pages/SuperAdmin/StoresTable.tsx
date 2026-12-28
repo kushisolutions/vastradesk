@@ -14,6 +14,7 @@ import {
   Power,
   Trash2,
   MapPin,
+  ExternalLink,
 } from 'lucide-react';
 import {
   type AdminViewTab,
@@ -39,11 +40,13 @@ interface StoresTableProps {
   onResetFilters: () => void;
   onManage: (owner: any) => void;
   onEditOwner: (owner: any) => void;
+  onRenewPlan?: (owner: any) => void;
   onNewCode: (owner: any) => void;
   onResetPassword: (owner: any) => void;
   onOpenQuota: (owner: any) => void;
   onToggleActive: (owner: any) => void;
   onOpenDelete: (owner: any) => void;
+  onOpenStorePortal?: (owner: any) => void;
 }
 
 export const StoresTable: React.FC<StoresTableProps> = ({
@@ -62,11 +65,13 @@ export const StoresTable: React.FC<StoresTableProps> = ({
   onResetFilters,
   onManage,
   onEditOwner,
+  onRenewPlan,
   onNewCode,
   onResetPassword,
   onOpenQuota,
   onToggleActive,
   onOpenDelete,
+  onOpenStorePortal,
 }) => {
   const [openMenuOwnerId, setOpenMenuOwnerId] = useState<string | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -147,14 +152,23 @@ export const StoresTable: React.FC<StoresTableProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 mr-1" />
           {(
-            [
-              { key: 'ALL', label: `All (${filterCounts.ALL})` },
-              { key: 'TRIAL', label: `Free Trial (${filterCounts.TRIAL})` },
-              { key: 'PAID', label: `Paid (${filterCounts.PAID})` },
-              { key: 'EXPIRING_7D', label: `Expiring ≤ 7d (${filterCounts.EXPIRING_7D})` },
-              { key: 'EXPIRED', label: `Expired (${filterCounts.EXPIRED})` },
-              { key: 'SUSPENDED', label: `Suspended (${filterCounts.SUSPENDED})` },
-            ] as Array<{ key: DirectoryFilter; label: string }>
+            (adminTab === 'renewals'
+              ? [
+                  { key: 'ALL', label: `All Renewals (${filterCounts.ALL})` },
+                  { key: 'EXPIRING_7D', label: `Expiring ≤ 7d (${filterCounts.EXPIRING_7D})` },
+                  { key: 'EXPIRED', label: `Expired (${filterCounts.EXPIRED})` },
+                  { key: 'SUSPENDED', label: `Suspended (${filterCounts.SUSPENDED})` },
+                  { key: 'TRIAL', label: `Free Trial (${filterCounts.TRIAL})` },
+                  { key: 'PAID', label: `Paid (${filterCounts.PAID})` },
+                ]
+              : [
+                  { key: 'ALL', label: `All (${filterCounts.ALL})` },
+                  { key: 'TRIAL', label: `Free Trial (${filterCounts.TRIAL})` },
+                  { key: 'PAID', label: `Paid (${filterCounts.PAID})` },
+                  { key: 'EXPIRING_7D', label: `Expiring ≤ 7d (${filterCounts.EXPIRING_7D})` },
+                  { key: 'EXPIRED', label: `Expired (${filterCounts.EXPIRED})` },
+                  { key: 'SUSPENDED', label: `Suspended (${filterCounts.SUSPENDED})` },
+                ]) as Array<{ key: DirectoryFilter; label: string }>
           ).map((chip) => {
             const active = directoryFilter === chip.key;
             return (
@@ -213,9 +227,10 @@ export const StoresTable: React.FC<StoresTableProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
-                {rows.map((row) => {
+                {rows.map((row, rowIdx) => {
                   const { raw: owner, plan } = row;
                   const isMenuOpen = openMenuOwnerId === owner.id;
+                  const openUpward = rows.length > 2 && rowIdx >= rows.length - 2;
                   return (
                     <tr
                       key={owner.id}
@@ -350,6 +365,15 @@ export const StoresTable: React.FC<StoresTableProps> = ({
 
                       <td className="py-3.5 px-5 text-right relative">
                         <div className="inline-flex items-center gap-1.5">
+                          {adminTab === 'renewals' && onRenewPlan && (
+                            <button
+                              type="button"
+                              onClick={() => onRenewPlan(owner)}
+                              className="px-3 py-1.5 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-2xs transition"
+                            >
+                              Renew
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onManage(owner)}
@@ -379,8 +403,24 @@ export const StoresTable: React.FC<StoresTableProps> = ({
                         {isMenuOpen && (
                           <div
                             role="menu"
-                            className="absolute right-5 top-full mt-1 z-30 w-48 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 text-left text-xs"
+                            className={`absolute right-5 ${
+                              openUpward ? 'bottom-full mb-1' : 'top-full mt-1'
+                            } z-30 w-52 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 text-left text-xs`}
                           >
+                            {onOpenStorePortal && owner.tenantId && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuOwnerId(null);
+                                  onOpenStorePortal(owner);
+                                }}
+                                className="w-full px-3.5 py-2 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-2 font-bold text-[#4338CA] dark:text-indigo-300"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>Open Store Portal</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               role="menuitem"
