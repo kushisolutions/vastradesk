@@ -47,7 +47,7 @@ export const SuperAdminHeader: React.FC<SuperAdminHeaderProps> = ({
           <img
             src="/favicon.svg"
             alt="VastraDesk"
-            className="w-8 h-8 rounded-xl object-contain shrink-0"
+            className="w-8 h-8 object-contain shrink-0 select-none"
           />
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm font-extrabold tracking-tight truncate">

@@ -7,7 +7,6 @@ import {
   Sparkles,
   ReceiptText,
   Phone,
-  Shirt,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { VastraDeskWordmark } from '../components/VastraDeskWordmark';
@@ -232,9 +231,11 @@ export const PublicFeedbackPage: React.FC<PublicFeedbackPageProps> = ({
         <div className="rounded-3xl bg-white border border-slate-200/80 shadow-sm p-5 sm:p-6">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-[#4F46E5] text-white flex items-center justify-center shadow-sm shrink-0">
-                <Shirt className="w-5 h-5" />
-              </div>
+              <img
+                src="/favicon.svg"
+                alt="VastraDesk"
+                className="w-11 h-11 object-contain shrink-0 select-none"
+              />
               <div className="min-w-0">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#4F46E5]">
                   Customer Feedback

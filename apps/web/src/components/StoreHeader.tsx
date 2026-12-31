@@ -134,7 +134,7 @@ export const StoreHeader: React.FC<StoreHeaderProps> = ({
               src="/favicon.svg"
               alt={resolvedStoreName}
               onError={() => setFaviconFailed(true)}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0 select-none"
             />
           )}
 

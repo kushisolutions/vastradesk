@@ -48,9 +48,9 @@ export const StoreTopNav: React.FC<StoreTopNavProps> = ({
           ) : (
             <img
               src="/favicon.svg"
-              alt="Vastra Desk"
+              alt="VastraDesk"
               onError={() => setFaviconFailed(true)}
-              className="w-9 h-9 rounded-xl object-contain shrink-0"
+              className="w-9 h-9 object-contain shrink-0 select-none"
             />
           )}
           <div className="leading-tight">

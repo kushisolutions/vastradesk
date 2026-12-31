@@ -50,14 +50,24 @@ try {
 
 // In-memory revoked token IDs (jti); back with DB/Redis in multi-instance production
 const revokedTokenIds = new Map<string, number>();
+const MAX_REVOKED_JTIS = 20_000;
+const REVOKE_PRUNE_THRESHOLD = 256;
 
 function recordRevokedJti(jti?: string, expSec?: number) {
   if (!jti) return;
   const nowSec = Math.floor(Date.now() / 1000);
-  // Prune expired entries opportunistically
-  for (const [key, exp] of revokedTokenIds.entries()) {
-    if (exp <= nowSec) revokedTokenIds.delete(key);
+  // Prune expired entries once map grows past threshold or reaches cap
+  if (revokedTokenIds.size >= REVOKE_PRUNE_THRESHOLD) {
+    for (const [key, exp] of revokedTokenIds.entries()) {
+      if (exp <= nowSec) revokedTokenIds.delete(key);
+    }
   }
+  while (revokedTokenIds.size >= MAX_REVOKED_JTIS) {
+    const oldestKey = revokedTokenIds.keys().next().value;
+    if (oldestKey === undefined) break;
+    revokedTokenIds.delete(oldestKey);
+  }
+  revokedTokenIds.delete(jti);
   revokedTokenIds.set(jti, expSec || nowSec + 7 * 24 * 60 * 60);
 }
 

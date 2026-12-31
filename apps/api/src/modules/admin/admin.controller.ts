@@ -1407,13 +1407,8 @@ export class AdminController {
       select: {
         visitorId: true,
         ipAddress: true,
-        locationLabel: true,
-        locationUrl: true,
-        latitude: true,
-        longitude: true,
         deviceType: true,
         durationSeconds: true,
-        maxScrollDepth: true,
         fullScrolled: true,
         path: true,
         lastSeenAt: true,

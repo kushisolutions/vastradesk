@@ -1,4 +1,4 @@
-import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { AP_TS_GARMENTS_BY_CATEGORY } from '../../data/ap-ts-garment-catalog';
@@ -39,23 +39,34 @@ interface StoreServiceSettingRecord {
   isEnabled: boolean;
 }
 
-function toSlug(raw: string): string {
+export function toSlug(raw: string, fallbackPrefix = 'item'): string {
   const base = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  return base || `item-${Date.now()}`;
+  return base || `${fallbackPrefix}-${Date.now()}`;
 }
 
 @Injectable()
-export class StoreService implements OnApplicationBootstrap {
+export class StoreService implements OnApplicationBootstrap, OnModuleDestroy {
+  private warmupTimer: NodeJS.Timeout | null = null;
+
   constructor(private readonly prisma: PrismaService) {}
 
   onApplicationBootstrap(): void {
-    setTimeout(() => {
+    this.warmupTimer = setTimeout(() => {
+      this.warmupTimer = null;
       void this.warmGlobalCatalog().catch(() => {});
     }, 600);
+    this.warmupTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.warmupTimer) {
+      clearTimeout(this.warmupTimer);
+      this.warmupTimer = null;
+    }
   }
 
   async warmGlobalCatalog() {

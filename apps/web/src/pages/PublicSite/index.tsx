@@ -21,7 +21,10 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({ pathname, onNavi
 
   useEffect(() => {
     if (isLegalPage) return;
-    const handleScroll = () => {
+    let rafId = 0;
+
+    const evaluateSection = () => {
+      rafId = 0;
       if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 48) {
         setActiveSection('contact');
         return;
@@ -33,9 +36,18 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({ pathname, onNavi
       );
       setActiveSection(current);
     };
-    handleScroll();
+
+    const handleScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(evaluateSection);
+    };
+
+    evaluateSection();
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', handleScroll);
+    };
   }, [isLegalPage]);
 
   const scrollToSection = (e: React.MouseEvent, id: SectionId) => {

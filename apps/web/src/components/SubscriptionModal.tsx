@@ -118,9 +118,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     isActivePaidSubscription && remainingMs <= SEVEN_DAYS_MS;
 
   const canBuyWaAddon = isActivePaidSubscription;
-  const showLogoutButton = Boolean(
-    onLogout && (!isActivePaidSubscription || mandatory || isPeriodExpired),
-  );
+  const showLogoutButton = Boolean(onLogout && (mandatory || isPeriodExpired));
 
   const formattedExpiry =
     activeExpiry && !Number.isNaN(expiryMs)

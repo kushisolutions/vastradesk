@@ -8,7 +8,29 @@ export interface ApiFetchOptions extends RequestInit {
 
 const inFlightGetRequests = new Map<string, Promise<any>>();
 const GET_RESPONSE_CACHE_TTL_MS = 60_000;
+const MAX_GET_CACHE_ENTRIES = 150;
 const getResponseCache = new Map<string, { expiresAt: number; data: any }>();
+
+function storeGetCacheEntry(url: string, data: any): void {
+  const now = Date.now();
+  if (getResponseCache.size >= MAX_GET_CACHE_ENTRIES) {
+    for (const [key, entry] of getResponseCache.entries()) {
+      if (entry.expiresAt <= now) {
+        getResponseCache.delete(key);
+      }
+    }
+    while (getResponseCache.size >= MAX_GET_CACHE_ENTRIES) {
+      const oldestKey = getResponseCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      getResponseCache.delete(oldestKey);
+    }
+  }
+  getResponseCache.delete(url);
+  getResponseCache.set(url, {
+    expiresAt: now + GET_RESPONSE_CACHE_TTL_MS,
+    data,
+  });
+}
 
 const CACHEABLE_READ_PREFIXES = [
   '/api/v1/store/services-catalog',
@@ -50,8 +72,11 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
     isCacheableReadPath(path);
   if (cacheEligible) {
     const cached = getResponseCache.get(url);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.data;
+    if (cached) {
+      if (cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+      getResponseCache.delete(url);
     }
   }
   // Always deduplicate simultaneous identical GET requests (e.g., React StrictMode double-mounts),
@@ -104,10 +129,7 @@ export async function apiFetch(path: string, options: ApiFetchOptions = {}) {
     }
 
     if (cacheEligible) {
-      getResponseCache.set(url, {
-        expiresAt: Date.now() + GET_RESPONSE_CACHE_TTL_MS,
-        data,
-      });
+      storeGetCacheEntry(url, data);
     }
     return data;
   };

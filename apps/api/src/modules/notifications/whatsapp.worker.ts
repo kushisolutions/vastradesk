@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { EVENT_BUS } from '../../common/events/event-bus.interface';
 import { runtimeCache } from '../../common/cache/runtime-cache';
@@ -36,8 +36,11 @@ export interface SendOrderNotificationResult {
   formattedMessage?: string;
 }
 
+const INBOUND_SESSION_WINDOW_MS = 23.5 * 3600 * 1000;
+const MAX_INBOUND_SESSIONS = 10_000;
+
 @Injectable()
-export class WhatsAppWorker implements OnModuleInit {
+export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
   private static instance: WhatsAppWorker | null = null;
   private readonly logger = new Logger(WhatsAppWorker.name);
   private readonly inboundSessions = new Map<string, number>();
@@ -51,6 +54,41 @@ export class WhatsAppWorker implements OnModuleInit {
 
   static getInstance(): WhatsAppWorker | null {
     return WhatsAppWorker.instance;
+  }
+
+  onModuleDestroy(): void {
+    this.inboundSessions.clear();
+    if (WhatsAppWorker.instance === this) {
+      WhatsAppWorker.instance = null;
+    }
+  }
+
+  private recordInboundSession(phone: string): void {
+    const now = Date.now();
+    if (this.inboundSessions.size >= MAX_INBOUND_SESSIONS) {
+      for (const [key, ts] of this.inboundSessions.entries()) {
+        if (now - ts >= INBOUND_SESSION_WINDOW_MS) {
+          this.inboundSessions.delete(key);
+        }
+      }
+      while (this.inboundSessions.size >= MAX_INBOUND_SESSIONS) {
+        const oldestKey = this.inboundSessions.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.inboundSessions.delete(oldestKey);
+      }
+    }
+    this.inboundSessions.delete(phone);
+    this.inboundSessions.set(phone, now);
+  }
+
+  private hasActiveInboundSession(phone: string): boolean {
+    const lastInboundTs = this.inboundSessions.get(phone);
+    if (!lastInboundTs) return false;
+    if (Date.now() - lastInboundTs < INBOUND_SESSION_WINDOW_MS) {
+      return true;
+    }
+    this.inboundSessions.delete(phone);
+    return false;
   }
 
   async onModuleInit() {
@@ -819,8 +857,7 @@ export class WhatsAppWorker implements OnModuleInit {
 
     let result: { ok: boolean; status: number; data: any };
 
-    const lastInboundTs = this.inboundSessions.get(toPhone) || 0;
-    const hasActive24hWindow = Date.now() - lastInboundTs < 23.5 * 3600 * 1000;
+    const hasActive24hWindow = this.hasActiveInboundSession(toPhone);
     const preferTextMessage = sendMode === 'text' && hasActive24hWindow && !useHelloWorld;
 
     try {
@@ -996,7 +1033,7 @@ export class WhatsAppWorker implements OnModuleInit {
         for (const msg of inboundMessages) {
           const fromPhone = this.normalizeIndianPhone(String(msg?.from || ''));
           if (fromPhone.length >= 12) {
-            this.inboundSessions.set(fromPhone, Date.now());
+            this.recordInboundSession(fromPhone);
           }
         }
         const statuses = change?.value?.statuses || [];

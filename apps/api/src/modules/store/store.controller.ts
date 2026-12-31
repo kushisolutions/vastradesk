@@ -17,20 +17,22 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { verifyRequestSession } from '../../common/auth/session.util';
 import { runtimeCache } from '../../common/cache/runtime-cache';
 import { hasActiveProSubscription } from '../../common/billing/entitlements.util';
+import { AP_TS_SERVICES } from '../../data/ap-ts-garment-catalog';
 import {
   StoreService,
+  toSlug,
   BulkRateInput,
   ServiceStateInput,
   BillingRulesInput,
 } from './store.service';
 
-function toSlug(raw: string): string {
-  const base = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return base || `svc-${Date.now()}`;
+const CORE_SERVICE_SLUGS = new Set(AP_TS_SERVICES.map((s) => s.slug.toLowerCase()));
+const CORE_SERVICE_NAMES = new Set(AP_TS_SERVICES.map((s) => s.name.trim().toLowerCase()));
+
+function isCoreCatalogService(svc: { slug?: string | null; name?: string | null }): boolean {
+  const slug = String(svc?.slug || '').trim().toLowerCase();
+  const name = String(svc?.name || '').trim().toLowerCase();
+  return CORE_SERVICE_SLUGS.has(slug) || CORE_SERVICE_NAMES.has(name);
 }
 
 @Controller(['store', 'api/v1/store'])
@@ -424,14 +426,21 @@ export class StoreController {
         services: [] as any[],
       }));
       const catalogServices = globalCatalog.services;
-      const storeSettings = await this.storeServiceSettingDelegate.findMany({
-        where: { tenantId },
-        select: {
-          serviceId: true,
-          isEnabled: true,
-          isHidden: true,
-        },
-      });
+      const [storeSettings, tenantRateServices] = await Promise.all([
+        this.storeServiceSettingDelegate.findMany({
+          where: { tenantId },
+          select: {
+            serviceId: true,
+            isEnabled: true,
+            isHidden: true,
+          },
+        }),
+        this.prisma.storeServiceRate.findMany({
+          where: { tenantId },
+          select: { serviceId: true },
+          distinct: ['serviceId'],
+        }),
+      ]);
 
       const isNewTenant = storeSettings.length === 0;
       const settingByServiceId = new Map<string, { isEnabled: boolean; isHidden: boolean }>(
@@ -440,13 +449,30 @@ export class StoreController {
           { isEnabled: Boolean(row.isEnabled), isHidden: Boolean(row.isHidden) },
         ]),
       );
+      const rateServiceIds = new Set<string>(
+        tenantRateServices.map((row: any) => String(row.serviceId)),
+      );
 
       return (catalogServices as any[])
-        .filter((svc) => !settingByServiceId.get(svc.id)?.isHidden)
-        .map((svc) => ({
-          ...svc,
-          isActive: isNewTenant ? true : Boolean(settingByServiceId.get(svc.id)?.isEnabled ?? false),
-        }));
+        .filter((svc) => {
+          const setting = settingByServiceId.get(svc.id);
+          if (setting?.isHidden) return false;
+          // Standard platform services are visible to all stores; custom services created
+          // by another tenant only appear for stores that explicitly created/enabled/priced them.
+          if (isCoreCatalogService(svc)) return true;
+          return Boolean(setting) || rateServiceIds.has(svc.id);
+        })
+        .map((svc) => {
+          const setting = settingByServiceId.get(svc.id);
+          const isCore = isCoreCatalogService(svc);
+          return {
+            ...svc,
+            isCore,
+            isActive: isNewTenant
+              ? isCore
+              : Boolean(setting?.isEnabled ?? false),
+          };
+        });
     });
   }
 
@@ -648,7 +674,7 @@ export class StoreController {
       (await this.prisma.garmentService.create({
         data: {
           name: serviceName,
-          slug: toSlug(serviceName),
+          slug: toSlug(serviceName, 'svc'),
           sortOrder: (await this.prisma.garmentService.count()) + 1,
           isActive: true,
         },
@@ -824,9 +850,10 @@ export class StoreController {
       if (existingSettingsCount === 0) {
         const allServices = await this.prisma.garmentService.findMany({
           where: { isActive: true },
-          select: { id: true },
+          select: { id: true, slug: true, name: true },
         });
         for (const s of allServices) {
+          if (!isCoreCatalogService(s) && s.id !== id) continue;
           await this.storeServiceSettingDelegate.upsert({
             where: { tenantId_serviceId: { tenantId, serviceId: s.id } },
             update: {},

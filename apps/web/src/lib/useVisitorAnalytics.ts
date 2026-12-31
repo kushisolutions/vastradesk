@@ -20,11 +20,10 @@ async function getSessionPublicIp(): Promise<string | null> {
         'https://api64.ipify.org?format=json',
       ];
       for (const url of endpoints) {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 1800);
         try {
-          const controller = new AbortController();
-          const timer = window.setTimeout(() => controller.abort(), 1800);
           const res = await fetch(url, { signal: controller.signal });
-          window.clearTimeout(timer);
           if (!res.ok) continue;
           const data = await res.json();
           const ip = typeof data?.ip === 'string' ? data.ip.trim() : '';
@@ -38,6 +37,8 @@ async function getSessionPublicIp(): Promise<string | null> {
           }
         } catch {
           // Try next endpoint silently
+        } finally {
+          window.clearTimeout(timer);
         }
       }
       return null;

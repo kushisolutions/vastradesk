@@ -422,6 +422,11 @@ export const PublicCustomerOrderPage: React.FC<PublicCustomerOrderPageProps> = (
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
+            <img
+              src="/favicon.svg"
+              alt="VastraDesk"
+              className="w-8 h-8 object-contain shrink-0 select-none"
+            />
             <div>
               <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight flex items-center gap-1.5 flex-wrap">
                 <span>{storeInfo?.name || <VastraDeskWordmark />}</span>

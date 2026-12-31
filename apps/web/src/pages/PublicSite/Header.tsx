@@ -77,7 +77,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
           <img
             src="/favicon.svg"
             alt="VastraDesk"
-            className="w-8 h-8 rounded-lg object-contain border border-neutral-200 bg-white p-0.5"
+            className="w-8 h-8 object-contain shrink-0 select-none"
           />
           <span className="text-base font-extrabold tracking-tight text-neutral-950">
             <VastraDeskWordmark />

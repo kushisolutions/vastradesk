@@ -146,12 +146,18 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setEditingMemberId(null);
     setPendingDeleteStaff(null);
 
+    let focusTimer: number | null = null;
     if (section === 'upi') {
-      setTimeout(() => upiInputRef.current?.focus(), 60);
+      focusTimer = window.setTimeout(() => upiInputRef.current?.focus(), 60);
     }
     if (section === 'staff' && isStoreOwner) {
       loadStaff();
     }
+    return () => {
+      if (focusTimer !== null) {
+        window.clearTimeout(focusTimer);
+      }
+    };
   }, [open, section, user, tenant, isStoreOwner, onClose, onOpenSubscription]);
 
   useEffect(() => {

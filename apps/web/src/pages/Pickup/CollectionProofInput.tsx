@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Camera, CheckCircle2, FileText, Loader2, X } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
+import { compressImageToDataUrl } from '../../lib/imageCompression';
 
 interface CollectionProofInputProps {
   uploadEndpoint: string;
@@ -18,38 +19,6 @@ const QUICK_NOTE_CHIPS = [
   'Delicate / Silk',
   'Hanger / Cover',
 ];
-
-async function compressProofImage(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read the selected photo.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Please select a valid JPEG, PNG, or WebP photo.'));
-      img.onload = () => {
-        const maxDim = 1200;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.max(1, Math.round(width * ratio));
-          height = Math.max(1, Math.round(height * ratio));
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result || ''));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 export const CollectionProofInput: React.FC<CollectionProofInputProps> = ({
   uploadEndpoint,
@@ -81,7 +50,13 @@ export const CollectionProofInput: React.FC<CollectionProofInputProps> = ({
     setUploading(true);
     setUploadError(null);
     try {
-      const dataUrl = await compressProofImage(file);
+      const dataUrl = await compressImageToDataUrl(file, {
+        maxDim: 1200,
+        mimeType: 'image/jpeg',
+        quality: 0.78,
+        readErrorMessage: 'Could not read the selected photo.',
+        invalidImageErrorMessage: 'Please select a valid JPEG, PNG, or WebP photo.',
+      });
       const res = await apiFetch(uploadEndpoint, {
         method: 'POST',
         suppress401Log: true,

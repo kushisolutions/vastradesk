@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, X, XCircle } from 'lucide-react';
 
 export type ToastVariant = 'success' | 'error';
@@ -65,16 +65,46 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
 export const ToastContainer: React.FC = () => {
   const [items, setItems] = useState<ToastItem[]>([]);
   const [confirmReq, setConfirmReq] = useState<PendingConfirmRequest | null>(null);
+  const dismissTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingConfirmRef = useRef<PendingConfirmRequest | null>(null);
+  pendingConfirmRef.current = confirmReq;
+
+  const dismissToast = (id: string) => {
+    const timerId = dismissTimersRef.current.get(id);
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      dismissTimersRef.current.delete(id);
+    }
+    setItems((prev) => prev.filter((t) => t.id !== id));
+  };
 
   useEffect(() => {
+    const timers = dismissTimersRef.current;
+
     const onToast: ToastListener = (item) => {
-      setItems((prev) => [...prev.slice(-3), item]);
-      window.setTimeout(() => {
+      setItems((prev) => {
+        const next = [...prev.slice(-3), item];
+        // Clear timers for any evicted toasts beyond max visible slice
+        const keptIds = new Set(next.map((t) => t.id));
+        for (const [tid, handle] of timers.entries()) {
+          if (!keptIds.has(tid)) {
+            window.clearTimeout(handle);
+            timers.delete(tid);
+          }
+        }
+        return next;
+      });
+      const timerId = window.setTimeout(() => {
+        timers.delete(item.id);
         setItems((prev) => prev.filter((t) => t.id !== item.id));
       }, 4500);
+      timers.set(item.id, timerId);
     };
 
     const onConfirm: ConfirmListener = (req) => {
+      if (pendingConfirmRef.current) {
+        pendingConfirmRef.current.resolve(false);
+      }
       setConfirmReq(req);
     };
 
@@ -84,6 +114,14 @@ export const ToastContainer: React.FC = () => {
     return () => {
       toastListeners.delete(onToast);
       confirmListeners.delete(onConfirm);
+      for (const handle of timers.values()) {
+        window.clearTimeout(handle);
+      }
+      timers.clear();
+      if (pendingConfirmRef.current) {
+        pendingConfirmRef.current.resolve(false);
+        pendingConfirmRef.current = null;
+      }
     };
   }, []);
 
@@ -135,7 +173,7 @@ export const ToastContainer: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => setItems((prev) => prev.filter((t) => t.id !== item.id))}
+                  onClick={() => dismissToast(item.id)}
                   className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                   aria-label="Dismiss notification"
                 >

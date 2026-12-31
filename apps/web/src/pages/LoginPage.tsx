@@ -235,8 +235,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         <div className="flex items-center gap-3 mb-6">
           <img
             src="/favicon.svg"
-            alt="Vastra Desk"
-            className="w-11 h-11 rounded-2xl object-contain shrink-0 border border-slate-200/80 dark:border-slate-800 bg-white p-1"
+            alt="VastraDesk"
+            className="w-11 h-11 object-contain shrink-0 select-none"
           />
           <div>
             <h1 className="text-xl tracking-tight">

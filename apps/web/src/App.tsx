@@ -484,6 +484,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     }
 
     let active = true;
+    let prefetchTimer: number | null = null;
     let lastPolledAt = 0;
     const pollPendingPickups = async (force = false) => {
       if (!force && document.visibilityState !== 'visible') return;
@@ -631,6 +632,7 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
     }
 
     let active = true;
+    let prefetchTimer: number | null = null;
 
     void apiFetch('/api/v1/auth/me', { suppress401Log: true, bypassCache: true })
       .then(async (meRes) => {
@@ -708,7 +710,8 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
         if (window.location.pathname === '/login') {
           navigatePathRef.current('/', allowOwnerRoutes);
         }
-        setTimeout(() => {
+        prefetchTimer = window.setTimeout(() => {
+          prefetchTimer = null;
           void import('./pages/OrdersPage');
           void import('./pages/Pickup/PickupDispatchPage');
           if (allowOwnerRoutes) {
@@ -727,6 +730,9 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
 
     return () => {
       active = false;
+      if (prefetchTimer !== null) {
+        window.clearTimeout(prefetchTimer);
+      }
     };
   }, [isPublicBypassRoute]);
 
@@ -944,26 +950,33 @@ function AppInner({ gpsFix }: { gpsFix: DeviceLocationFix | null }) {
       <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
         <ToastContainer />
         <header className="w-full bg-white border-b border-slate-200/80 px-4 sm:px-6 h-16 flex items-center justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[15px] font-extrabold text-slate-900">
-                {(tenant.name || tenant.storeCode || 'VastraDesk Store').trim()}
-              </span>
-              {(tenant.storeCode || tenant.id) && (
-                <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-700 text-[10px] font-bold">
-                  {(tenant.storeCode || tenant.id || '').trim()}
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <img
+              src="/favicon.svg"
+              alt="VastraDesk"
+              className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0 select-none"
+            />
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-[15px] font-extrabold text-slate-900">
+                  {(tenant.name || tenant.storeCode || 'VastraDesk Store').trim()}
                 </span>
-              )}
-              {getPlanTierVisual(tenant.planTier).emoji && (
-                <span
-                  title={getPlanTierVisual(tenant.planTier).title}
-                  className="text-lg sm:text-xl leading-none shrink-0 select-none"
-                >
-                  {getPlanTierVisual(tenant.planTier).emoji}
-                </span>
-              )}
+                {(tenant.storeCode || tenant.id) && (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-700 text-[10px] font-bold">
+                    {(tenant.storeCode || tenant.id || '').trim()}
+                  </span>
+                )}
+                {getPlanTierVisual(tenant.planTier).emoji && (
+                  <span
+                    title={getPlanTierVisual(tenant.planTier).title}
+                    className="text-lg sm:text-xl leading-none shrink-0 select-none"
+                  >
+                    {getPlanTierVisual(tenant.planTier).emoji}
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-500 font-medium">powered by <VastraDeskWordmark /></span>
             </div>
-            <span className="text-[11px] text-slate-500 font-medium">powered by <VastraDeskWordmark /></span>
           </div>
 
           <button

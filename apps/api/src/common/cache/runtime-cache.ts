@@ -3,13 +3,31 @@ interface CacheEntry<T> {
   value: T;
 }
 
+const MAX_CACHE_ENTRIES = 2_000;
+
 /**
- * Lightweight in-memory read-through cache with prefix invalidation
- * and concurrent in-flight promise deduplication.
+ * Lightweight in-memory read-through cache with prefix invalidation,
+ * bounded entry retention, and concurrent in-flight promise deduplication.
  */
 class RuntimeCacheStore {
   private readonly store = new Map<string, CacheEntry<any>>();
   private readonly inflight = new Map<string, Promise<any>>();
+
+  private pruneIfNeeded(now: number): void {
+    if (this.store.size < MAX_CACHE_ENTRIES) return;
+    // First pass: evict all expired entries
+    for (const [k, entry] of this.store.entries()) {
+      if (now > entry.expiresAt) {
+        this.store.delete(k);
+      }
+    }
+    // Second pass: if still at capacity, evict oldest entries (Map insertion order)
+    while (this.store.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.store.delete(oldestKey);
+    }
+  }
 
   get<T>(key: string): T | undefined {
     const entry = this.store.get(key);
@@ -22,9 +40,16 @@ class RuntimeCacheStore {
   }
 
   set<T>(key: string, value: T, ttlMs: number): T {
+    const now = Date.now();
+    if (!this.store.has(key)) {
+      this.pruneIfNeeded(now);
+    } else {
+      // Refresh insertion order for updated keys
+      this.store.delete(key);
+    }
     this.store.set(key, {
       value,
-      expiresAt: Date.now() + ttlMs,
+      expiresAt: now + ttlMs,
     });
     return value;
   }
@@ -44,10 +69,19 @@ class RuntimeCacheStore {
       return active as Promise<T>;
     }
 
-    const promise = loader()
-      .then((val) => this.set(key, val, ttlMs))
+    let promise!: Promise<T>;
+    promise = loader()
+      .then((val) => {
+        // Avoid writing stale data back if this key was invalidated while in flight
+        if (this.inflight.get(key) === promise) {
+          this.set(key, val, ttlMs);
+        }
+        return val;
+      })
       .finally(() => {
-        this.inflight.delete(key);
+        if (this.inflight.get(key) === promise) {
+          this.inflight.delete(key);
+        }
       });
 
     this.inflight.set(key, promise);

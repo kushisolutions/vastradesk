@@ -48,41 +48,15 @@ export const ThemeToggle: React.FC<{
   );
 };
 
-export const VastraDeskLogo: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
-  <svg
-    viewBox="0 0 44 44"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-label="VastraDesk Logo"
-  >
-    <defs>
-      <linearGradient id="vdGrad" x1="4" y1="4" x2="40" y2="40" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#4F46E5" />
-        <stop offset="100%" stopColor="#7C3AED" />
-      </linearGradient>
-    </defs>
-    <rect width="44" height="44" rx="12" fill="url(#vdGrad)" />
-    <path
-      d="M22 10.5C20.3 10.5 19 11.7 19 13.3C19 14.5 19.8 15.4 21 15.8L22 16.2V18"
-      stroke="#E0E7FF"
-      strokeWidth="2.3"
-      strokeLinecap="round"
-    />
-    <path
-      d="M10.5 26.2L21.1 18.6C21.6 18.2 22.4 18.2 22.9 18.6L33.5 26.2C34.4 26.8 33.9 28.2 32.8 28.2H11.2C10.1 28.2 9.6 26.8 10.5 26.2Z"
-      stroke="#FFFFFF"
-      strokeWidth="2.3"
-      strokeLinejoin="round"
-    />
-    <path
-      d="M14.5 32.5H29.5"
-      stroke="#C7D2FE"
-      strokeWidth="2.3"
-      strokeLinecap="round"
-    />
-    <circle cx="32.5" cy="12.5" r="2" fill="#FDE047" />
-  </svg>
+export const VastraDeskLogo: React.FC<{ className?: string; alt?: string }> = ({
+  className = 'w-9 h-9',
+  alt = 'VastraDesk',
+}) => (
+  <img
+    src="/favicon.svg"
+    alt={alt}
+    className={`${className} object-contain shrink-0 select-none`}
+  />
 );
 
 type GarmentKind =

@@ -8,12 +8,12 @@ import {
   Phone,
   RefreshCw,
   Search,
-  Shirt,
   Sparkles,
   Store,
   Truck,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/apiClient';
+import { VastraDeskWordmark } from '../../components/VastraDeskWordmark';
 
 interface PublicStore {
   id: string;
@@ -190,11 +190,17 @@ export const PublicPickupDirectoryPage: React.FC<PublicPickupDirectoryPageProps>
   }, [runSearch, runTrackLookup, initialTrackPhone, initialPincode, initialParams.modeParam]);
 
   useEffect(() => {
+    let timer: number | null = null;
     if (mode === 'CODE') {
-      setTimeout(() => codeInputRef.current?.focus(), 60);
+      timer = window.setTimeout(() => codeInputRef.current?.focus(), 60);
     } else if (mode === 'TRACK') {
-      setTimeout(() => trackPhoneInputRef.current?.focus(), 60);
+      timer = window.setTimeout(() => trackPhoneInputRef.current?.focus(), 60);
     }
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
   }, [mode]);
 
   const openStore = (storeCode: string) => {
@@ -217,11 +223,14 @@ export const PublicPickupDirectoryPage: React.FC<PublicPickupDirectoryPageProps>
             onClick={() => navigateTo('/')}
             className="inline-flex items-center gap-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--vd-accent,#4f46e5)] rounded-lg"
           >
-            <span className="w-8 h-8 rounded-xl bg-[var(--vd-accent,#4f46e5)] text-white flex items-center justify-center shadow-sm">
-              <Shirt className="w-4 h-4" />
-            </span>
-            <span className="text-base font-extrabold tracking-tight text-neutral-950">
-              VastraDesk Pickup
+            <img
+              src="/favicon.svg"
+              alt="VastraDesk"
+              className="w-8 h-8 object-contain shrink-0 select-none"
+            />
+            <span className="inline-flex items-center gap-1.5 text-base font-extrabold tracking-tight text-neutral-950">
+              <VastraDeskWordmark />
+              <span className="text-xs font-bold text-neutral-500">Pickup</span>
             </span>
           </button>
 

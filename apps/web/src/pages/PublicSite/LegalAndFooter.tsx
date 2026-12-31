@@ -255,9 +255,16 @@ export const PublicFooter: React.FC<{
   <footer className="bg-[var(--vd-footer-bg)] border-t border-neutral-800 text-neutral-300">
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 md:grid-cols-12 gap-8 text-xs">
       <div className="md:col-span-6 space-y-2">
-        <p className="text-sm font-extrabold text-white">
-          <VastraDeskWordmark onDark />
-        </p>
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/favicon.svg"
+            alt="VastraDesk"
+            className="w-7 h-7 object-contain shrink-0 select-none"
+          />
+          <p className="text-sm font-extrabold text-white">
+            <VastraDeskWordmark onDark />
+          </p>
+        </div>
         <p className="leading-relaxed max-w-md text-neutral-400">
           Kushvi Technologies · Hyderabad, Telangana, India. Registered office: 4-8/272, Bhadramma
           Nilayam, Bachupally Mandal, Medchal Malkajgiri District, Hyderabad - 500090.

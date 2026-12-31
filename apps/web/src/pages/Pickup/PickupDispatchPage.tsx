@@ -466,9 +466,6 @@ export const PickupDispatchPage: React.FC<PickupDispatchPageProps> = ({
           <h1 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
             Pickup &amp; Drop Dispatch
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Action-only workbench for pending pickups, collected laundry billing, and live delivery stops.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
