@@ -389,6 +389,8 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                     payeeName={storeName || 'VastraDesk Store'}
                     orderNumber="STORE-PREVIEW"
                     compact
+                    showCopyButton={false}
+                    label="Store UPI QR Preview"
                   />
                 </div>
               )}

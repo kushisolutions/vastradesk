@@ -694,6 +694,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       payeeName={storeName || 'VastraDesk Store'}
                       orderNumber="TEST-QR"
                       compact
+                      showCopyButton={false}
+                      label="Store UPI QR Preview"
                     />
                   )}
                 </div>

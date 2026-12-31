@@ -654,6 +654,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   payeeName={storeName || tenant?.name || 'Store'}
                   orderNumber="PREVIEW"
                   compact
+                  showCopyButton={false}
+                  label="Store UPI QR Preview"
                 />
               )}
             </form>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { QrCode, Copy, Check, ExternalLink, AlertCircle } from 'lucide-react';
 
 interface UpiQrCodeProps {
@@ -7,7 +7,16 @@ interface UpiQrCodeProps {
   amount?: number;
   orderNumber: string;
   compact?: boolean;
+  /**
+   * Show the "Pay via UPI App" (`upi://pay`) deep-link button.
+   * Defaults to false because store counter POS, rider handoff, and settings previews
+   * are shown to the customer to scan — not tapped on the same device.
+   * When enabled (customer's own receipt page), renders on mobile viewports only (`sm:hidden`)
+   * since desktop browsers cannot launch mobile UPI apps.
+   */
   showPayAppButton?: boolean;
+  showCopyButton?: boolean;
+  label?: string;
 }
 
 export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
@@ -16,28 +25,43 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
   amount,
   orderNumber,
   compact = false,
-  showPayAppButton = true,
+  showPayAppButton = false,
+  showCopyButton = true,
+  label = 'Scan & Pay via UPI',
 }) => {
   const [copied, setCopied] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const cleanUpi = (upiId || '').trim();
   const numericAmount = amount === undefined || amount === null ? 0 : Number(amount);
   const hasAmount = Number.isFinite(numericAmount) && numericAmount > 0;
   const formattedAmount = hasAmount ? numericAmount.toFixed(2) : '';
 
+  useEffect(() => {
+    setImgError(false);
+  }, [cleanUpi, formattedAmount, payeeName, orderNumber]);
+
   if (!cleanUpi) {
     return (
-      <div className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 p-4 text-left">
-        <div className="flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+      <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 text-left">
+        <div className="flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div>
-            <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+            <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
               {hasAmount
-                ? `Pay ₹${numericAmount.toLocaleString('en-IN')} via Cash or Store UPI`
+                ? `Pay ₹${Math.round(numericAmount).toLocaleString('en-IN')} via Cash or Store UPI`
                 : 'Pay via Cash or Store UPI'}
             </p>
-            <p className="text-xs text-amber-700 dark:text-amber-300/80 mt-0.5">
+            <p className="text-[11px] text-amber-700 dark:text-amber-300/80 mt-0.5">
               Store UPI ID is not configured yet. Add the store UPI ID in Profile Settings to show a scannable QR code here.
             </p>
           </div>
@@ -58,7 +82,13 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
     try {
       await navigator.clipboard.writeText(cleanUpi);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
     } catch {
       // ignore clipboard errors
     }
@@ -66,70 +96,87 @@ export const UpiQrCode: React.FC<UpiQrCodeProps> = ({
 
   return (
     <div
-      className={`rounded-2xl border border-indigo-100 dark:border-indigo-900/60 bg-gradient-to-b from-indigo-50/70 to-white dark:from-indigo-950/40 dark:to-slate-900 ${
-        compact ? 'p-4' : 'p-5'
+      className={`rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 ${
+        compact ? 'p-3.5' : 'p-4'
       } text-center`}
     >
-      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-100/80 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-semibold mb-3">
+      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 mb-2.5">
         <QrCode className="w-3.5 h-3.5" />
-        Scan &amp; Pay via UPI
+        <span>{label}</span>
       </div>
 
-      <div className="mx-auto w-44 h-44 rounded-2xl bg-white p-2.5 shadow-sm border border-slate-200/80 flex items-center justify-center">
+      <div
+        className={`mx-auto ${
+          compact ? 'w-36 h-36 p-2' : 'w-40 h-40 p-2'
+        } rounded-xl bg-white shadow-2xs border border-slate-200/80 flex items-center justify-center`}
+      >
         {!imgError ? (
           <img
             src={qrImageUrl}
             alt={`UPI QR for ${orderNumber}`}
-            className="w-full h-full object-contain rounded-lg"
+            className="w-full h-full object-contain rounded-md"
             onError={() => setImgError(true)}
           />
         ) : (
-          <div className="text-xs text-slate-500 px-2">
-            Use the button or UPI ID below to complete payment
+          <div className="text-[11px] text-slate-500 px-2">
+            Use the UPI ID below to complete payment
           </div>
         )}
       </div>
 
-      <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 mt-2.5">
+      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 mt-2 tabular-nums">
         {payeeName}
         {hasAmount ? ` · ₹${Math.round(numericAmount).toLocaleString('en-IN')}` : ''}
       </p>
-      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+      <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
         GPay · PhonePe · Paytm · BHIM
       </p>
 
-      <div className="mt-3 flex flex-col sm:flex-row items-center justify-center gap-2">
-        {showPayAppButton && (
-          <a
-            href={upiUri}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>
-              {hasAmount
-                ? `Pay ₹${Math.round(numericAmount).toLocaleString('en-IN')} via UPI App`
-                : 'Pay via UPI App'}
-            </span>
-          </a>
-        )}
-        <button
-          type="button"
-          onClick={handleCopyUpi}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 text-xs font-medium transition"
-        >
-          {copied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
-              Copied UPI ID
-            </>
-          ) : (
-            <>
-              <Copy className="w-3.5 h-3.5 text-slate-400" />
-              {cleanUpi}
-            </>
+      {/* Print-only plain UPI ID */}
+      <p className="hidden print:block text-[11px] font-mono text-slate-600 mt-1">
+        UPI ID: {cleanUpi}
+      </p>
+
+      {(showPayAppButton || showCopyButton) ? (
+        <div className="mt-2.5 flex flex-col sm:flex-row items-center justify-center gap-2 print:hidden">
+          {showPayAppButton && (
+            <a
+              href={upiUri}
+              className="sm:hidden w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>
+                {hasAmount
+                  ? `Pay ₹${Math.round(numericAmount).toLocaleString('en-IN')} via UPI App`
+                  : 'Pay via UPI App'}
+              </span>
+            </a>
           )}
-        </button>
-      </div>
+          {showCopyButton && (
+            <button
+              type="button"
+              onClick={handleCopyUpi}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 text-xs font-medium transition"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Copied UPI ID</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{cleanUpi}</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1.5 print:hidden">
+          {cleanUpi}
+        </p>
+      )}
     </div>
   );
 };
