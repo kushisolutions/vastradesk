@@ -176,19 +176,22 @@ export const SeasonalCelebration: React.FC = () => {
       {wishVisible && !dismissed && (
         <div
           aria-live="polite"
-          className={`pointer-events-none fixed inset-x-0 top-24 sm:top-28 z-50 flex justify-center px-4 print:hidden transition-all duration-500 ${
+          className={`pointer-events-none fixed inset-x-0 top-20 sm:top-24 z-[60] flex justify-center px-4 print:hidden transition-all duration-500 ${
             wishFading ? 'opacity-0 -translate-y-2' : 'opacity-100 translate-y-0'
           }`}
         >
-          <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[#161B2E]/92 backdrop-blur-md text-white border border-amber-300/30 shadow-xl shadow-indigo-950/20">
-            <span className="w-7 h-7 rounded-xl bg-amber-400/15 border border-amber-300/30 flex items-center justify-center shrink-0">
+          <div
+            style={{ backgroundColor: '#161B2E' }}
+            className="inline-flex items-center gap-3 px-4 sm:px-5 py-3 rounded-2xl bg-gradient-to-r from-[#161B2E] via-[#312E81] to-[#161B2E] text-white border border-amber-300/40 shadow-2xl"
+          >
+            <span className="w-8 h-8 rounded-xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center shrink-0">
               <Sparkles className={`w-4 h-4 ${event.theme.accentTextClassName}`} />
             </span>
             <div className="text-left">
-              <p className="text-xs sm:text-sm font-bold tracking-tight leading-tight">
+              <p className="text-sm sm:text-base font-extrabold tracking-tight leading-tight text-white">
                 {event.greeting}!
               </p>
-              <p className="text-[11px] text-white/80 leading-tight mt-0.5">
+              <p className="text-[11px] sm:text-xs text-indigo-100 leading-snug mt-0.5">
                 {event.message}
               </p>
             </div>
