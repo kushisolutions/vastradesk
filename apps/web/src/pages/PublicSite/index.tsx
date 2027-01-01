@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import { EDITORIAL_STYLES } from './styles';
 import { HEADER_NAV, type PublicSitePageProps, type SectionId } from './types';
 import { PublicHeader } from './Header';
+import { SeasonalCelebration } from '../../events';
 import { HeroSection, CapabilitiesRevealSection } from './HeroAndCapabilities';
 import { PickupDropSection } from './PickupDropSection';
 import { PricingSection, ContactAndAboutSection } from './WorkflowPricingContact';
@@ -80,6 +81,7 @@ export const PublicSitePage: React.FC<PublicSitePageProps> = ({ pathname, onNavi
   return (
     <div className="min-h-screen bg-white text-neutral-950 flex flex-col">
       <style>{EDITORIAL_STYLES}</style>
+      {!isLegalPage && <SeasonalCelebration />}
       <PublicHeader isLegalPage={isLegalPage} activeSection={activeSection} onScrollTo={scrollToSection} onGoRoute={goRoute} />
       <main className="flex-1 bg-white">
         {isLegalPage ? (
